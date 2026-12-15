@@ -1,0 +1,871 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hako/features/discover/data/content_rules.dart';
+import 'package:hako/features/discover/data/feed_source.dart';
+import 'package:hako/features/discover/data/hanime_browse_options.dart';
+import 'package:hako/features/discover/data/hanime_feed_cache.dart';
+import 'package:hako/features/discover/data/hanime_feed_failure.dart';
+import 'package:hako/features/discover/data/hanime_parser.dart';
+import 'package:hako/features/discover/data/hanime_source.dart';
+import 'package:hako/features/discover/feed_controller.dart';
+import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/source_filter.dart';
+import 'package:hako/features/discover/sources_store.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+http.Response _html(String body) => http.Response(
+      body,
+      200,
+      headers: {'content-type': 'text/html; charset=utf-8'},
+    );
+
+FeedItem _hanimeItem(
+  String id, {
+  List<String> tags = const ['animation', '2D動畫'],
+}) =>
+    FeedItem(
+      id: 'hanime:$id',
+      source: SourceId.hanime,
+      kind: MediaKind.video,
+      rating: ContentRating.adult,
+      mediaUrl: '',
+      pageUrl: 'https://hanime1.me/watch?v=$id',
+      authorName: 'Hanime1',
+      tags: tags,
+      publishedAt: DateTime.utc(2026),
+    );
+
+String _watchPage(
+  String id,
+  List<String> tags, {
+  bool hasAnimationCategory = true,
+}) {
+  final tagLinks = tags.map((tag) => '''
+    <div class="single-video-tag">
+      <a href="/search?tags%5B%5D=${Uri.encodeQueryComponent(tag)}">$tag</a>
+    </div>
+    ''').join();
+  final category = hasAnimationCategory
+      ? '''<div class="video-description-panel">
+             <a href="/search?genre=2D動畫">2D動畫</a>
+           </div>'''
+      : '';
+  return '''
+<!doctype html>
+<html>
+<head>
+  <meta property="og:title" content="Episode $id &amp; Extra">
+  <meta property="og:image" content="https://images.example.test/$id.jpg">
+</head>
+<body>
+  <div class="video-tags-wrapper">
+    $tagLinks
+  </div>
+  $category
+  <video id="player" controls>
+    <source src="https://video.hanime1.me/$id.mp4" type="video/mp4">
+    <source src="https://media.example.test/$id.mp4" type="video/mp4">
+  </video>
+</body>
+</html>
+''';
+}
+
+void main() {
+  test('网页标签保留链接和可见标签，拒绝其他作品或缺少动画分类的页面', () {
+    final page = hanimeWatchUri('123').toString();
+    final scan = <String, dynamic>{
+      'url': page,
+      'canonical': '/watch?v=123',
+      'hasEmbeddedContent': false,
+      'tags': [
+        {'href': '/search?tags%5B%5D=R-18', 'text': '#Animation (42)'},
+      ],
+      'genres': [
+        {'href': '/search?genre=MMD', 'text': 'MMD'},
+      ],
+    };
+    expect(parseHanimeWebTags(scan, page), ['R-18', 'Animation', 'MMD']);
+    expect(parseHanimeWebTags({...scan, 'genres': []}, page), isNull);
+    expect(
+        parseHanimeWebTags(
+            {...scan, 'url': hanimeWatchUri('456').toString()}, page),
+        isNull);
+    expect(parseHanimeWebTags({...scan, 'canonical': '/watch?v=456'}, page),
+        isNull);
+  });
+
+  test('2.5D 与多辅助 genre 网页与原生详情可正常解析，实拍与黑名单门禁不变', () {
+    final page = hanimeWatchUri('123').toString();
+    const hybrid = (href: '/search?genre=2.5D', text: '2.5D');
+    const animation = (href: '/search?genre=3DCG', text: '3DCG');
+    const auxiliary = (href: '/search?genre=同人作品', text: '同人作品');
+    const trailer = (href: '/search?genre=新番預告', text: '新番預告');
+    const liveAction = (href: '/search?genre=實寫', text: '實寫');
+    const outside =
+        (href: 'https://other.invalid/search?genre=3DCG', text: '3DCG');
+    const textOnly = (href: '/search?genreName=3DCG', text: '3DCG');
+    const clean = ['animation', 'R-18'];
+
+    String html(
+      List<({String href, String text})> genres,
+      List<String> tags,
+    ) =>
+        _watchPage('123', tags, hasAnimationCategory: false).replaceFirst(
+          '<video',
+          '<div class="video-description-panel">'
+              '${genres.map((g) => '<a href="${g.href}">${g.text}</a>').join()}'
+              '</div><video',
+        );
+
+    Map<String, dynamic> web(
+      List<({String href, String text})> genres,
+      List<String> tags,
+    ) =>
+        {
+          'url': page,
+          'canonical': '/watch?v=123',
+          'hasEmbeddedContent': false,
+          'tags': [
+            for (final tag in tags)
+              {
+                'href': '/search?tags%5B%5D=${Uri.encodeQueryComponent(tag)}',
+                'text': tag
+              },
+          ],
+          'genres': [
+            for (final genre in genres)
+              {'href': genre.href, 'text': genre.text},
+          ],
+        };
+
+    final native = parseHanimeDetailWithQualities(
+        html([hybrid, animation], clean), '123',
+        playback: true);
+    expect(native?.genres, {'2.5D', '3DCG'});
+    expect(native?.item.tags, ['animation', 'R-18', '2.5D', '3DCG']);
+    expect(native?.streams, hasLength(1));
+    expect(parseHanimeWebTags(web([hybrid, animation], clean), page),
+        native?.item.tags);
+
+    final pure25d = parseHanimeDetailWithQualities(
+        html([hybrid], [...clean, '2.5D']), '123');
+    expect(pure25d?.item.tags, ['animation', 'R-18', '2.5D']);
+    expect(parseHanimeWebTags(web([hybrid], [...clean, '2.5D']), page),
+        pure25d?.item.tags);
+
+    final withAuxiliary = parseHanimeDetailWithQualities(
+        html([animation, auxiliary, trailer], ['animation']), '123');
+    expect(withAuxiliary?.item.rating, ContentRating.adult);
+    expect(withAuxiliary?.item.tags, ['animation', '3DCG']);
+
+    final hybrid25dAdult = parseHanimeDetailWithQualities(
+        html([hybrid], ['騎乘位', '巨乳']), '123');
+    expect(hybrid25dAdult?.item.rating, ContentRating.adult);
+    expect(hybrid25dAdult?.item.hasExplicitAdultRating, isFalse);
+    expect(hybrid25dAdult?.item.tags, ['騎乘位', '巨乳', '2.5D']);
+
+    for (final rejected in [
+      (genres: [outside], tags: clean),
+      (genres: [textOnly], tags: clean),
+      (genres: [hybrid, liveAction], tags: clean),
+      (genres: [hybrid, animation], tags: [...clean, '真人版']),
+      (genres: [animation], tags: [...clean, 'Cosplay']),
+      (genres: [auxiliary, trailer], tags: clean),
+    ]) {
+      expect(
+          parseHanimeDetailWithQualities(
+              html(rejected.genres, rejected.tags), '123',
+              playback: true),
+          isNull,
+          reason: '$rejected');
+      expect(
+          parseHanimeWebTags(web(rejected.genres, rejected.tags), page), isNull,
+          reason: '$rejected');
+    }
+  });
+
+  test('网页与原生详情过滤标签区 Material Icon 噪声词并保留真实标签', () {
+    final page = hanimeWatchUri('123').toString();
+    const iconNoise = [
+      'add',
+      'Remove',
+      '#add_circle',
+      'REMOVE_CIRCLE (12)',
+      'close',
+      'CHECK',
+      'edit',
+      'more_horiz',
+      'more_vert',
+    ];
+    final body = '''
+<!doctype html>
+<html><body>
+  <div class="video-tags-wrapper">
+    <div class="single-video-tag"><a href="/search?tags%5B%5D=%E5%B7%A8%E4%B9%B3">巨乳</a></div>
+    <div class="single-video-tag"><a href="/search?tags%5B%5D=%E9%A8%8E%E4%B9%98%E4%BD%8D">#騎乘位 (8)</a></div>
+    ${iconNoise.map((text) => '<div class="single-video-tag"><a href="#">$text</a></div>').join()}
+    <div class="single-video-tag"><a href="/search?tags%5B%5D=add">add</a></div>
+  </div>
+  <div class="video-description-panel">
+    <a href="/search?genre=2.5D">2.5D</a>
+  </div>
+</body></html>
+''';
+    final detail = parseHanimeDetailWithQualities(body, '123');
+    expect(detail, isNotNull);
+    expect(detail!.item.rating, ContentRating.adult);
+    expect(detail.item.tags, ['巨乳', '騎乘位', '2.5D']);
+
+    final scan = <String, dynamic>{
+      'url': page,
+      'canonical': '/watch?v=123',
+      'hasEmbeddedContent': false,
+      'tags': [
+        {'href': '/search?tags%5B%5D=%E5%B7%A8%E4%B9%B3', 'text': '巨乳'},
+        {'href': '/search?tags%5B%5D=%E9%A8%8E%E4%B9%98%E4%BD%8D', 'text': '#騎乘位 (8)'},
+        for (final text in iconNoise) {'href': '#', 'text': text},
+        {'href': '/search?tags%5B%5D=remove', 'text': 'remove'},
+      ],
+      'genres': [
+        {'href': '/search?genre=2.5D', 'text': '2.5D'},
+      ],
+    };
+    expect(parseHanimeWebTags(scan, page), ['巨乳', '騎乘位', '2.5D']);
+
+    final noiseOnlyBody = '''
+<!doctype html>
+<html><body>
+  <div class="video-tags-wrapper">
+    <div class="single-video-tag"><a href="#">add</a></div>
+    <div class="single-video-tag"><a href="#">remove</a></div>
+  </div>
+  <div class="video-description-panel">
+    <a href="/search?genre=2.5D">2.5D</a>
+  </div>
+</body></html>
+''';
+    expect(parseHanimeDetailWithQualities(noiseOnlyBody, '123'), isNull);
+    expect(
+      parseHanimeWebTags({
+        ...scan,
+        'tags': [
+          {'href': '#', 'text': 'add'},
+          {'href': '#', 'text': 'remove'},
+        ],
+      }, page),
+      isNull,
+    );
+  });
+
+  test('已关闭的 Hanime1 不会由在线筛选的旧来源和已加载条目补回', () {
+    const prefs =
+        SourcesPreferences(enableHanime: false, hanimeBookmarks: ['123']);
+    final options = collectOnlineTagSearchSourceOptions(
+      prefs: prefs,
+      activeSources: [
+        HanimeFeedSource(),
+        HanimeFeedSource(bookmarks: ['123'])
+      ],
+      loadedItems: [_hanimeItem('123')],
+    );
+    expect(options.map((option) => option.key),
+        isNot(contains(anyOf('hanime', 'hanimeBookmarks'))));
+  });
+
+  test('解析视频并去重，拦截缺标签、缺动画分类、命中黑名单和外链的条目', () async {
+    final watchedIds = <String>[];
+    final client = MockClient((request) async {
+      expect(request.method, 'GET');
+      expect(request.url.scheme, 'https');
+      expect(request.url.host, 'hanime1.me');
+      if (request.url.path == '/search') {
+        expect(request.url.queryParameters, {'page': '1', 'sort': '最新上傳'});
+        return _html('''
+<a href="/watch?v=129">Unrelated link outside the results</a>
+<div class="content-padding-new">
+  <div class="horizontal-card"><a href="/watch?v=123">Episode 123</a></div>
+  <div class="horizontal-card"><a href="/watch?v=123">Duplicate</a></div>
+  <div class="horizontal-card"><a href="/watch?v=124">Untagged</a></div>
+  <div class="horizontal-card"><a href="/watch?v=125">Blocked tag</a></div>
+  <div class="horizontal-card"><a href="/watch?v=126">Blocked tag</a></div>
+  <div class="horizontal-card"><a href="/watch?v=127">Blocked tag</a></div>
+  <div class="horizontal-card"><a href="/watch?v=128">No category</a></div>
+  <div class="horizontal-card">
+    <a href="https://hanime1.me.example.test/watch?v=130">External link</a>
+  </div>
+</div>
+''');
+      }
+
+      expect(request.url.path, '/watch');
+      final id = request.url.queryParameters['v']!;
+      watchedIds.add(id);
+      final List<String> tags = switch (id) {
+        '123' => ['animation'],
+        '124' => [],
+        '125' => ['animation', 'Underage'],
+        '126' => ['Cosplay'],
+        '127' => ['正太'],
+        '128' => ['animation', '2D動畫'],
+        _ => throw StateError('Unexpected detail request for $id'),
+      };
+      return _html(_watchPage(id, tags, hasAnimationCategory: id != '128'));
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client);
+
+    final page = await source.fetchPage();
+
+    expect(source.id, SourceId.hanime);
+    expect(source.key, 'hanime');
+    expect(watchedIds,
+        unorderedEquals(['123', '124', '125', '126', '127', '128']));
+    expect(page.items, hasLength(1));
+    expect(page.nextCursor, isNull);
+
+    final item = page.items.single;
+    expect(item.id, 'hanime:123');
+    expect(item.source, SourceId.hanime);
+    expect(item.title, 'Episode 123 & Extra');
+    expect(item.kind, MediaKind.video);
+    expect(item.rating, ContentRating.adult);
+    expect(item.hasExplicitAdultRating, isFalse);
+    expect(item.tags, contains('animation'));
+    expect(item.thumbnailUrl, 'https://images.example.test/123.jpg');
+    expect(item.pageUrl, 'https://hanime1.me/watch?v=123');
+    expect(item.mediaUrl, isEmpty);
+  });
+
+  test('解析播放时重新验证作品标签并仅返回同站 HTTPS 地址', () async {
+    var tags = ['animation', 'R-18'];
+    final client = MockClient((request) async {
+      expect(request.url.toString(), 'https://hanime1.me/watch?v=123');
+      return _html(_watchPage('123', tags));
+    });
+    addTearDown(client.close);
+    final item = _hanimeItem('123');
+
+    final resolved = await resolveHanimeVideo(item, client: client);
+    expect(resolved, isNotNull);
+    expect(resolved!.item.hasExplicitAdultRating, isTrue);
+    expect(resolved.streams.map((uri) => uri.toString()), [
+      'https://video.hanime1.me/123.mp4',
+    ]);
+
+    tags = ['animation', 'Cosplay'];
+    expect(await resolveHanimeVideo(item, client: client), isNull);
+  });
+
+  test('播放解析放行 vdownload 直链并按 480/720/1080/2160 排序', () async {
+    final client = MockClient((request) async {
+      expect(request.url.toString(), 'https://hanime1.me/watch?v=123');
+      return _html('''
+<video id="player">
+  <source src="https://vdownload.hembed.com/123-2160p.mp4?secure=x" size="2160" />
+  <source src="https://vdownload.hembed.com/123-1080p.mp4?secure=x" size="1080" />
+  <source src="https://vdownload.hembed.com/123-720p.mp4?secure=x" size="720" />
+  <source src="https://vdownload.hembed.com/123-480p.mp4?secure=x" size="480" />
+</video>
+<div class="video-tags-wrapper">
+  <div class="single-video-tag"><a href="/search?tags[]=animation">animation</a></div>
+</div>
+<div class="video-description-panel">
+  <a href="/search?genre=2D動畫">2D動畫</a>
+</div>
+''');
+    });
+    addTearDown(client.close);
+    final resolved =
+        await resolveHanimeVideo(_hanimeItem('123'), client: client);
+    expect(resolved, isNotNull);
+    expect(resolved!.streams.map((uri) => uri.toString()), [
+      'https://vdownload.hembed.com/123-480p.mp4?secure=x',
+      'https://vdownload.hembed.com/123-720p.mp4?secure=x',
+      'https://vdownload.hembed.com/123-1080p.mp4?secure=x',
+      'https://vdownload.hembed.com/123-2160p.mp4?secure=x',
+    ]);
+  });
+
+  test('每批最多读取八条详情并在翻页时保留查询词', () async {
+    final requestedPages = <String>[];
+    final watchedIds = <String>[];
+    const query = 'night scene & sky';
+    final client = MockClient((request) async {
+      final uri = request.url;
+      if (uri.path == '/watch') {
+        final id = uri.queryParameters['v']!;
+        watchedIds.add(id);
+        return _html(_watchPage(id, ['animation']));
+      }
+      expect(uri.path, '/search');
+      expect(uri.queryParameters['query'], query);
+      final page = uri.queryParameters['page']!;
+      requestedPages.add(page);
+      final ids =
+          page == '1' ? [for (var id = 201; id <= 209; id++) id] : [210];
+      final cards = ids.map((id) => '''
+<div class="horizontal-card"><a href="/watch?v=$id">Episode $id</a></div>
+''').join();
+      final linkedPage = page == '1' ? '2' : '1';
+      return _html('''
+<div class="content-padding-new">
+  $cards
+</div>
+<ul class="pagination">
+  <li class="page-item"><a class="page-link"
+    href="/search?page=$linkedPage&amp;query=${Uri.encodeQueryComponent(query)}"
+    >$linkedPage</a></li>
+</ul>
+''');
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client, query: query);
+
+    final first = await source.fetchPage();
+    expect(first.items.map((item) => item.id), [
+      for (var id = 201; id <= 208; id++) 'hanime:$id',
+    ]);
+    expect(watchedIds, hasLength(8));
+    expect(first.nextCursor, isNotNull);
+
+    final second = await source.fetchPage(cursor: first.nextCursor);
+    expect(second.items.map((item) => item.id), ['hanime:209']);
+    expect(watchedIds, hasLength(9));
+    expect(second.nextCursor, isNotNull);
+
+    final third = await source.fetchPage(cursor: second.nextCursor);
+    expect(third.items.map((item) => item.id), ['hanime:210']);
+    expect(third.nextCursor, isNull);
+    expect(requestedPages, ['1', '2']);
+  });
+
+  test('详情暂时无法读取时重试同一候选页，无内容不等于零候选', () async {
+    var watchAttempts = 0;
+    final indexPages = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        final page = request.url.queryParameters['page']!;
+        indexPages.add(page);
+        if (page == '1') {
+          return _html('''
+<div class="content-padding"></div>
+<a rel="next" href="/search?page=2">Next</a>
+''');
+        }
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=123">Synthetic</a></div>
+</div>
+''');
+      }
+      switch (watchAttempts++) {
+        case 0:
+          return http.Response('Unavailable', 503);
+        case 1:
+          return _html('<html><body>Unexpected watch markup</body></html>');
+        default:
+          return _html(_watchPage('123', ['animation', 'Underage']));
+      }
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client);
+    final controller = FeedController(sources: [source]);
+    addTearDown(controller.dispose);
+
+    await controller.refresh();
+    expect(controller.availabilityForSource(source.key),
+        FeedAvailability.upstreamEmpty);
+    expect(controller.hasMore, isTrue);
+    await controller.loadMore();
+    expect(controller.errors, contains(source.key));
+    expect(controller.hasMore, isFalse);
+    await controller.retrySource(source.key);
+    expect(controller.errors, contains(source.key));
+    await controller.retrySource(source.key);
+    expect(controller.errors, isEmpty);
+    expect(controller.allAllowedItems, isEmpty);
+    expect(controller.availabilityForSource(source.key),
+        FeedAvailability.candidates);
+    expect(indexPages, ['1', '2']);
+    expect(watchAttempts, 3);
+  });
+
+  test('部分详情失败时保留已核验作品并标记结果不完整', () async {
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=123">Fixture A</a></div>
+  <div class="horizontal-card"><a href="/watch?v=124">Fixture B</a></div>
+</div>
+''');
+      }
+      return request.url.queryParameters['v'] == '123'
+          ? _html(_watchPage('123', ['animation']))
+          : http.Response('Unavailable', 503);
+    });
+    addTearDown(client.close);
+    final page = await HanimeFeedSource(client: client).fetchPage();
+    expect(page.availability, FeedAvailability.incomplete);
+    expect(page.items.map((item) => item.id), ['hanime:123']);
+  });
+
+  test('卡片列表格式无法识别时，不当作站点零作品', () async {
+    final client = MockClient((_) async => _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/new-format/123">Synthetic</a></div>
+</div>
+'''));
+    addTearDown(client.close);
+    await expectLater(HanimeFeedSource(client: client).fetchPage(),
+        throwsA(isA<FeedSourceException>()));
+  });
+
+  test('列表请求失败时报告来源错误', () async {
+    final client = MockClient((_) async => http.Response('Unavailable', 503));
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client);
+
+    await expectLater(
+      source.fetchPage(),
+      throwsA(isA<FeedSourceException>()
+          .having((error) => error.notConfigured, 'notConfigured', isFalse)),
+    );
+  });
+
+  test('列表错误分类仅取受控选项，不泄露诊断原文', () async {
+    const sentinel = 'PRIVATE_RESPONSE_TOKEN';
+    final cases = <(
+      FutureOr<http.Response> Function(http.Request),
+      HanimeFeedFailureKind
+    )>[
+      ((_) => http.Response(sentinel, 403), HanimeFeedFailureKind.accessDenied),
+      ((_) => http.Response(sentinel, 429), HanimeFeedFailureKind.rateLimited),
+      (
+        (_) => http.Response(sentinel, 503),
+        HanimeFeedFailureKind.pageUnavailable
+      ),
+      ((_) => throw TimeoutException(sentinel), HanimeFeedFailureKind.timeout),
+      (
+        (_) => throw http.ClientException(sentinel),
+        HanimeFeedFailureKind.connection
+      ),
+      (
+        (_) => _html('<title>Just a Moment</title><p>$sentinel</p>'),
+        HanimeFeedFailureKind.accessDenied
+      ),
+      (
+        (_) => _html('<main>$sentinel</main>'),
+        HanimeFeedFailureKind.pageFormat
+      ),
+    ];
+    for (final (respond, expected) in cases) {
+      final client = MockClient((request) async => respond(request));
+      addTearDown(client.close);
+      final source = HanimeFeedSource(client: client);
+      await expectLater(
+        source.fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expected)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.listing)
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))
+            .having(
+                (e) => e.displayMessage, 'display', isNot(contains(sentinel)))),
+      );
+    }
+  });
+
+  test('详情全失败保留同类原因，混合原因不误称为单一限制', () async {
+    const index = '<div class="content-padding">'
+        '<div class="horizontal-card"><a href="/watch?v=123">A</a></div>'
+        '<div class="horizontal-card"><a href="/watch?v=124">B</a></div></div>';
+    for (final mixed in [false, true]) {
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        requests.add(request.url.path);
+        if (request.url.path == '/search') return _html(index);
+        return http.Response('PRIVATE_PAYLOAD',
+            mixed && request.url.queryParameters['v'] == '124' ? 410 : 403);
+      });
+      addTearDown(client.close);
+      final controller =
+          FeedController(sources: [HanimeFeedSource(client: client)]);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      expect(controller.allAllowedItems, isEmpty);
+      expect(
+          controller.errors[SourceId.hanime.name],
+          isA<HanimeFeedFailure>()
+              .having((e) => e.stage, 'stage', HanimeFeedStage.details)
+              .having(
+                  (e) => e.hanimeKind,
+                  'hanimeKind',
+                  mixed
+                      ? HanimeFeedFailureKind.detailsUnavailable
+                      : HanimeFeedFailureKind.accessDenied));
+      expect(requests, ['/search', '/watch', '/watch']);
+    }
+  });
+
+  test('书签可保存和恢复，只请求已保存的作品且默认隐藏成人条目', () async {
+    final dir = await Directory.systemTemp.createTemp('hanime_bookmarks_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/sources_prefs.json');
+    Future<File> resolveFile() async => file;
+
+    final store = SourcesStore(
+      initial: const SourcesPreferences(
+        enableHanime: true,
+        enableDanbooru: true,
+        blueskyHandles: [],
+        deviantArtTags: [],
+      ),
+      resolveFile: resolveFile,
+    );
+    addTearDown(store.dispose);
+    final item = _hanimeItem('123');
+    await store.toggleHanimeBookmark(item);
+    await store.toggleHanimeBookmark(
+      _hanimeItem('124', tags: ['animation', '2D動畫', 'Cosplay']),
+    );
+    expect(store.prefs.hanimeBookmarks, ['123']);
+
+    final restored = SourcesStore(resolveFile: resolveFile);
+    addTearDown(restored.dispose);
+    await restored.load();
+    expect(restored.prefs.hanimeBookmarks, ['123']);
+
+    final selected = collectOnlineTagSearchSourceOptions(prefs: restored.prefs)
+        .singleWhere((option) => option.sourceId == SourceId.hanimeBookmarks);
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      requests.add(request.url.toString());
+      expect(request.url.toString(), item.pageUrl);
+      return _html(_watchPage('123', ['animation', 'R-18']));
+    });
+    addTearDown(client.close);
+    final sources = restored.prefs.buildSelectedOnlineSearchSources(
+      'animation',
+      selectedMatches: selected.matchesFeedSource,
+      client: client,
+    );
+    expect(sources.map((source) => source.id), [SourceId.hanimeBookmarks]);
+    final controller = FeedController(sources: sources);
+    addTearDown(controller.dispose);
+    await controller.refresh();
+
+    expect(requests, [item.pageUrl]);
+    expect(controller.errors, isEmpty);
+    expect(controller.items, isEmpty);
+    expect(
+      controller.itemsFor(NsfwFilter.includeNsfw).map((entry) => entry.id),
+      [item.id],
+    );
+
+    await restored.toggleHanimeBookmark(item);
+    expect(restored.prefs.hanimeBookmarks, isEmpty);
+    final reloaded = SourcesStore(resolveFile: resolveFile);
+    addTearDown(reloaded.dispose);
+    await reloaded.load();
+    expect(reloaded.prefs.enableHanime, isTrue);
+    expect(reloaded.prefs.hanimeBookmarks, isEmpty);
+  });
+
+  test('来源默认关闭，启用后可持久化并出现在发现和在线搜索来源组合中', () {
+    final client = MockClient((request) {
+      throw StateError('Unexpected request ${request.url}');
+    });
+    addTearDown(client.close);
+    const defaults = SourcesPreferences(
+      enableDanbooru: true,
+      blueskyHandles: [],
+      deviantArtTags: [],
+    );
+    expect(defaults.enableHanime, isFalse);
+    expect(SourcesPreferences.fromJson({}).enableHanime, isFalse);
+    expect(defaults.buildSources(client: client).map((source) => source.key),
+        ['danbooru']);
+    expect(collectDiscoverSourceOptions(prefs: defaults).map((o) => o.key),
+        isNot(contains('hanime')));
+    expect(
+        collectOnlineTagSearchSourceOptions(prefs: defaults).map((o) => o.key),
+        isNot(contains('hanime')));
+
+    final prefs = SourcesPreferences.fromJson(
+      defaults.copyWith(enableHanime: true).toJson(),
+    );
+    expect(prefs.enableHanime, isTrue);
+    expect(prefs.copyWith(enableHanime: false).enableHanime, isFalse);
+    expect(prefs.enabledCount, 2);
+    expect(prefs.summary, contains('Hanime1'));
+    expect(prefs.buildSources(client: client).map((source) => source.key),
+        unorderedEquals(['danbooru', 'hanime']));
+    expect(
+        prefs
+            .buildTagSearchSources('animation', client: client)
+            .map((source) => source.key),
+        unorderedEquals(['danbooru', 'hanime']));
+    expect(
+        prefs
+            .buildDiscoverTagSources(
+              tagQuery: 'animation',
+              pixivWord: 'animation',
+              client: client,
+            )
+            .map((source) => source.key),
+        unorderedEquals(['danbooru', 'hanime']));
+
+    final discoverOptions = collectDiscoverSourceOptions(prefs: prefs);
+    expect(discoverOptions.where((option) => option.key == 'hanime'),
+        hasLength(1));
+    final searchOptions = collectOnlineTagSearchSourceOptions(prefs: prefs);
+    final selected =
+        searchOptions.singleWhere((option) => option.key == 'hanime');
+    expect(selected.sourceId, SourceId.hanime);
+    expect(
+      prefs
+          .buildSelectedOnlineSearchSources(
+            'animation',
+            selectedMatches: selected.matchesFeedSource,
+            client: client,
+          )
+          .map((source) => source.key),
+      ['hanime'],
+    );
+  });
+
+  test('HanimeFeedCache 支持 genres 持久化、旧缓存回退、批量写入与 LRU 容量上限', () async {
+    final dir = await Directory.systemTemp.createTemp('hanime_cache_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final file = File('${dir.path}/cache.json');
+    // 写入一条不带 genres 的旧版缓存条目。
+    await file.writeAsString('''
+{
+  "version": 1,
+  "items": {
+    "hanime:1": {
+      "pageUrl": "https://hanime1.me/watch?v=1",
+      "authorName": "Legacy",
+      "tags": ["animation", "3DCG"],
+      "publishedAt": "2026-01-01T00:00:00.000Z",
+      "savedAt": "${DateTime.now().toUtc().toIso8601String()}"
+    }
+  }
+}
+''');
+
+    final cache = HanimeFeedCache(resolveFile: () async => file, maxEntries: 2);
+    await cache.load();
+    // 旧缓存仅在 HanimeGenre.all 命中，按分类筛选时回源补全。
+    expect(cache.read('hanime:1')?.authorName, 'Legacy');
+    expect(cache.read('hanime:1', genre: HanimeGenre.cg3d), isNull);
+
+    await cache.writeAll([
+      (
+        item: _hanimeItem('2', tags: ['animation', 'MMD']),
+        genres: {'MMD'},
+      ),
+      (
+        item: _hanimeItem('3', tags: ['animation', '2D動畫']),
+        genres: {'2D動畫'},
+      ),
+    ]);
+    // 容量上限为 2，最久未用的 hanime:1 已被淘汰。
+    expect(cache.read('hanime:1'), isNull);
+    expect(cache.read('hanime:2', genre: HanimeGenre.mmd), isNotNull);
+    expect(cache.read('hanime:2', genre: HanimeGenre.cg3d), isNull);
+
+    final reopened =
+        HanimeFeedCache(resolveFile: () async => file, maxEntries: 2);
+    await reopened.load();
+    expect(reopened.read('hanime:2', genre: HanimeGenre.mmd), isNotNull);
+    expect(reopened.read('hanime:3', genre: HanimeGenre.animation2d), isNotNull);
+  });
+
+  test('HanimeFeedSource 分类命中缓存复用且对在途详情去重', () async {
+    final dir = await Directory.systemTemp.createTemp('hanime_dedupe_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = HanimeFeedCache(
+      resolveFile: () async => File('${dir.path}/cache.json'),
+    );
+    var watchHits = 0;
+    final gate = Completer<void>();
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=901">One</a></div>
+</div>
+''');
+      }
+      watchHits++;
+      await gate.future;
+      return _html(_watchPage('901', ['animation', 'R-18']));
+    });
+    addTearDown(client.close);
+
+    final sourceA = HanimeFeedSource(client: client, cache: cache);
+    final sourceB = HanimeFeedSource(
+      client: client,
+      cache: cache,
+      browseOptions:
+          HanimeBrowseOptions(sort: HanimeSort.daily, genres: [HanimeGenre.animation2d]),
+    );
+    final pending = sourceA.fetchPage();
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    final pageA = await pending;
+    expect(pageA.items.single.id, 'hanime:901');
+    expect(watchHits, 1);
+
+    // 切换到 2D動畫 分类时直接命中带 genres 的缓存，不再请求 /watch。
+    final pageB = await sourceB.fetchPage();
+    expect(pageB.items.single.id, 'hanime:901');
+    expect(watchHits, 1);
+  });
+
+  test('同源并发详情请求通过 _inFlightDetails 合并去重', () async {
+    var watchHits = 0;
+    final gate = Completer<void>();
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=801">A</a></div>
+  <div class="horizontal-card"><a href="/watch?v=802">B</a></div>
+</div>
+''');
+      }
+      watchHits++;
+      if (request.url.queryParameters['v'] == '802') {
+        await gate.future;
+      }
+      return _html(_watchPage(request.url.queryParameters['v']!, ['animation']));
+    });
+    addTearDown(client.close);
+    final dir = await Directory.systemTemp.createTemp('hanime_inflight_test_');
+    addTearDown(() => dir.delete(recursive: true));
+    final cache = HanimeFeedCache(
+      resolveFile: () async => File('${dir.path}/cache.json'),
+    );
+    final source = HanimeFeedSource(
+      client: client,
+      cache: cache,
+      pageSize: 1,
+      detailConcurrency: 1,
+    );
+    // 第一页取 801 并触发后台 _prefetch(802)，此时立即 loadMore 请求 802。
+    final first = await source.fetchPage();
+    expect(first.items.single.id, 'hanime:801');
+    final secondFuture = source.fetchPage(cursor: first.nextCursor);
+    await Future<void>.delayed(Duration.zero);
+    gate.complete();
+    final second = await secondFuture;
+    expect(second.items.single.id, 'hanime:802');
+    expect(watchHits, 2);
+  });
+}

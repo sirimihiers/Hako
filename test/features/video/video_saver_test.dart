@@ -1,0 +1,346 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:hako/features/discover/data/content_rules.dart';
+import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/saved/data/saved_database.dart';
+import 'package:hako/features/saved/data/saved_repository.dart';
+import 'package:hako/features/video/video_download_exception.dart';
+import 'package:hako/features/video/video_saver.dart';
+
+const _playlistUrl = 'https://video.example.test/v/playlist.m3u8';
+const _mp4Url = 'https://video.example.test/v/clip.mp4';
+const _thumbUrl = 'https://video.example.test/v/thumb.jpg';
+
+final _seg0 = [0x47, ...List.filled(49, 1)];
+final _seg1 = [0x47, ...List.filled(29, 2)];
+final _mp4 = List<int>.generate(500, (i) => i % 253);
+final _thumb = [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3];
+
+const _mediaText = '''
+#EXTM3U
+#EXTINF:6.0,
+seg0.ts
+#EXTINF:4.0,
+seg1.ts
+#EXT-X-ENDLIST
+''';
+
+FeedItem _video({
+  String mediaUrl = _playlistUrl,
+  String? thumbnailUrl = _thumbUrl,
+  ContentRating rating = ContentRating.general,
+  List<String> tags = const ['anime'],
+  MediaKind kind = MediaKind.video,
+}) {
+  return FeedItem(
+    id: 'bluesky:$mediaUrl',
+    source: SourceId.bluesky,
+    kind: kind,
+    rating: rating,
+    mediaUrl: mediaUrl,
+    thumbnailUrl: thumbnailUrl,
+    pageUrl: 'https://bsky.app/profile/artist/post/1',
+    authorName: '画师甲',
+    tags: tags,
+    publishedAt: DateTime.utc(2026, 12, 9),
+    width: 1080,
+    height: 1620,
+  );
+}
+
+void main() {
+  late Directory tempDir;
+  late SavedDatabase database;
+  late SavedRepository repository;
+  late List<String> requested;
+  late Map<String, http.Response> routes;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('video_saver_test_');
+    final filesDir = Directory(p.join(tempDir.path, 'saved_files'))
+      ..createSync(recursive: true);
+    database = SavedDatabase(NativeDatabase.memory());
+    repository = SavedRepository(database: database, filesDirectory: filesDir);
+    requested = [];
+    routes = {
+      '/v/playlist.m3u8': http.Response(
+        _mediaText,
+        200,
+        headers: {'content-type': 'application/vnd.apple.mpegurl'},
+      ),
+      '/v/seg0.ts': http.Response.bytes(_seg0, 200),
+      '/v/seg1.ts': http.Response.bytes(_seg1, 200),
+      '/v/clip.mp4': http.Response.bytes(
+        _mp4,
+        200,
+        headers: {'content-type': 'video/mp4'},
+      ),
+      '/v/thumb.jpg': http.Response.bytes(
+        _thumb,
+        200,
+        headers: {'content-type': 'image/jpeg'},
+      ),
+    };
+  });
+
+  tearDown(() async {
+    await database.close();
+    await tempDir.delete(recursive: true);
+  });
+
+  VideoSaver saver() {
+    final client = MockClient((request) async {
+      requested.add(request.url.toString());
+      return routes[request.url.path] ?? http.Response('not found', 404);
+    });
+    return VideoSaver(repository: repository, client: client);
+  }
+
+  List<FileSystemEntity> savedFiles() =>
+      Directory(p.join(tempDir.path, 'saved_files')).listSync();
+
+  /// 下载用的临时目录里没有残留文件。
+  void expectNoTempFiles() {
+    final dir = repository.tempDirectory;
+    expect(dir.existsSync() ? dir.listSync() : <FileSystemEntity>[], isEmpty);
+  }
+
+  test('保存 HLS 视频：分片拼成一个文件，写入记录，缩略图存在旁边', () async {
+    final outcome = await saver().save(_video());
+
+    expect(outcome, SaveOutcome.saved);
+    final rows = await database.watchActive().first;
+    final row = rows.single;
+    expect(row.kind, 'video');
+    expect(row.mediaUrl, _playlistUrl);
+    expect(row.authorName, '画师甲');
+    expect(row.source, 'bluesky');
+    expect(row.rating, 'general');
+    expect(row.width, 1080);
+    expect(row.height, 1620);
+    expect(jsonDecode(row.tags), ['anime']);
+
+    final expected = [..._seg0, ..._seg1];
+    expect(row.sha256, sha256.convert(expected).toString());
+    expect(File(repository.filePathOf(row)).readAsBytesSync(), expected);
+    expect(File(repository.thumbnailPathOf(row)).readAsBytesSync(), _thumb);
+    expectNoTempFiles();
+  });
+
+  test('保存直链 mp4 视频', () async {
+    final outcome = await saver().save(_video(mediaUrl: _mp4Url));
+
+    expect(outcome, SaveOutcome.saved);
+    final row = (await database.watchActive().first).single;
+    expect(row.sha256, sha256.convert(_mp4).toString());
+    expect(File(repository.filePathOf(row)).readAsBytesSync(), _mp4);
+    expectNoTempFiles();
+  });
+
+  test('视频命中自定义标签时，保存前拦截且不会下载', () async {
+    final rules = CustomBlockedTagsStore.memory(initial: [' #Anime ']);
+    addTearDown(rules.dispose);
+    final client = MockClient((request) async {
+      fail('保存门禁不应发出 HTTP 请求');
+    });
+    addTearDown(client.close);
+    final restricted = VideoSaver(
+      repository: repository,
+      client: client,
+      customBlockedTagsStore: rules,
+    );
+
+    await expectLater(restricted.save(_video(mediaUrl: _mp4Url)),
+        throwsA(isA<VideoDownloadException>()));
+    expect(await database.watchActive().first, isEmpty);
+    expectNoTempFiles();
+  });
+
+  test('下载期间新增屏蔽标签时，已有临时视频也不能落盘', () async {
+    final rules = CustomBlockedTagsStore.memory();
+    addTearDown(rules.dispose);
+    final client = MockClient((request) async {
+      requested.add(request.url.path);
+      if (request.url.path == '/v/thumb.jpg') await rules.add('anime');
+      return routes[request.url.path]!;
+    });
+    addTearDown(client.close);
+    final restricted = VideoSaver(
+      repository: repository,
+      client: client,
+      customBlockedTagsStore: rules,
+    );
+
+    await expectLater(restricted.save(_video(mediaUrl: _mp4Url)),
+        throwsA(isA<VideoDownloadException>()));
+    expect(requested, ['/v/clip.mp4', '/v/thumb.jpg']);
+    expect(await database.watchActive().first, isEmpty);
+    expect(savedFiles(), isEmpty);
+    expectNoTempFiles();
+  });
+
+  test('网络连接异常不会将签名地址传给可显示的错误', () async {
+    final client = MockClient((request) async {
+      throw http.ClientException('Could not connect to ${request.url}');
+    });
+    addTearDown(client.close);
+    final failing = VideoSaver(repository: repository, client: client);
+
+    await expectLater(
+      failing.save(_video(mediaUrl: '$_mp4Url?token=signed-value')),
+      throwsA(isA<VideoDownloadException>().having(
+        (error) => error.message,
+        '提示',
+        '连接失败，请检查网络后重试。',
+      )),
+    );
+    expectNoTempFiles();
+  });
+
+  test('地址已经保存过时直接返回，不再下载', () async {
+    await saver().save(_video());
+    requested.clear();
+
+    final outcome = await saver().save(_video());
+
+    expect(outcome, SaveOutcome.alreadySaved);
+    expect(requested, isEmpty);
+    expect(await database.watchActive().first, hasLength(1));
+  });
+
+  test('内容相同但地址不同时，不重复保存，并删除刚下载的临时文件', () async {
+    await saver().save(_video(mediaUrl: _mp4Url));
+    // 另一个地址，同样的内容。
+    routes['/v/copy.mp4'] = routes['/v/clip.mp4']!;
+
+    final outcome = await saver().save(
+      _video(mediaUrl: 'https://video.example.test/v/copy.mp4'),
+    );
+
+    expect(outcome, SaveOutcome.alreadySaved);
+    expect(await database.watchActive().first, hasLength(1));
+    // 收藏目录里只有第一次保存的视频和它的缩略图。
+    expect(savedFiles(), hasLength(2));
+    expectNoTempFiles();
+  });
+
+  test('缩略图取不到时，视频照常保存，只是没有缩略图', () async {
+    routes.remove('/v/thumb.jpg');
+
+    final outcome = await saver().save(_video());
+
+    expect(outcome, SaveOutcome.saved);
+    final row = (await database.watchActive().first).single;
+    expect(File(repository.filePathOf(row)).existsSync(), isTrue);
+    expect(File(repository.thumbnailPathOf(row)).existsSync(), isFalse);
+  });
+
+  test('缩略图不是图片时不保存缩略图', () async {
+    routes['/v/thumb.jpg'] = http.Response(
+      '<html>',
+      200,
+      headers: {'content-type': 'text/html'},
+    );
+
+    await saver().save(_video());
+
+    final row = (await database.watchActive().first).single;
+    expect(File(repository.thumbnailPathOf(row)).existsSync(), isFalse);
+  });
+
+  test('条目没有缩略图地址时不请求缩略图', () async {
+    await saver().save(_video(thumbnailUrl: null));
+
+    expect(requested.any((url) => url.contains('thumb')), isFalse);
+  });
+
+  test('成人内容和命中黑名单标签的内容不保存，也不发任何请求', () async {
+    for (final item in [
+      _video(rating: ContentRating.adult),
+      _video(tags: const ['anime', 'LOLI']),
+    ]) {
+      await expectLater(
+        saver().save(item),
+        throwsA(isA<VideoDownloadException>()),
+      );
+    }
+
+    expect(requested, isEmpty);
+    expect(await database.watchActive().first, isEmpty);
+  });
+
+  test('敏感内容可以保存，分级原样记录', () async {
+    await saver().save(_video(rating: ContentRating.sensitive));
+
+    final row = (await database.watchActive().first).single;
+    expect(row.rating, 'sensitive');
+  });
+
+  test('图片条目不能用视频保存器保存', () async {
+    await expectLater(
+      saver().save(_video(kind: MediaKind.image)),
+      throwsA(isA<ArgumentError>()),
+    );
+    expect(requested, isEmpty);
+  });
+
+  test('下载失败时库里没有记录，也没有残留文件', () async {
+    routes.remove('/v/seg1.ts');
+
+    await expectLater(
+      saver().save(_video()),
+      throwsA(isA<VideoDownloadException>()),
+    );
+
+    expect(await database.watchActive().first, isEmpty);
+    expect(savedFiles(), isEmpty);
+    expectNoTempFiles();
+  });
+
+  test('取消后库里没有记录，也没有残留文件', () async {
+    final token = VideoDownloadCancelToken();
+
+    await expectLater(
+      saver().save(
+        _video(),
+        cancelToken: token,
+        onProgress: (_) => token.cancel(),
+      ),
+      throwsA(isA<VideoDownloadCancelled>()),
+    );
+
+    expect(await database.watchActive().first, isEmpty);
+    expect(savedFiles(), isEmpty);
+    expectNoTempFiles();
+  });
+
+  test('收藏库按文件保存：文件被移动，不留临时文件，记录可以查到', () async {
+    final temp = File(p.join(tempDir.path, 'download.part'))
+      ..writeAsBytesSync(_mp4);
+    final hash = sha256.convert(_mp4).toString();
+
+    final outcome = await repository.saveFile(
+      item: _video(mediaUrl: _mp4Url),
+      file: temp,
+      hash: hash,
+      thumbnail: Uint8List.fromList(_thumb),
+    );
+
+    expect(outcome, SaveOutcome.saved);
+    expect(temp.existsSync(), isFalse);
+    expect(
+        File(p.join(tempDir.path, 'saved_files', hash)).existsSync(), isTrue);
+    expect(await repository.isSaved(_mp4Url), isTrue);
+    expect(await repository.isSaved('https://video.example.test/other.mp4'),
+        isFalse);
+  });
+}

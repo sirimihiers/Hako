@@ -1,0 +1,110 @@
+{
+  "feed": [
+    {
+      "post": {
+        "uri": "at://did:plc:exampleartist0001/app.bsky.feed.post/3kaaaaaaaa1",
+        "cid": "bafyexamplepost1",
+        "author": {
+          "did": "did:plc:exampleartist0001",
+          "handle": "artist-one.example.social",
+          "displayName": "画师甲"
+        },
+        "record": {
+          "$type": "app.bsky.feed.post",
+          "text": "新作出炉 #原创 #illustration",
+          "createdAt": "2026-12-07T12:00:00.000Z",
+          "tags": ["original"]
+        },
+        "embed": {
+          "$type": "app.bsky.embed.images#view",
+          "images": [
+            {
+              "thumb": "https://cdn.example.test/thumb1.jpg",
+              "fullsize": "https://cdn.example.test/full1.jpg",
+              "alt": "",
+              "aspectRatio": { "width": 1200, "height": 1600 }
+            }
+          ]
+        },
+        "labels": []
+      }
+    },
+    {
+      "post": {
+        "uri": "at://did:plc:exampleartist0001/app.bsky.feed.post/3kaaaaaaaa2",
+        "cid": "bafyexamplepost2",
+        "author": {
+          "did": "did:plc:exampleartist0001",
+          "handle": "artist-one.example.social",
+          "displayName": "画师甲"
+        },
+        "record": {
+          "$type": "app.bsky.feed.post",
+          "text": "动画 PV 试做",
+          "createdAt": "2026-12-06T09:00:00.000Z"
+        },
+        "embed": {
+          "$type": "app.bsky.embed.video#view",
+          "cid": "bafyexamplevideo1",
+          "playlist": "https://video.example.test/pl.m3u8",
+          "thumbnail": "https://cdn.example.test/vthumb.jpg",
+          "aspectRatio": { "width": 1920, "height": 1080 }
+        },
+        "labels": []
+      }
+    },
+    {
+      "post": {
+        "uri": "at://did:plc:exampleartist0001/app.bsky.feed.post/3kaaaaaaaa3",
+        "cid": "bafyexamplepost3",
+        "author": {
+          "did": "did:plc:exampleartist0001",
+          "handle": "artist-one.example.social",
+          "displayName": "画师甲"
+        },
+        "record": {
+          "$type": "app.bsky.feed.post",
+          "text": "只有文字，没有图片",
+          "createdAt": "2026-12-05T09:00:00.000Z"
+        },
+        "labels": []
+      }
+    },
+    {
+      "post": {
+        "uri": "at://did:plc:exampleartist0001/app.bsky.feed.post/3kaaaaaaaa4",
+        "cid": "bafyexamplepost4",
+        "author": {
+          "did": "did:plc:exampleartist0001",
+          "handle": "artist-one.example.social",
+          "displayName": "画师甲"
+        },
+        "record": {
+          "$type": "app.bsky.feed.post",
+          "text": "带成人标签的测试帖",
+          "createdAt": "2026-12-04T09:00:00.000Z"
+        },
+        "embed": {
+          "$type": "app.bsky.embed.images#view",
+          "images": [
+            {
+              "thumb": "https://cdn.example.test/thumb4.jpg",
+              "fullsize": "https://cdn.example.test/full4.jpg",
+              "alt": "",
+              "aspectRatio": { "width": 1000, "height": 1000 }
+            }
+          ]
+        },
+        "labels": [
+          {
+            "src": "did:plc:exampleartist0001",
+            "uri": "at://did:plc:exampleartist0001/app.bsky.feed.post/3kaaaaaaaa4",
+            "val": "porn",
+            "cts": "2026-12-04T09:00:01.000Z"
+          }
+        ]
+      }
+    }
+  ],
+  "cursor": "next-page-token"
+}

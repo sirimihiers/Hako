@@ -1,0 +1,8 @@
+# 使用 Flutter 官方推荐的 lint 规则。
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+    - ios/**
+    - windows/**
+include: package:flutter_lints/flutter.yaml

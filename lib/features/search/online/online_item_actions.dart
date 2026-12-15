@@ -1,0 +1,505 @@
+import 'dart:async';
+
+import 'package:material_ui/material_ui.dart';
+
+import '../../../shared/image_viewer_page.dart';
+import '../../../shared/local_media_exporter.dart';
+import '../../../shared/media/channel_detail_sheet.dart';
+import '../../../shared/media/channel_media_detail.dart';
+import '../../../shared/channel_style.dart'
+    show ratingBadgeLabel, ratingRequiresBlur;
+import '../../discover/data/content_rules.dart'
+    show ContentRules, CustomBlockedTagsStore, NsfwFilter;
+import '../../discover/data/hanime_parser.dart';
+import '../../discover/data/hanime_source.dart';
+import '../../discover/feed_channel_card.dart' show FeedAttribution;
+import '../../discover/feed_controller.dart';
+import '../../discover/feed_image_preview.dart';
+import '../../discover/feed_item_access_guard.dart';
+import '../../discover/image_saver.dart';
+import '../../discover/model/feed_item.dart';
+import '../../discover/model/source_capabilities.dart';
+import '../../discover/original_request_queue.dart';
+import '../../discover/save_image_action.dart';
+import '../../discover/sources_store.dart';
+import '../../saved/data/browse_history_store.dart';
+import '../../saved/data/saved_repository.dart';
+import '../../video/inline_video_preview.dart';
+import '../../video/online_video.dart';
+import '../../video/video_progress_store.dart';
+import 'online_search_session.dart';
+
+/// 在线条目的保存、导出、播放、全屏与详情动作。
+class OnlineItemActions {
+  OnlineItemActions({
+    required this.session,
+    required this.repository,
+    required this.sourcesStore,
+    required this.customBlockedTagsStore,
+    required this.nsfwFilter,
+    required this.onSaveImage,
+    required this.onTagSelected,
+    required this.onReveal,
+    this.browseHistoryStore,
+  });
+
+  final OnlineSearchSession session;
+  final Future<SavedRepository> repository;
+  final SourcesStore? sourcesStore;
+  final CustomBlockedTagsStore? customBlockedTagsStore;
+  final NsfwFilter Function() nsfwFilter;
+  final Future<BookmarkResult> Function(FeedItem item)? onSaveImage;
+  final ValueChanged<String> onTagSelected;
+  final ValueChanged<String> onReveal;
+
+  /// 测试可注入独立历史；不传则写入全局共享实例。
+  final BrowseHistoryStore? browseHistoryStore;
+
+  BrowseHistoryStore get _history =>
+      browseHistoryStore ?? BrowseHistoryStore.shared;
+
+  void _recordHistory(FeedItem item) {
+    unawaited(_history.record(
+      item,
+      rules: customBlockedTagsStore?.toRules() ?? const ContentRules(),
+    ));
+  }
+
+  Future<String?> exportImage(
+    FeedItem item,
+    bool Function() canAccess, {
+    String? knownOriginalUrl,
+  }) async {
+    checkFeedImageAccess(
+      item,
+      customBlockedTagsStore: customBlockedTagsStore,
+      canAccess: canAccess,
+    );
+    final url = await originalFeedImageDownloadUrl(
+      item,
+      knownOriginalUrl: knownOriginalUrl,
+      resolvePixiv: () async => sourcesStore?.resolvePixivOriginal(
+        item,
+        canAccess,
+        foreground: true,
+      ),
+    );
+    checkFeedImageAccess(
+      item,
+      customBlockedTagsStore: customBlockedTagsStore,
+      canAccess: canAccess,
+    );
+    final result = await LocalMediaExporter.instance.saveNetworkImageToGallery(
+      url,
+      referer: item.pageUrl.isEmpty ? null : item.pageUrl,
+    );
+    return result.message;
+  }
+
+  void play(
+    BuildContext context,
+    FeedItem item,
+    bool Function() canAccess, {
+    HanimeDetailWithQualities? initialDetail,
+  }) {
+    openOnlineVideo(
+      context,
+      item,
+      nsfwFilter: nsfwFilter(),
+      customBlockedTagsStore: customBlockedTagsStore,
+      canAccess: canAccess,
+      accessChanges: session.reference,
+      initialDetail: initialDetail,
+      resumeWithoutPrompt: initialDetail != null,
+      onPlaybackStarted: () => _recordHistory(item),
+    );
+  }
+
+  Future<void> openFullImage(
+    BuildContext context,
+    FeedItem item,
+    String? originalUrl,
+    ImageProvider<Object>? gridImage,
+    bool Function() canAccess,
+    ImageBookmark bookmark, {
+    int initialIndex = 0,
+    List<String?>? resolvedPageUrls,
+    List<ImageProvider<Object>?>? resolvedGalleryPages,
+  }) async {
+    final focus = OriginalImageFocus();
+    bool active() => focus.isOpen && canAccess();
+    List<String?>? galleryUrls = resolvedPageUrls;
+    final page0Url = galleryUrls?.firstOrNull ?? originalUrl;
+    final plan = feedFullscreenImagePlan(
+      item,
+      visibleOriginalUrl: page0Url,
+      visiblePreview: gridImage,
+      canAccess: active,
+      resolveOriginal: (item, stillNeeded, {refresh = false}) async {
+        bool allowed() => stillNeeded() && active();
+        if (!allowed()) return null;
+        final url = await sourcesStore?.resolvePixivOriginal(
+          item,
+          allowed,
+          refresh: refresh,
+          foreground: true,
+        );
+        return allowed() ? url : null;
+      },
+    );
+    try {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (context) => OriginalImageFocusOwner(
+            focus: focus,
+            child: FeedItemAccessGuard(
+              controller: session.reference,
+              canAccess: canAccess,
+              child: ChannelImageViewerPage(
+                imageProvider: plan.initial,
+                previewImageProvider: plan.preview,
+                resolveOriginalOnOpen: plan.resolveOnOpen,
+                resolveOriginal: plan.resolve,
+                initialIndex: initialIndex,
+                initialGalleryPages: resolvedGalleryPages,
+                loadGallery: feedFullscreenGallery(
+                  item,
+                  canAccess: active,
+                  resolvePages: (item, needed, {refresh = false}) async {
+                    final pages = await sourcesStore?.resolvePixivArtworkPages(
+                      item,
+                      needed,
+                      refresh: refresh,
+                      foreground: true,
+                    );
+                    if (pages != null) galleryUrls = pages;
+                    return pages;
+                  },
+                ),
+                galleryCountHint: item.pixivPageCount,
+                title: item.title,
+                authorName: item.authorCaption,
+                authorAvatarUrl: item.displayAvatar,
+                sourceLabel: item.sourceCaption,
+                onSavePageToGallery: (pageIndex) {
+                  final pageUrl = galleryUrls != null &&
+                          pageIndex >= 0 &&
+                          pageIndex < galleryUrls!.length
+                      ? galleryUrls![pageIndex]
+                      : null;
+                  return exportImage(
+                    item,
+                    canAccess,
+                    knownOriginalUrl:
+                        pageUrl ?? galleryUrls?.firstOrNull ?? originalUrl,
+                  );
+                },
+                archive: bookmark,
+              ),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      focus.close();
+    }
+  }
+
+  Future<void> showDetail(
+    BuildContext context,
+    FeedItem item,
+    ImageProvider<Object>? gridImage,
+    String? originalUrl,
+    Object? motionTag,
+  ) async {
+    final sourceController = session.controller;
+    final knownTags = sourceController.tagsFor(item);
+    bool allows(FeedController controller) {
+      final rated = controller.itemWithCurrentRating(item);
+      if (rated.pixivXRestrict == 2 && item.pixivXRestrict != 2) return false;
+      return !(rated.rating.index > item.rating.index &&
+              ratingRequiresBlur(rated.rating)) &&
+          controller.canDisplayItem(
+            item,
+            nsfwFilter(),
+            additionalTags: knownTags,
+          );
+    }
+
+    bool canAccess() =>
+        context.mounted &&
+        session.controller.sourceKeysForItem(item.id).isNotEmpty &&
+        allows(sourceController) &&
+        (identical(session.controller, sourceController) ||
+            allows(session.controller));
+    if (!canAccess()) return;
+    if (item.kind == MediaKind.image) _recordHistory(item);
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final isVideo = item.kind == MediaKind.video;
+    final focus = isVideo ? null : OriginalImageFocus();
+    bool active() => (focus?.isOpen ?? false) && canAccess();
+    ImageProvider<Object>? drawnDetail;
+    ImageProvider<Object>? drawnMotionFrame;
+    var videoPlaybackStarted = false;
+    String? drawnDetailUrl;
+    HanimeDetailWithQualities? resolvedHanimeDetail;
+    final imageMotionTag = motionTag;
+    var currentPageIndex = 0;
+    List<String?>? resolvedPageUrls;
+    List<ImageProvider<Object>?>? resolvedPageProviders;
+
+    String? page0Url() =>
+        resolvedPageUrls?.firstOrNull ?? drawnDetailUrl ?? originalUrl;
+
+    String? activePageUrl() {
+      final urls = resolvedPageUrls;
+      if (urls != null &&
+          currentPageIndex >= 0 &&
+          currentPageIndex < urls.length) {
+        final current = urls[currentPageIndex];
+        if (current != null) return current;
+      }
+      return page0Url();
+    }
+
+    final isPixivGalleryCandidate = !isVideo &&
+        sourcesStore != null &&
+        RegExp(r'^pixiv:[0-9]+$').hasMatch(item.id) &&
+        item.pixivPageCount != 1;
+    final Widget? poster = isPixivGalleryCandidate
+        ? FeedDetailGalleryPreview(
+            item: item,
+            gridImage: gridImage,
+            originalUrl: originalUrl,
+            stillNeeded: active,
+            deferOriginalUntilMotionEnds: imageMotionTag != null,
+            onFullFrame: (image) {
+              drawnDetail = image;
+              drawnDetailUrl = image.url;
+            },
+            onRenderedFrame: (frame) => drawnMotionFrame = frame,
+            resolveOriginal: (item, needed, {refresh = false}) async =>
+                sourcesStore?.resolvePixivOriginal(item, needed,
+                    refresh: refresh, foreground: true),
+            resolvePages: (item, needed, {refresh = false}) async =>
+                sourcesStore?.resolvePixivArtworkPages(item, needed,
+                    refresh: refresh, foreground: true),
+            onPagesResolved: (urls, providers) {
+              resolvedPageUrls = urls;
+              resolvedPageProviders = providers;
+            },
+            onPageChanged: (index, _, provider) {
+              currentPageIndex = index;
+              if (provider != null) drawnMotionFrame = provider;
+            },
+          )
+        : feedDetailPreview(
+            item,
+            gridImage,
+            originalUrl,
+            stillNeeded: active,
+            deferOriginalUntilMotionEnds: imageMotionTag != null,
+            onFullFrame: (image) {
+              drawnDetail = image;
+              drawnDetailUrl = image.url;
+            },
+            onRenderedFrame: (frame) => drawnMotionFrame = frame,
+            resolveOriginal: sourcesStore == null
+                ? null
+                : (item, needed, {refresh = false}) async =>
+                    sourcesStore?.resolvePixivOriginal(item, needed,
+                        refresh: refresh, foreground: true),
+          );
+    Widget? preview = poster;
+    var previewIsPlayer = false;
+    if (isVideo) {
+      final progressKey = VideoProgressKey.forWork(item);
+      if (item.source.usesHanimePlayer) {
+        preview = InlineVideoPreview(
+          pageUrl: item.pageUrl,
+          poster: poster,
+          canAccess: canAccess,
+          progressKey: progressKey,
+          onPlaybackStarted: () {
+            videoPlaybackStarted = true;
+            _recordHistory(item);
+          },
+          resolveStreams: () async {
+            final detail = await resolveHanimeVideoWithQualities(item);
+            if (!context.mounted ||
+                detail == null ||
+                !canAccess() ||
+                !session.controller.canDisplayItem(
+                  detail.item,
+                  nsfwFilter(),
+                  additionalTags: detail.item.tags,
+                )) {
+              return const [];
+            }
+            resolvedHanimeDetail = detail;
+            return detail.streams;
+          },
+        );
+        previewIsPlayer = true;
+      } else if (item.mediaUrl.isNotEmpty) {
+        preview = InlineVideoPreview(
+          pageUrl: item.pageUrl,
+          url: item.mediaUrl,
+          poster: poster,
+          progressKey: progressKey,
+          onPlaybackStarted: () {
+            videoPlaybackStarted = true;
+            _recordHistory(item);
+          },
+        );
+        previewIsPlayer = true;
+      }
+    }
+    final isPixivWork = RegExp(r'^pixiv:[0-9]+$').hasMatch(item.id);
+    final bookmark = isVideo
+        ? null
+        : ImageBookmark(
+            item: item,
+            repository: () => repository,
+            canAccess: () =>
+                active() &&
+                sourceController.itemWithCurrentRating(item).rating.index <=
+                    item.rating.index &&
+                session.controller.itemWithCurrentRating(item).rating.index <=
+                    item.rating.index,
+            knownOriginalUrl: isPixivWork ? page0Url : activePageUrl,
+            currentTags: () => {
+              ...knownTags,
+              ...sourceController.tagsFor(item),
+              ...session.controller.tagsFor(item),
+            },
+            blockedTagsStore: customBlockedTagsStore,
+            onSaveImage: onSaveImage,
+          );
+    final focusOwner = focus;
+    Widget wrapContent(Widget content) {
+      final guarded = FeedItemAccessGuard(
+        controller: session.reference,
+        canAccess: canAccess,
+        child: content,
+      );
+      return focusOwner == null
+          ? guarded
+          : OriginalImageFocusOwner(focus: focusOwner, child: guarded);
+    }
+
+    try {
+      await showChannelMediaDetail(
+        context,
+        ChannelMediaDetail(
+          isVideo: isVideo,
+          authorName: item.displayAuthorName,
+          isCircle: item.authorRole == FeedAuthorRole.circle,
+          originSourceUrl: item.displayOrigin,
+          authorAvatarUrl: item.displayAvatar,
+          sourceLabel: item.sourceCaption,
+          pageUrl: item.displayPage,
+          title: item.title,
+          tags: item.tags,
+          sensitive: ratingRequiresBlur(item.rating),
+          ratingBadge: item.rating == ContentRating.adult
+              ? ratingBadgeLabel(item.rating)
+              : null,
+          preview: preview,
+          previewIsPlayer: previewIsPlayer,
+          useMotionSheet: true,
+          motion: gridImage == null
+              ? null
+              : ChannelDetailMotionConfig(
+                  tag: imageMotionTag,
+                  frame: gridImage,
+                  resolvePopFrame: () => drawnMotionFrame,
+                  allowPopFlight: () =>
+                      !videoPlaybackStarted && currentPageIndex == 0,
+                  wrapFrame: (child) => FeedItemAccessGuard(
+                    controller: session.reference,
+                    canAccess: canAccess,
+                    showBlockedMessage: false,
+                    child: child,
+                  ),
+                ),
+          footerHint: isVideo ? videoHint(item) : null,
+          onOpenFullImage: isVideo
+              ? null
+              : () {
+                  if (canAccess()) {
+                    openFullImage(
+                      context,
+                      item,
+                      activePageUrl(),
+                      drawnDetail ?? gridImage,
+                      canAccess,
+                      bookmark!,
+                      initialIndex: currentPageIndex,
+                      resolvedPageUrls: resolvedPageUrls,
+                      resolvedGalleryPages: resolvedPageProviders,
+                    );
+                  }
+                },
+          onPlayVideo: isVideo
+              ? () {
+                  if (canAccess()) {
+                    videoPlaybackStarted = true;
+                    play(
+                      context,
+                      item,
+                      canAccess,
+                      initialDetail: resolvedHanimeDetail,
+                    );
+                  }
+                }
+              : null,
+          onTapTag: onTagSelected,
+          customActionsWidget: isVideo
+              ? onlineBookmarkButton(
+                  item,
+                  sourcesStore,
+                  customBlockedTagsStore: customBlockedTagsStore,
+                  canAccess: canAccess,
+                )
+              : SaveImageAction(
+                  bookmark: bookmark!,
+                  onExportToLocal: () => exportImage(
+                    item,
+                    canAccess,
+                    knownOriginalUrl: activePageUrl(),
+                  ),
+                  onMessage: (text) {
+                    messenger
+                      ?..hideCurrentSnackBar()
+                      ..showSnackBar(SnackBar(content: Text(text)));
+                  },
+                ),
+          wrapContent: wrapContent,
+        ),
+      );
+    } finally {
+      bookmark?.dispose();
+      focus?.close();
+    }
+  }
+
+  /// 卡片点击：先揭开敏感模糊，已揭开或全年龄时打开详情。
+  void onTapItem(
+    BuildContext context,
+    FeedItem item,
+    ImageProvider<Object>? gridImage,
+    String? originalUrl,
+    Object? motionTag,
+  ) {
+    if (!session.controller.canDisplayItem(item, nsfwFilter())) return;
+    final rated = session.controller.itemWithCurrentRating(item);
+    final blurred =
+        ratingRequiresBlur(rated.rating) && !session.isRevealed(item.id);
+    if (blurred) {
+      onReveal(item.id);
+    } else {
+      showDetail(context, rated, gridImage, originalUrl, motionTag);
+    }
+  }
+}

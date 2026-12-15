@@ -1,0 +1,645 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:drift/drift.dart' show Value;
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/saved/browse_history_page.dart';
+import 'package:hako/features/saved/collections_page.dart';
+import 'package:hako/features/saved/download_manager_page.dart';
+import 'package:hako/features/saved/trash_page.dart';
+import 'package:hako/features/saved/data/saved_database.dart';
+import 'package:hako/features/saved/data/saved_repository.dart';
+import 'package:hako/features/saved/saved_page.dart';
+import 'package:hako/shared/channel/channel_filter_bubble.dart';
+import 'package:hako/shared/channel/channel_media_filter_bar.dart';
+
+FeedItem _item({
+  required String author,
+  required ContentRating rating,
+  required String pageUrl,
+  MediaKind kind = MediaKind.image,
+}) {
+  return FeedItem(
+    id: 'bluesky:$pageUrl',
+    source: SourceId.bluesky,
+    kind: kind,
+    rating: rating,
+    hasExplicitAdultRating: rating == ContentRating.adult,
+    mediaUrl: '$pageUrl/full.jpg',
+    pageUrl: pageUrl,
+    authorName: author,
+    tags: const ['anime'],
+    publishedAt: DateTime.utc(2026, 12, 8),
+  );
+}
+
+/// 用真实的内存数据库和临时目录创建收藏库（测试中用 runAsync 执行真实的异步 IO）。
+Future<SavedRepository> _openRepository(
+  WidgetTester tester,
+  List<FeedItem> items,
+) async {
+  final repository = await tester.runAsync(() async {
+    final dir = await Directory.systemTemp.createTemp('saved_page_test_');
+    final filesDir = Directory(p.join(dir.path, 'files'))..createSync();
+    final repo = SavedRepository(
+      database: SavedDatabase(NativeDatabase.memory()),
+      filesDirectory: filesDir,
+    );
+    for (var i = 0; i < items.length; i++) {
+      await repo.save(
+        item: items[i],
+        bytes: Uint8List.fromList(utf8.encode('content-$i')),
+      );
+    }
+    return repo;
+  });
+  return repository!;
+}
+
+/// 等待数据库的流把结果送进界面：真实异步执行一小段时间，再推进测试时钟。
+Future<void> _settle(WidgetTester tester) async {
+  for (var i = 0; i < 10; i++) {
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump(const Duration(milliseconds: 20));
+  }
+}
+
+void main() {
+  testWidgets('显示保存的内容，敏感内容默认模糊，点一下才揭开', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/1',
+      ),
+      _item(
+        author: '画师乙',
+        rating: ContentRating.sensitive,
+        pageUrl: 'https://example.test/2',
+      ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.text('画师甲').last, findsOneWidget);
+    expect(find.text('画师乙'), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+
+    await tester.tap(find.text('画师乙'));
+    await tester.pump();
+
+    expect(find.byType(ImageFiltered), findsNothing);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('点开普通内容显示作者、来源和网址', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/1',
+      ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    await tester.tap(find.text('画师甲'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('画师甲').last, findsOneWidget);
+    expect(find.text('Bluesky').last, findsOneWidget);
+    expect(find.text('https://example.test/1').last, findsOneWidget);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('视频条目有播放图标，缩略图取自缩略图文件，不会拿视频文件当图片', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/1',
+        kind: MediaKind.video,
+      ),
+      _item(
+        author: '画师乙',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/2',
+      ),
+    ]);
+    final rows =
+        (await tester.runAsync(() => repository.database.watchActive().first))!;
+    final video = rows.firstWhere((row) => row.kind == 'video');
+    final image = rows.firstWhere((row) => row.kind == 'image');
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.byIcon(Icons.play_circle_fill), findsOneWidget);
+    final shownFiles = [
+      for (final widget in tester.widgetList<Image>(find.byType(Image)))
+        if (widget.image case FileImage image) image.file.path,
+    ];
+    expect(
+      shownFiles,
+      unorderedEquals([
+        repository.thumbnailPathOf(video),
+        repository.filePathOf(image),
+      ]),
+    );
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('视频没有缩略图时显示占位图标', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/1',
+        kind: MediaKind.video,
+      ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.byIcon(Icons.videocam_outlined), findsOneWidget);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('点开视频的详情有播放按钮，点播放用本地视频文件播放', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/1',
+        kind: MediaKind.video,
+      ),
+    ]);
+    final video =
+        (await tester.runAsync(() => repository.database.watchActive().first))!
+            .single;
+    final played = <(SavedItem, String)>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SavedPage(
+          repository: repository,
+          onPlayVideo: (item, path) => played.add((item, path)),
+        ),
+      ),
+    );
+    await _settle(tester);
+
+    await tester.tap(find.text('画师甲'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+
+    expect(played, hasLength(1));
+    expect(played.single.$1.sha256, video.sha256);
+    expect(played.single.$2, repository.filePathOf(video));
+    // 详情已经关掉。
+    expect(find.text('播放'), findsNothing);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('图片的详情没有播放按钮', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/1',
+      ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    await tester.tap(find.text('画师甲'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('画师甲').last, findsOneWidget);
+    expect(find.text('播放'), findsNothing);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('没有保存内容时显示空状态', (tester) async {
+    final repository = await _openRepository(tester, const []);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.textContaining('还没有保存的内容'), findsOneWidget);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('空库仍能往返三个快捷入口与回收站', (tester) async {
+    final repository = await _openRepository(tester, const []);
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+    for (final (entry, page) in [
+      (find.text('收藏夹'), CollectionsPage),
+      (find.text('浏览历史'), BrowseHistoryPage),
+      (find.text('下载管理'), DownloadManagerPage),
+      (find.byTooltip('回收站'), TrashPage),
+    ]) {
+      await tester.tap(entry);
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.byType(page), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('还没有保存的内容'), findsOneWidget);
+    }
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('收藏库窄屏大字与暗色：无内容时仍可操作新增和排序', (tester) async {
+    final repository = await _openRepository(tester, const []);
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData.dark(),
+      home: Builder(
+          builder: (context) => MediaQuery(
+                data: MediaQuery.of(context)
+                    .copyWith(textScaler: const TextScaler.linear(1.6)),
+                child: SavedPage(repository: repository),
+              )),
+    ));
+    await _settle(tester);
+    expect(find.text('下载管理').hitTestable(), findsOneWidget);
+    await tester.ensureVisible(find.text('新增'));
+    await tester.tap(find.text('新增'));
+    await tester.pumpAndSettle();
+    expect(find.text('新建收藏夹'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('最新'));
+    await tester.pumpAndSettle();
+    expect(find.text('最早'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('收藏库媒体条直接切类型，排序以收藏时间为准，不用标签充当标题', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师图片',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/pic',
+        kind: MediaKind.image,
+      ),
+      _item(
+        author: '画师视频',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/vid',
+        kind: MediaKind.video,
+      ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.text('画师图片'), findsOneWidget);
+    expect(find.text('画师视频'), findsOneWidget);
+
+    expect(find.text('#anime'), findsNothing);
+    expect(tester.getTopLeft(find.text('画师视频')).dx,
+        lessThan(tester.getTopLeft(find.text('画师图片')).dx));
+    await tester.tap(find.text('最新'));
+    await tester.pumpAndSettle();
+    expect(find.text('最早'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('画师图片')).dx,
+        lessThan(tester.getTopLeft(find.text('画师视频')).dx));
+    await tester.tap(find.text('图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('画师图片'), findsOneWidget);
+    expect(find.text('画师视频'), findsNothing);
+    await tester.tap(find.text('视频'));
+    await tester.pumpAndSettle();
+    expect(find.text('画师图片'), findsNothing);
+    expect(find.text('画师视频'), findsOneWidget);
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('画师图片'), findsOneWidget);
+    expect(find.text('画师视频'), findsOneWidget);
+
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('未分类、长按追加与回收站不揭开敏感图，批量取消不变', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+          author: '甲',
+          rating: ContentRating.general,
+          pageUrl: 'https://example.test/pic'),
+      _item(
+          author: '乙',
+          rating: ContentRating.sensitive,
+          pageUrl: 'https://example.test/other'),
+    ]);
+    final db = repository.database;
+    final (a, b, one, two) = (await tester.runAsync(() async {
+      final a = await db.createCollection('A');
+      final b = await db.createCollection('B');
+      final items = await db.watchActive().first;
+      final one = items.singleWhere((item) => item.authorName == '甲');
+      final two = items.singleWhere((item) => item.authorName == '乙');
+      await repository.setItemCollections(one.id, {a});
+      return (a, b, one, two);
+    }))!;
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+    await tester.tap(find.text('未分类'));
+    await _settle(tester);
+    expect(find.text('甲'), findsNothing);
+    expect(find.text('乙'), findsOneWidget);
+    await tester.tap(find.text('全部收藏'));
+    await _settle(tester);
+    await tester.longPress(find.text('乙'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1'), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    await tester.tap(find.text('甲'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2'), findsOneWidget);
+    await tester.tap(find.text('加入收藏夹'));
+    await _settle(tester);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('B'));
+    await tester.pump();
+    await tester.tap(find.text('完成'));
+    await _settle(tester);
+    await tester.pumpAndSettle();
+    expect(await tester.runAsync(() => db.getCollectionIdsForItem(one.id)),
+        {a, b});
+    expect(
+        await tester.runAsync(() => db.getCollectionIdsForItem(two.id)), {b});
+    expect(find.text('已选 2'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    await tester.longPress(find.text('甲'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('乙'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    await tester.tap(find.text('移入回收站'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('取消').last);
+    await tester.pumpAndSettle();
+    expect(find.text('已选 2'), findsOneWidget);
+    expect(await tester.runAsync(db.getDeleted), isEmpty);
+    await tester.tap(find.text('移入回收站'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('移入'));
+    await _settle(tester);
+    expect(await tester.runAsync(db.getDeleted), hasLength(2));
+    await tester.runAsync(() => repository.restoreFromTrash(one));
+    await _settle(tester);
+    expect(await tester.runAsync(() => db.getCollectionIdsForItem(one.id)),
+        {a, b});
+    expect(find.text('甲'), findsOneWidget);
+    expect(find.text('乙'), findsNothing);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.runAsync(db.close);
+  });
+
+  testWidgets('收藏库深滚双击顶栏回顶，切类型不会批量处理不可见项', (tester) async {
+    final repository = await _openRepository(tester, [
+      for (var i = 0; i < 22; i++)
+        _item(
+            author: '作者$i',
+            rating: ContentRating.general,
+            pageUrl: 'https://example.test/$i'),
+    ]);
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+    final scroll = tester
+        .widget<CustomScrollView>(find.byType(CustomScrollView))
+        .controller!;
+    scroll.jumpTo(500);
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(0));
+    final title = tester.getCenter(find.text('收藏库'));
+    await tester.tapAt(title);
+    await tester.pump(const Duration(milliseconds: 70));
+    await tester.tapAt(title);
+    await tester.pumpAndSettle();
+    expect(scroll.offset, 0);
+    await tester.longPress(find.text('作者21'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1'), findsOneWidget);
+    await tester.tap(find.text('视频'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1'), findsNothing);
+    await tester.tap(find.text('图片'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1'), findsNothing);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('已保存页顶栏 NSFW 按钮可切换显示成人内容与仅看 NSFW', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师全年龄',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/general',
+      ),
+      _item(
+        author: '画师成人',
+        rating: ContentRating.adult,
+        pageUrl: 'https://example.test/adult',
+      ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.text('画师全年龄'), findsOneWidget);
+    expect(find.text('画师成人'), findsNothing);
+
+    await tester.tap(find.byIcon(Icons.visibility_off_outlined));
+    await tester.pumpAndSettle();
+    expect(find.text('画师全年龄'), findsOneWidget);
+    expect(find.text('画师成人'), findsOneWidget);
+    expect(find.text('NSFW'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('NSFW：显示全部（点击仅看 NSFW）'));
+    await tester.pumpAndSettle();
+    expect(find.text('画师全年龄'), findsNothing);
+    expect(find.text('画师成人'), findsOneWidget);
+
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('收藏库滚过媒体条后轻回不浮出，左下角气泡循环筛选并在回顶后隐藏', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(390, 680));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = await _openRepository(tester, [
+      for (var i = 0; i < 24; i++)
+        _item(
+          author: '画师$i',
+          rating: ContentRating.general,
+          pageUrl: 'https://example.test/$i',
+          kind: i.isEven ? MediaKind.image : MediaKind.video,
+        ),
+    ]);
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    expect(find.byType(ChannelFilterBubble), findsNothing);
+    final list = find.byType(CustomScrollView);
+    final scroll = tester.widget<CustomScrollView>(list).controller!;
+
+    await tester.timedDrag(
+        list, const Offset(0, -420), const Duration(milliseconds: 900));
+    await tester.pumpAndSettle();
+    expect(scroll.offset, greaterThan(300));
+    expect(
+        find.byKey(const ValueKey('channel-kind-image')).hitTestable(),
+        findsNothing);
+    expect(find.byType(ChannelFilterBubble).hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(find.byType(ChannelFilterBubble)).dx, 14);
+
+    // 轻微回滑不再重新浮出顶部筛选条
+    await tester.timedDrag(
+        list, const Offset(0, 32), const Duration(milliseconds: 700));
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('channel-kind-image')).hitTestable(),
+        findsNothing);
+    expect(find.byType(ChannelFilterBubble).hitTestable(), findsOneWidget);
+
+    await tester.tap(find.byType(ChannelFilterBubble));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<ChannelFilterBubble>(find.byType(ChannelFilterBubble))
+            .selected,
+        MediaKind.image);
+
+    await tester.tap(find.byType(ChannelFilterBubble));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<ChannelFilterBubble>(find.byType(ChannelFilterBubble))
+            .selected,
+        MediaKind.video);
+
+    final title = tester.getCenter(find.text('收藏库'));
+    await tester.tapAt(title);
+    await tester.pump(const Duration(milliseconds: 70));
+    await tester.tapAt(title);
+    await tester.pumpAndSettle();
+    expect(scroll.offset, closeTo(0, 0.01));
+    expect(find.byType(ChannelFilterBubble), findsNothing);
+    expect(
+        tester
+            .widget<ChannelMediaFilterBar>(find.byType(ChannelMediaFilterBar))
+            .selected,
+        MediaKind.video);
+
+    await tester.tap(find.byKey(const ValueKey('channel-kind-all')));
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<ChannelMediaFilterBar>(find.byType(ChannelMediaFilterBar))
+            .selected,
+        isNull);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('收藏库卡片右上角：单图显示收藏日期，多图显示 1/图数，视频显示时长且均不显示收藏日期',
+      (tester) async {
+    final savedAt = DateTime(2026, 3, 9, 12, 0);
+    final db = SavedDatabase(NativeDatabase.memory());
+    final dir = Directory.systemTemp.createTempSync('hako-saved-meta-');
+    final repository = SavedRepository(database: db, filesDirectory: dir);
+    addTearDown(() async {
+      await db.close();
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    await tester.runAsync(() async {
+      await db.insertItem(SavedItemsCompanion.insert(
+        sha256: 'a' * 64,
+        pageUrl: 'https://example.test/single',
+        source: SourceId.danbooru.name,
+        mediaUrl: 'https://example.test/single.png',
+        authorName: '单图作者',
+        kind: MediaKind.image.name,
+        rating: ContentRating.general.name,
+        tags: '["solo"]',
+        savedAt: savedAt,
+      ));
+      await db.insertItem(SavedItemsCompanion.insert(
+        sha256: 'b' * 64,
+        pageUrl: 'https://www.pixiv.net/artworks/88',
+        source: SourceId.custom.name,
+        mediaUrl: 'https://example.test/multi.png',
+        authorName: '多图作者',
+        kind: MediaKind.image.name,
+        rating: ContentRating.general.name,
+        pageCount: const Value(5),
+        tags: '["multi"]',
+        savedAt: savedAt,
+      ));
+      await db.insertItem(SavedItemsCompanion.insert(
+        sha256: 'c' * 64,
+        pageUrl: 'https://example.test/video-with-dur',
+        source: SourceId.sakugabooru.name,
+        mediaUrl: 'https://example.test/video1.mp4',
+        authorName: '有时长视频作者',
+        kind: MediaKind.video.name,
+        rating: ContentRating.general.name,
+        durationSeconds: const Value(125),
+        tags: '["video"]',
+        savedAt: savedAt,
+      ));
+      await db.insertItem(SavedItemsCompanion.insert(
+        sha256: 'd' * 64,
+        pageUrl: 'https://example.test/video-no-dur',
+        source: SourceId.sakugabooru.name,
+        mediaUrl: 'https://example.test/video2.mp4',
+        authorName: '无时长视频作者',
+        kind: MediaKind.video.name,
+        rating: ContentRating.general.name,
+        tags: '["video"]',
+        savedAt: savedAt,
+      ));
+    });
+
+    await tester
+        .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
+    await _settle(tester);
+
+    // 4 张卡片中只有单图显示 03/09，多图与两张视频均不显示收藏日期
+    expect(find.text('03/09'), findsOneWidget);
+    expect(find.text('1/5'), findsOneWidget);
+    expect(find.text('02:05'), findsOneWidget);
+    await tester.runAsync(db.close);
+  });
+}

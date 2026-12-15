@@ -1,0 +1,295 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:drift/native.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/saved/data/saved_database.dart';
+import 'package:hako/features/saved/data/saved_repository.dart';
+
+FeedItem _image(String name, {List<String> tags = const ['anime']}) => FeedItem(
+      id: name,
+      source: SourceId.bluesky,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl: 'https://example.test/$name.jpg',
+      pageUrl: 'https://example.test/$name',
+      authorName: '画师-$name',
+      tags: tags,
+      publishedAt: DateTime.utc(2026, 12, 13),
+      width: 1200,
+      height: 1600,
+    );
+
+FeedItem _reference(String id) => FeedItem(
+      id: 'pixiv:$id',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl:
+          'https://i.pximg.net/c/360x360_70/img-master/img/2026/12/13/$id.jpg',
+      pageUrl: 'https://www.pixiv.net/artworks/$id',
+      authorName: '引用画师',
+      tags: const ['original'],
+      publishedAt: DateTime.utc(2026, 12, 13),
+    );
+
+Uint8List _bytes(String raw) => Uint8List.fromList(utf8.encode(raw));
+
+String _hashOf(String raw) => sha256.convert(_bytes(raw)).toString();
+
+SavedItem _byBytes(List<SavedItem> items, String raw) =>
+    items.firstWhere((item) => item.sha256 == _hashOf(raw));
+
+List<String> _tagsOf(SavedItem item) =>
+    (jsonDecode(item.tags) as List).cast<String>();
+
+/// 翻转归档里第一个原文件的最后一个字节，模拟传输损坏 / 篡改。
+Future<void> _tamperMedia(File archive) async {
+  final bytes = await archive.readAsBytes();
+  final length = ByteData.sublistView(bytes, 8, 12).getUint32(0);
+  final mediaStart = 8 + 4 + 32 + length;
+  final tampered = List<int>.of(bytes);
+  tampered[mediaStart] ^= 0x01;
+  await archive.writeAsBytes(tampered);
+}
+
+void main() {
+  late Directory dir;
+  late File archive;
+  late SavedRepository source;
+
+  SavedRepository repo(String name) => SavedRepository(
+        database: SavedDatabase(NativeDatabase.memory()),
+        filesDirectory: Directory(p.join(dir.path, name, 'saved_files'))
+          ..createSync(recursive: true),
+      );
+
+  setUp(() async {
+    dir = await Directory.systemTemp.createTemp('hako-backup-reliability-');
+    archive = File(p.join(dir.path, 'Hako.hakobak'));
+    source = repo('source');
+    await source.save(item: _image('a'), bytes: _bytes('alpha-bytes'));
+    await source.save(item: _image('b'), bytes: _bytes('beta-bytes'));
+    await source.bookmarkImage(_reference('9001'));
+    final items = await source.database.watchActive().first;
+    final a = items.firstWhere((item) => item.mediaUrl.endsWith('/a.jpg'));
+    final full = await source.database.createCollection('合集');
+    await source.database.createCollection('空合集');
+    await source.database.setItemCollections(a.id, {full});
+    await source.exportPortableBackup(archive, const SavedBackupPreferences());
+  });
+
+  tearDown(() async {
+    await source.database.close();
+    await dir.delete(recursive: true);
+  });
+
+  test('空库恢复：摘要准确，原文件哈希、收藏夹与回收站逐项核对', () async {
+    final target = repo('empty');
+    addTearDown(target.database.close);
+
+    final prepared = await target.preparePortableBackup(archive);
+    final preview = prepared.preview;
+    expect(preview.localOriginals, 2);
+    expect(preview.onlineReferences, 1);
+    expect(preview.collections, 2);
+    expect(preview.conflicts, 0);
+    expect(preview.newItems, 3);
+    expect(preview.totalBytes, _bytes('alpha-bytes').length + _bytes('beta-bytes').length);
+
+    final result = await target.mergePortableBackup(prepared);
+    expect(result.addedItems, 3);
+    expect(result.skippedItems, 0);
+    expect(result.updatedItems, 0);
+    expect(result.addedCollections, 2);
+
+    final active = await target.database.watchActive().first;
+    expect(active, hasLength(3));
+    expect(await target.database.getDeleted(), isEmpty);
+
+    for (final row in active.where((row) => row.isOnlineReference != true)) {
+      final file = File(target.filePathOf(row));
+      expect(await file.exists(), isTrue);
+      expect(sha256.convert(await file.readAsBytes()).toString(), row.sha256);
+    }
+
+    final local = _byBytes(active, 'alpha-bytes');
+    final collections = await target.database.watchCollectionsWithCount().first;
+    final full = collections.firstWhere((entry) => entry.collection.name == '合集');
+    expect(full.itemCount, 1);
+    expect(await target.database.getCollectionIdsForItem(local.id), {full.collection.id});
+
+    final reference = active.firstWhere((row) => row.isOnlineReference == true);
+    expect(reference.onlineImageUrl, isNull);
+    expect(reference.pageUrl, 'https://www.pixiv.net/artworks/9001');
+  });
+
+  group('冲突策略', () {
+    late SavedRepository target;
+
+    setUp(() async {
+      target = repo('conflict');
+      // 同哈希的本地记录，标签与备份不同。
+      await target.save(item: _image('a', tags: const ['local-only']), bytes: _bytes('alpha-bytes'));
+      // 回收站里另有一条不应被恢复的记录。
+      await target.save(item: _image('trash'), bytes: _bytes('trashed-bytes'));
+      final trashed = _byBytes(
+        await target.database.watchActive().first,
+        'trashed-bytes',
+      );
+      await target.moveToTrash(trashed);
+    });
+
+    tearDown(() async {
+      await target.database.close();
+    });
+
+    test('skipExisting 保留本地记录并修复缺失文件，回收站不动', () async {
+      final existing = _byBytes(
+        await target.database.watchActive().first,
+        'alpha-bytes',
+      );
+      await File(target.filePathOf(existing)).delete();
+
+      final prepared = await target.preparePortableBackup(archive);
+      expect(prepared.preview.conflicts, 1);
+      expect(prepared.preview.newItems, 2);
+
+      final result = await target.mergePortableBackup(prepared);
+      expect(result.addedItems, 2);
+      expect(result.skippedItems, 1);
+      expect(result.repairedFiles, 1);
+      expect(result.updatedItems, 0);
+
+      final restored = _byBytes(
+        await target.database.watchActive().first,
+        'alpha-bytes',
+      );
+      expect(restored.id, existing.id);
+      expect(_tagsOf(restored), ['local-only']);
+      expect(await File(target.filePathOf(restored)).exists(), isTrue);
+      expect(await target.database.getDeleted(), hasLength(1));
+    });
+
+    test('overwriteMetadata 只更新元数据，保留文件与收藏夹关系', () async {
+      final existing = _byBytes(
+        await target.database.watchActive().first,
+        'alpha-bytes',
+      );
+      final col = await target.database.createCollection('本地合集');
+      await target.database.setItemCollections(existing.id, {col});
+
+      final result = await target.mergePortableBackup(
+        await target.preparePortableBackup(archive),
+        strategy: BackupConflictStrategy.overwriteMetadata,
+      );
+      expect(result.addedItems, 2);
+      expect(result.updatedItems, 1);
+      expect(result.skippedItems, 0);
+
+      final updated = _byBytes(
+        await target.database.watchActive().first,
+        'alpha-bytes',
+      );
+      expect(updated.id, existing.id);
+      expect(_tagsOf(updated), ['anime']);
+      expect(updated.authorName, '画师-a');
+      expect(await File(target.filePathOf(updated)).readAsString(), 'alpha-bytes');
+      expect(
+        await target.database.getCollectionIdsForItem(updated.id),
+        contains(col),
+      );
+      expect(await target.database.getDeleted(), hasLength(1));
+    });
+
+    test('onlyMissing 只补新作品，已存在的缺失文件也不修复', () async {
+      final existing = _byBytes(
+        await target.database.watchActive().first,
+        'alpha-bytes',
+      );
+      await File(target.filePathOf(existing)).delete();
+
+      final result = await target.mergePortableBackup(
+        await target.preparePortableBackup(archive),
+        strategy: BackupConflictStrategy.onlyMissing,
+      );
+      expect(result.addedItems, 2);
+      expect(result.skippedItems, 1);
+      expect(result.repairedFiles, 0);
+      expect(result.updatedItems, 0);
+      expect(await File(target.filePathOf(existing)).exists(), isFalse);
+      expect((await target.database.watchActive().first), hasLength(3));
+    });
+  });
+
+  test('媒体 SHA-256 被篡改时中止导入，不污染现有数据库与文件目录', () async {
+    final target = repo('tampered');
+    addTearDown(target.database.close);
+    await target.save(item: _image('keep'), bytes: _bytes('keep-bytes'));
+    final before = await target.database.watchActive().first;
+    final beforeFile = await File(target.filePathOf(before.single)).readAsBytes();
+
+    await _tamperMedia(archive);
+    await expectLater(
+      target.preparePortableBackup(archive),
+      throwsFormatException,
+    );
+
+    final after = await target.database.watchActive().first;
+    expect(after, hasLength(1));
+    expect(await File(target.filePathOf(after.single)).readAsBytes(), beforeFile);
+    expect(await target.tempDirectory.list().toList(), isEmpty);
+    expect(await target.database.getDeleted(), isEmpty);
+  });
+
+  test('清单版本或格式异常时拒绝导入', () async {
+    final target = repo('bad-manifest');
+    addTearDown(target.database.close);
+    final bytes = await archive.readAsBytes();
+    final length = ByteData.sublistView(bytes, 8, 12).getUint32(0);
+    final manifest = jsonDecode(utf8.decode(bytes.sublist(44, 44 + length)))
+        as Map<String, dynamic>;
+    manifest['version'] = 99;
+    final encoded = utf8.encode(jsonEncode(manifest));
+    final size = ByteData(4)..setUint32(0, encoded.length);
+    await archive.writeAsBytes([
+      ...bytes.take(8),
+      ...size.buffer.asUint8List(),
+      ...sha256.convert(encoded).bytes,
+      ...encoded,
+      ...bytes.skip(44 + length),
+    ]);
+
+    await expectLater(
+      target.preparePortableBackup(archive),
+      throwsFormatException,
+    );
+    expect(await target.database.watchActive().first, isEmpty);
+  });
+
+  test('目录不可写 / 空间异常时转成可读错误，不产生半成品', () async {
+    final blocker = File(p.join(dir.path, 'not-a-dir'))..writeAsStringSync('x');
+    final target = SavedRepository(
+      database: SavedDatabase(NativeDatabase.memory()),
+      filesDirectory: Directory(p.join(blocker.path, 'saved_files')),
+    );
+    addTearDown(target.database.close);
+
+    await expectLater(
+      target.preparePortableBackup(archive),
+      throwsA(
+        isA<SavedBackupException>().having(
+          (error) => error.message,
+          'message',
+          isNotEmpty,
+        ),
+      ),
+    );
+    expect(await target.database.watchActive().first, isEmpty);
+  });
+}

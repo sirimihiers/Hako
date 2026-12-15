@@ -1,0 +1,177 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+import 'package:hako/features/discover/data/deviantart_source.dart';
+import 'package:hako/features/discover/data/feed_source.dart';
+import 'package:hako/features/discover/model/feed_item.dart';
+
+/// 样例数据按 DeviantArt browse 接口的结构手写，尚未对照真实接口。
+final _browseBody = jsonEncode({
+  'results': [
+    {
+      'deviationid': 'AAA-1',
+      'title': 'Art A',
+      'url': 'https://www.deviantart.com/artist/art/a-1',
+      'author': {
+        'username': 'artist',
+        'usericon': 'https://a.deviantart.net/avatars/a/b/icon.jpg?11',
+      },
+      'content': {
+        'src': 'https://images.example.test/a.jpg',
+        'width': 800,
+        'height': 1000,
+      },
+      'thumbs': [
+        {'src': 'https://images.example.test/a_thumb.jpg'},
+      ],
+      'is_mature': false,
+      'published_time': '1733659200',
+    },
+    {
+      'deviationid': 'BBB-2',
+      'title': 'Mature',
+      'url': 'https://www.deviantart.com/artist/art/b-2',
+      'author': {'username': 'artist2'},
+      'content': {
+        'src': 'https://images.example.test/b.jpg',
+        'width': 900,
+        'height': 900,
+      },
+      'thumbs': <Object>[],
+      'is_mature': true,
+      'published_time': '1733659300',
+    },
+    {
+      // 文字作品没有 content，应当跳过。
+      'deviationid': 'CCC-3',
+      'title': 'Literature',
+      'url': 'https://www.deviantart.com/artist/lit/c-3',
+      'author': {'username': 'writer'},
+      'published_time': '1733659400',
+    },
+  ],
+  'has_more': true,
+  'next_offset': 24,
+});
+
+DeviantArtFeedSource _source(http.Client client) => DeviantArtFeedSource(
+      tag: 'anime',
+      clientId: 'test-id',
+      clientSecret: 'test-secret',
+      client: client,
+    );
+
+void main() {
+  test('没有凭据时报 notConfigured，且不发出任何请求', () async {
+    var requests = 0;
+    final source = DeviantArtFeedSource(
+      tag: 'anime',
+      clientId: '',
+      clientSecret: '',
+      client: MockClient((_) async {
+        requests++;
+        return http.Response('', 500);
+      }),
+    );
+
+    await expectLater(
+      source.fetchPage(),
+      throwsA(
+        isA<FeedSourceException>()
+            .having((e) => e.notConfigured, 'notConfigured', isTrue),
+      ),
+    );
+    expect(requests, 0);
+  });
+
+  test('parseBrowseResults：跳过没有图片的作品，并标注成熟内容为敏感', () {
+    final page = parseBrowseResults(
+      jsonDecode(_browseBody) as Map<String, dynamic>,
+      tag: 'anime',
+    );
+
+    expect(page, hasLength(2));
+
+    final first = page[0];
+    expect(first.id, 'deviantart:AAA-1');
+    expect(first.source, SourceId.deviantArt);
+    expect(first.rating, ContentRating.general);
+    expect(first.mediaUrl, 'https://images.example.test/a.jpg');
+    expect(first.thumbnailUrl, 'https://images.example.test/a_thumb.jpg');
+    expect(first.authorName, 'artist');
+    expect(first.authorAvatarUrl, 'https://a.deviantart.net/avatars/a/b/icon.jpg');
+    expect(first.width, 800);
+    expect(first.height, 1000);
+    expect(first.tags, ['anime']);
+    expect(first.publishedAt.millisecondsSinceEpoch, 1733659200 * 1000);
+
+    final mature = page[1];
+    expect(mature.rating, ContentRating.sensitive);
+    expect(mature.thumbnailUrl, isNull);
+    expect(mature.authorAvatarUrl, isNull);
+  });
+
+  test('fetchPage：先授权，再按标签浏览，并返回下一页的 offset', () async {
+    final paths = <String>[];
+    final source = _source(
+      MockClient((request) async {
+        paths.add(request.url.path);
+        if (request.url.path == '/oauth2/token') {
+          return http.Response(
+            jsonEncode({'access_token': 'token-1', 'expires_in': 3600}),
+            200,
+          );
+        }
+        return http.Response(_browseBody, 200);
+      }),
+    );
+
+    final page = await source.fetchPage();
+
+    expect(page.items, hasLength(2));
+    expect(page.nextCursor, '24');
+    expect(paths, contains('/oauth2/token'));
+    expect(paths, contains('/api/v1/oauth2/browse/tags'));
+  });
+
+  test('令牌在有效期内只授权一次', () async {
+    var tokenRequests = 0;
+    final source = _source(
+      MockClient((request) async {
+        if (request.url.path == '/oauth2/token') {
+          tokenRequests++;
+          return http.Response(
+            jsonEncode({'access_token': 'token-1', 'expires_in': 3600}),
+            200,
+          );
+        }
+        expect(request.headers['Authorization'], 'Bearer token-1');
+        return http.Response(_browseBody, 200);
+      }),
+    );
+
+    await source.fetchPage();
+    await source.fetchPage(cursor: '24');
+
+    expect(tokenRequests, 1);
+  });
+
+  test('授权失败时报错，并给出可操作的提示', () async {
+    final source = _source(
+      MockClient((_) async => http.Response('{"error":"invalid_client"}', 401)),
+    );
+    await expectLater(
+      source.fetchPage(),
+      throwsA(
+        isA<FeedSourceException>().having(
+          (e) => e.message,
+          'message',
+          contains('API 凭据'),
+        ),
+      ),
+    );
+  });
+}

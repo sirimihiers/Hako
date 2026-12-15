@@ -1,0 +1,112 @@
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_inappwebview/flutter_inappwebview.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hako/shared/image_viewer_page.dart';
+import 'package:hako/shared/media/channel_detail_sheet.dart';
+import 'package:hako/shared/media/channel_media_detail.dart';
+import 'package:hako/shared/media/local_author_follows.dart';
+import 'package:hako/shell/home_shell.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../support/fake_inappwebview_platform.dart';
+
+void main() {
+  setUpAll(() => InAppWebViewPlatform.instance = FakeInAppWebViewPlatform());
+
+  testWidgets('宽屏侧栏和键盘切换四个主标签', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: HomeShell()));
+    await tester.pump();
+    expect(find.byType(NavigationRail), findsOneWidget);
+    for (final (index, key) in [
+      LogicalKeyboardKey.digit1,
+      LogicalKeyboardKey.digit2,
+      LogicalKeyboardKey.digit3,
+      LogicalKeyboardKey.digit4,
+    ].indexed) {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+      expect(
+          tester
+              .widget<NavigationRail>(find.byType(NavigationRail))
+              .selectedIndex,
+          index);
+    }
+  });
+
+  testWidgets('全屏画廊支持方向键、边缘按钮和 Esc', (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final image = MemoryImage(base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6kwAAAAASUVORK5CYII=',
+    ));
+    await tester.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (context) => TextButton(
+                  onPressed: () =>
+                      Navigator.of(context).push(MaterialPageRoute<void>(
+                          builder: (_) => ChannelImageViewerPage(
+                                imageProvider: image,
+                                loadGallery: (_, __, ___) async =>
+                                    [image, image],
+                              ))),
+                  child: const Text('打开画廊'),
+                ))));
+    await tester.tap(find.text('打开画廊'));
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    expect(
+        tester.getSize(find.byTooltip('下一张')).width, greaterThanOrEqualTo(44));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(ChannelImageViewerPage), findsNothing);
+  });
+
+  for (final size in [const Size(390, 844), const Size(1280, 800)]) {
+    testWidgets('详情在 ${size.width} 宽度下排列媒体与标题', (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+              body: Builder(
+                  builder: (context) => TextButton(
+                        onPressed: () => showChannelMediaDetail(
+                            context,
+                            ChannelMediaDetail(
+                              isVideo: false,
+                              authorName: '作者',
+                              sourceLabel: 'fixture',
+                              pageUrl: 'https://example.test/',
+                              title: '测试标题',
+                              preview: const SizedBox(
+                                  key: Key('preview'), height: 100),
+                              localFollows: LocalAuthorFollows.memory(),
+                            )),
+                        child: const Text('打开'),
+                      )))));
+      await tester.tap(find.text('打开'));
+      await tester.pumpAndSettle();
+      final media = tester.getRect(find.byKey(const Key('preview')));
+      final title = tester.getRect(find.text('测试标题'));
+      if (size.width >= 720) {
+        expect(media.right, lessThan(title.left));
+      } else {
+        expect(media.bottom, lessThan(title.top));
+      }
+    });
+  }
+}
