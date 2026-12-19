@@ -479,7 +479,8 @@ void main() {
     await _settle(tester);
 
     expect(find.textContaining('共 2 项（图片 1 · 视频 1）'), findsOneWidget);
-    expect(find.text('OneDrive 云同步'), findsNothing);
+    expect(find.text('Google Drive'), findsNothing);
+    expect(find.text('夸克网盘'), findsNothing);
     expect(find.text('收藏与备份'), findsOneWidget);
 
     // 首页不再展示显眼且无交互的独立 Safety. 卡片。

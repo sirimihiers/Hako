@@ -5,7 +5,7 @@
 ## 开始之前
 
 - 阅读 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)、[docs/SOURCES.md](docs/SOURCES.md)、[docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) 与 [docs/BUILD.md](docs/BUILD.md)。
-- 项目定位为本地优先、**无分享功能**的客户端；首版不做插件化。请勿提交分享、上传、云端发布、绕过验证码/付费墙或削弱内容保护的功能。
+- 项目定位为本地优先、**无分享功能**的客户端。当前开发版包含受限的本地插件运行时，在线插件仓库和自动更新仍未开放。计划中的云端备份支持 Google Drive 与夸克网盘，但只允许同步明确的本地备份内容，不上传登录凭据、Cookie、代理配置或播放历史。请勿提交绕过验证码/付费墙、分享功能或削弱内容保护的功能。
 - 不得削弱永久黑名单（未成年人与真人标签）、默认 NSFW 隐藏/模糊、网页保存门禁，以及 YouTube / Bilibili / niconico 仅官方嵌入的约束。
 - Hanime1 必须保持默认关闭、仅限成年人、仅在线观看与播放前资格复核。
 - 不要在源码、测试、Issue、PR、截图或日志中放入真实凭据、Cookie、API 密钥、私钥、签名材料、私有地址、真实数据库、备份或真实账号截图。需要示例时使用虚构值、合成图片或合成视频。
