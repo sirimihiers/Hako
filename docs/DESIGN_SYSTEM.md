@@ -1,17 +1,10 @@
-# Hako 设计系统与 UI 规范
+# Hako（A-app）设计系统与 UI 规范
 
 本文档沉淀 Hako 的视觉风格 Token、共享 UI 组件库、交互约束与跨平台适配红线。所有页面与二级弹窗必须复用共享样式，严禁各自造轮子或退回 Material 3 默认紫色。
 
 ## 1. 设计语言与基础原则
 
-- **视觉风格**：冷灰景深频道风（冷灰渐变底板、几何透视网格、白色/深炭大圆角卡片、`Pic.` / `Vid.` 等宽小标签、单一青绿强调色）。
-- **资产来源边界**：应用图标为维护者提供的 Gemini 生成图标（AI 辅助）；卡片来源标识由 `assets/images/source_emblem.svg` 与 `MediaSourceBadge` 共享同一几何设计（详见下方“来源图标维护”）；其余可见组件由 Flutter 代码绘制，不使用第三方游戏截图或徽标。说明见 [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
-
-### 来源图标维护
-
-- 设计源文件：`assets/images/source_emblem.svg`（22×22 单色抽象叠层图形，使用 `currentColor`、`stroke-width="1.6"`、顶层填充透明度 `0.22`）。该 SVG 不加入 `pubspec.yaml` 的 `flutter.assets`，运行时不会打包或解析 SVG。
-- 运行时绘制：`lib/shared/media/media_source_badge.dart` 的 `MediaSourceBadgeGeometry` 保存同一组坐标、描边与透明度参数，`_SourceLayersPainter` 使用这些参数通过 `CustomPainter` 绘制，颜色跟随 `colorScheme.onSurfaceVariant`。
-- 修改流程：同步修改 SVG 的路径/描边/透明度与 `MediaSourceBadgeGeometry`，运行 `flutter test --no-pub test/shared/media/media_source_badge_test.dart` 校验 SVG 文本与原生几何参数一致；再运行 `discover_page_golden_test.dart`、`library_pages_golden_test.dart`、`hako_foundation_golden_test.dart` 核对实际渲染。测试会断言 SVG 路径与几何参数一致，并确认组件使用原生 `CustomPaint`、不加载图片资源。
+- **视觉风格**：冷灰景深频道风（参考动态信息流频道的冷灰渐变底板、几何透视网格、白色/深炭大圆角卡片、`Pic.` / `Vid.` 等宽小标签、单一青绿强调色）。
 - **去 MD3 紫偏（`lib/app.dart`）**：
   - 全项目 UI 文件统一 `import 'package:material_ui/material_ui.dart';`；
   - `HakoApp.buildTheme` 将 `surfaceTint`、`shadowColor`、`elevation` 清零，以中性冷灰阶替换 `ColorScheme.fromSeed` 带来的紫色偏色，并将 `cupertinoOverrideTheme` 与 `channelAccent` 对齐。
@@ -50,7 +43,7 @@
 | 组件 / 辅助函数 | 所在文件 | 职责与规范约束 |
 | --- | --- | --- |
 | `ChannelBackdrop` | `lib/design_system/backgrounds/channel_backdrop.dart` | 固定底层装饰：冷灰渐变 + 透视网格 + 双排星号分叉线 + 斜线列 + 3D 描边文字（如 `HAKO` / `ARCHIVE` / `TRASH`）+ 左下角等宽终端状态字幕，不随内容滚动 |
-| `ChannelMediaCard` | `lib/shared/media/channel_media_card.dart` | 瀑布流媒体卡片：顶部 `Pic./Vid.` 与角标、`clampChannelAspectRatio`（`0.62 ~ 1.55`）限制极端长图/扁图高度、左上角 `ChannelAvatar` 浮层、底边羽化、`MediaSourceBadge` 原生绘制抽象叠层来源标识底栏（设计源 `assets/images/source_emblem.svg`）、自动监听 `sensitiveBlurEnabled` 施加 `ImageFilter.blur(sigmaX: 16, sigmaY: 16)` |
+| `ChannelMediaCard` | `lib/shared/media/channel_media_card.dart` | 瀑布流媒体卡片：顶部 `Pic./Vid.` 与角标、`clampChannelAspectRatio`（`0.62 ~ 1.55`）限制极端长图/扁图高度、左上角 `ChannelAvatar` 浮层、底边羽化、`assets/images/source_emblem.png` 来源底栏、自动监听 `sensitiveBlurEnabled` 施加 `ImageFilter.blur(sigmaX: 16, sigmaY: 16)` |
 | `ChannelFilterBubble` | `lib/shared/channel/channel_filter_bubble.dart` | 左下角悬浮 2x2 立体圆球簇 + 弧形支架 + 右上角胶囊标签，在「全部 / 图片 / 视频」间循环切换 |
 | `showChannelDetailSheet` | `lib/shared/media/channel_detail_sheet.dart` | 统一详情 BottomSheet：固定顶栏（`Pic./Vid.` + `// sourceLabel` + 敏感徽章 + 关闭按钮）、可滚动内容区（图片按原比例铺满宽度，视频封面限高 240pt + 居中播放按钮、作者/来源信息卡、`#tag` 芯片、可选文本原址框、播放与 `extraActions` 槽位） |
 | `ChannelEmptyCard` | `lib/shared/states/channel_empty_state.dart` | 悬浮白卡空状态（等宽 code 头 + 居中说明 + 可选 CTA） |
@@ -66,6 +59,12 @@
 | `MediaCardData`、`MediaThumbnail`、`MediaMasonryGrid` | `lib/shared/media/` | 分离卡片显示数据、媒体加载/失败回退和自适应布局。按 Sliver 可用宽度计算列数，小于 600 逻辑像素为双列，达到 600、800、1000、1200 时依次为 3、4、5、6 列。各页提供高度估计、请求头、保存和播放回调。`MediaMasonryGrid` 在相同条目与列数下复用分列结果，并为每张卡片包 `RepaintBoundary`；滚动与父级重建不重复估算全部高度。 |
 | `MediaRevealController`、`SensitiveRevealBuilder` | `lib/shared/media/sensitive_reveal.dart` | 敏感卡片“点击揭开”的局部状态：页面只更新控制器，不触发整页 `setState`；单卡订阅自身 ID，揭开时仅重建目标卡片。分级收紧或条目消失时使用 `revokeSilently`，在构建期间撤销揭示且不触发额外通知。 |
 | `SettingsCard`、`SettingsRow`、`SettingsReadout`、`SettingsRowDivider`、`SettingsSwitchRow`、`SettingsSubpage` | `lib/features/settings/widgets/settings_components.dart` | 设置主页与二级页统一壳、分组卡片、可交互行、只读读数、分隔线与开关行。二级页优先使用 `SettingsSubpage`（含 `ChannelBackdrop`、`TopScrollEdge` 与安全区留白），不再各自复制 `Scaffold`/`ListView` 外壳。 |
+
+### 作品浏览与详情
+
+- 发现、搜索和作者页复用 `FeedChannelCard` 和 `MediaMasonryGrid`。视频时长使用右上角 `metaRight`，未知留空，卡片不叠加播放三角。多图计数、敏感保护和详情播放动作保留。
+- 作者作品页使用二级频道顶栏与独立滚动控制器。详情中有稳定身份时，头像和名称共用入口，箭头提示可进入。来源右侧仅在有可信发布日期时追加分隔符及日期。Pixiv 关系只读，本地标记单独操作，窄屏或大字号时另起一行。
+- 详情翻译控件跟随正文，服务未启用时隐藏。标签译文按原始索引映射。下载入口由可核验的下载档位驱动，单档直接入队，多档使用自适应弹窗。
 
 ## Component Lab
 

@@ -7,14 +7,25 @@ import 'shared/app_lock_gate.dart';
 import 'shared/app_privacy_cover.dart';
 import 'shared/app_privacy_preference.dart';
 import 'shared/theme_mode_preference.dart';
+import 'shared/onboarding_preference.dart';
+import 'features/onboarding/onboarding_page.dart';
 import 'shell/home_shell.dart';
 
 /// Hako 的根组件：提供主题、导航与移动端后台遮盖。
 class HakoApp extends StatelessWidget {
-  const HakoApp({super.key, this.privacyPreference, this.themeModePreference});
+  const HakoApp({
+    super.key,
+    this.privacyPreference,
+    this.themeModePreference,
+    this.onboardingPreference,
+    this.onApplyOnboardingChoices,
+  });
 
   final AppPrivacyPreference? privacyPreference;
   final ThemeModePreference? themeModePreference;
+  final OnboardingPreference? onboardingPreference;
+  final Future<void> Function(bool hideAdult, bool maskSensitive)?
+      onApplyOnboardingChoices;
 
   /// 构建去 MD3 紫偏的频道风主题，兼容既有测试与调用方。
   static ThemeData buildTheme(
@@ -30,13 +41,16 @@ class HakoApp extends StatelessWidget {
         (platform == TargetPlatform.android || platform == TargetPlatform.iOS);
     final privacy = privacyPreference ?? AppPrivacyPreference.shared;
     final preference = themeModePreference ?? ThemeModePreference.shared;
+    final onboarding = onboardingPreference;
     // 主题变动只更新 MaterialApp 的模式，不重建底栏观察器或更换导航树。
     final observers = <NavigatorObserver>[CNTabBarRouteObserver()];
     final light = buildTheme(Brightness.light, platform: platform);
     final dark = buildTheme(Brightness.dark, platform: platform);
     return ListenableBuilder(
-      listenable: preference,
-      child: const HomeShell(),
+      listenable: onboarding == null
+          ? preference
+          : Listenable.merge([preference, onboarding]),
+      child: HomeShell(onboardingPreference: onboarding),
       builder: (context, home) => MaterialApp(
         title: 'Hako',
         debugShowCheckedModeBanner: false,
@@ -56,7 +70,12 @@ class HakoApp extends StatelessWidget {
                   ),
                 )
             : null,
-        home: home,
+        home: onboarding != null && !onboarding.completed
+            ? OnboardingPage(
+                preference: onboarding,
+                onApplyChoices: onApplyOnboardingChoices,
+              )
+            : home,
       ),
     );
   }

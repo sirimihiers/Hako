@@ -41,11 +41,15 @@ class DownloadTask {
     this.errorMessage,
     this.savedItemId,
     this.interruptedByRestart = false,
+    this.videoQuality,
   });
 
   final String id;
   final String itemId;
   final String mediaUrl;
+
+  /// 站点确认的下载档位，旧任务为空。绝不持久化临时播放/下载地址。
+  final String? videoQuality;
   final String pageUrl;
   final MediaKind kind;
   final String title;
@@ -89,6 +93,7 @@ class DownloadTask {
     return DownloadTask(
       id: id,
       itemId: itemId,
+      videoQuality: videoQuality,
       mediaUrl: mediaUrl,
       pageUrl: pageUrl,
       kind: kind,
@@ -115,6 +120,7 @@ class DownloadTask {
   Map<String, Object?> toJson() => {
         'id': id,
         'itemId': itemId,
+        if (videoQuality != null) 'videoQuality': videoQuality,
         'mediaUrl': mediaUrl,
         'pageUrl': pageUrl,
         'kind': kind.name,
@@ -163,12 +169,17 @@ class DownloadTask {
         updatedAt == null) {
       return null;
     }
+    final quality = data['videoQuality'];
+    if (quality != null && (quality is! String || !_isVideoQuality(quality))) {
+      return null;
+    }
     final rawTags = data['tags'];
     final rawError = data['errorMessage'];
     final rawSavedId = data['savedItemId'];
     return DownloadTask(
       id: id,
       itemId: itemId,
+      videoQuality: quality as String?,
       mediaUrl: mediaUrl,
       pageUrl: pageUrl,
       kind: kind,
@@ -263,6 +274,23 @@ abstract class DownloadTaskExecutor {
   );
 }
 
+/// 视频任务须由执行器重新取得逐作品下载许可，返回仅含稳定引用的队列数据。
+abstract interface class VideoDownloadGate {
+  Future<FeedItem> prepareVideo(FeedItem item, String quality);
+}
+
+bool _isVideoQuality(String value) =>
+    RegExp(r'^(mp4|webm|hls):(original|[1-9]\d{0,4}x[1-9]\d{0,4})$')
+        .hasMatch(value);
+
+/// 格式和分辨率来自已验证的档位，队列与选择菜单共用同一文案。
+String videoQualityLabel(String quality) {
+  final parts = quality.split(':');
+  final size =
+      parts.last == 'original' ? '原始文件' : parts.last.replaceFirst('x', ' × ');
+  return '$size · ${parts.first.toUpperCase()}';
+}
+
 /// 统一下载队列：并发上限、暂停继续、取消重试、去重与异常退出恢复。
 class DownloadManager extends ChangeNotifier {
   DownloadManager({
@@ -318,6 +346,9 @@ class DownloadManager extends ChangeNotifier {
 
   int get maxConcurrent => _maxConcurrent;
 
+  String? _preferredVideoQuality;
+  String? get preferredVideoQuality => _preferredVideoQuality;
+
   int get activeCount => _tasks.where((task) => task.isActive).length;
 
   int get downloadingCount => _tasks
@@ -363,6 +394,10 @@ class DownloadManager extends ChangeNotifier {
         if (file != null && await file.exists()) {
           final data = jsonDecode(await file.readAsString());
           if (data is Map<String, dynamic>) {
+            final preferred = data['preferredVideoQuality'];
+            if (preferred is String && _isVideoQuality(preferred)) {
+              _preferredVideoQuality = preferred;
+            }
             final rawMax = data['maxConcurrent'];
             if (rawMax is int) {
               _maxConcurrent = rawMax.clamp(minConcurrent, maxConcurrentLimit);
@@ -440,19 +475,39 @@ class DownloadManager extends ChangeNotifier {
   /// 入队；同 [mediaUrl] 已在排队 / 下载 / 暂停时不重复创建。
   ///
   /// 注入的执行器会先查收藏库：已入库时任务直接标记完成，不再下载。
-  Future<DownloadTask> enqueue(FeedItem item, {String? title}) async {
+  Future<DownloadTask> enqueue(
+    FeedItem item, {
+    String? title,
+    String? videoQuality,
+    bool Function()? canAccess,
+  }) async {
     await load();
-    for (final task in _tasks) {
-      if (task.mediaUrl != item.mediaUrl) continue;
-      if (task.status == DownloadTaskStatus.queued ||
-          task.status == DownloadTaskStatus.downloading ||
-          task.status == DownloadTaskStatus.paused) {
-        return task;
+    final executor = _executor;
+    void checkAccess() {
+      if (canAccess?.call() == false) {
+        throw const DownloadTaskFailure('当前作品已不可用。');
       }
     }
+
+    checkAccess();
+    if (item.kind == MediaKind.video) {
+      if (executor is! VideoDownloadGate ||
+          videoQuality == null ||
+          !_isVideoQuality(videoQuality)) {
+        throw const DownloadTaskFailure('未确认视频下载许可或档位。');
+      }
+      item = await (executor as VideoDownloadGate)
+          .prepareVideo(item, videoQuality);
+      checkAccess();
+    } else {
+      videoQuality = null;
+    }
+    final duplicate = _activeTaskFor(item.mediaUrl);
+    if (duplicate != null) return duplicate;
     final now = _clock();
     var task = DownloadTask(
       id: _nextId(now),
+      videoQuality: videoQuality,
       itemId: item.id,
       mediaUrl: item.mediaUrl,
       pageUrl: item.pageUrl,
@@ -466,7 +521,6 @@ class DownloadManager extends ChangeNotifier {
       createdAt: now,
       updatedAt: now,
     );
-    final executor = _executor;
     if (executor != null) {
       try {
         if (await executor.isAlreadySaved(task)) {
@@ -479,12 +533,29 @@ class DownloadManager extends ChangeNotifier {
         // 查重失败不阻止入队，真正的保存在执行时仍会二次校验。
       }
     }
+    checkAccess();
+    // 列表详情和播放器可能同时向同一队列发起下载。
+    final concurrent = _activeTaskFor(item.mediaUrl);
+    if (concurrent != null) return concurrent;
+    if (videoQuality != null) _preferredVideoQuality = videoQuality;
     _tasks.insert(0, task);
     _trimOverflow();
     _notify();
     await _persist();
     _pump();
     return task;
+  }
+
+  DownloadTask? _activeTaskFor(String mediaUrl) {
+    for (final task in _tasks) {
+      if (task.mediaUrl != mediaUrl) continue;
+      if (task.status == DownloadTaskStatus.queued ||
+          task.status == DownloadTaskStatus.downloading ||
+          task.status == DownloadTaskStatus.paused) {
+        return task;
+      }
+    }
+    return null;
   }
 
   void _trimOverflow() {
@@ -684,7 +755,7 @@ class DownloadManager extends ChangeNotifier {
     unawaited(_persist());
     try {
       final result = await executor.download(_taskById(id) ?? queued, control);
-      if (_taskById(id) == null) return;
+      if (control.isCancelled || _taskById(id) == null) return;
       _replace(
           id,
           (task) => task.copyWith(
@@ -765,6 +836,8 @@ class DownloadManager extends ChangeNotifier {
         final json = jsonEncode({
           'version': 1,
           'maxConcurrent': _maxConcurrent,
+          if (_preferredVideoQuality != null)
+            'preferredVideoQuality': _preferredVideoQuality,
           'tasks': [for (final task in _tasks) task.toJson()],
         });
         await temporary.writeAsString(json, flush: true);

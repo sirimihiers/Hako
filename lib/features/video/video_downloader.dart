@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 
 import 'hls_playlist.dart';
 import 'video_download_exception.dart';
+import 'video_link.dart';
 
 /// 单个视频最大 500 MB，超过就不保存。
 const maxVideoBytes = 500 * 1024 * 1024;
@@ -68,11 +69,17 @@ class VideoDownloader {
     required this.client,
     required this.tempDirectory,
     this.maxBytes = maxVideoBytes,
+    this.allowedDownloadUri,
+    this.expectHls,
   });
 
   final http.Client client;
   final Directory tempDirectory;
   final int maxBytes;
+
+  /// 有明确下载档位时，不自动跳转、不从子清单切回最高档。
+  final bool Function(Uri uri)? allowedDownloadUri;
+  final bool? expectHls;
 
   Future<DownloadedVideo> download(
     Uri url, {
@@ -95,6 +102,10 @@ class VideoDownloader {
           (response.headers['content-type'] ?? '').toLowerCase();
       final isPlaylist =
           contentType.contains('mpegurl') || url.path.endsWith('.m3u8');
+      if (expectHls != null && expectHls != isPlaylist) {
+        await response.stream.listen(null).cancel();
+        throw const VideoDownloadException('下载格式已变化，请重新选择。');
+      }
       if (isPlaylist) {
         final text = await _readText(response);
         await _downloadHls(
@@ -126,9 +137,15 @@ class VideoDownloader {
     Uri url,
     Map<String, String> headers,
   ) async {
+    if (isStreamingOnlySite(url) ||
+        (url.scheme != 'https' && url.scheme != 'http') ||
+        allowedDownloadUri?.call(url) == false) {
+      throw const VideoDownloadException('该地址不提供下载。');
+    }
     final http.StreamedResponse response;
     try {
       final request = http.Request('GET', url);
+      if (allowedDownloadUri != null) request.followRedirects = false;
       if (headers.isNotEmpty) request.headers.addAll(headers);
       response = await client.send(request);
     } on http.ClientException {
@@ -204,6 +221,9 @@ class VideoDownloader {
     var playlist = parseHlsPlaylist(playlistText, playlistUrl);
     var mediaUrl = playlistUrl;
     if (playlist is HlsMasterPlaylist) {
+      if (expectHls != null) {
+        throw const VideoDownloadException('原下载档位已不可用，请回到作品重新选择。');
+      }
       mediaUrl = playlist.best.url;
       final response = await _open(mediaUrl, headers);
       playlist = parseHlsPlaylist(await _readText(response), mediaUrl);

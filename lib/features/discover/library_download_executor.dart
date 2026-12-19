@@ -10,6 +10,8 @@ import 'data/content_rules.dart';
 import 'image_saver.dart';
 import 'model/feed_item.dart';
 import 'model/source_capabilities.dart';
+import 'sources_store.dart';
+import '../video/video_download_catalog.dart';
 import '../video/video_download_exception.dart';
 import '../video/video_link.dart';
 import '../video/video_saver.dart';
@@ -18,10 +20,12 @@ import '../video/video_saver.dart';
 ///
 /// 复用 [FeedImageSaver] / [VideoSaver]，因此黑名单、流媒体三站限制和保存去重
 /// 与详情页完全一致，不会因为从「下载管理」重试而绕过任何门禁。
-class LibraryDownloadExecutor implements DownloadTaskExecutor {
+class LibraryDownloadExecutor
+    implements DownloadTaskExecutor, VideoDownloadGate {
   LibraryDownloadExecutor({
     required this.repository,
     this.customBlockedTagsStore,
+    this.sourcesStore,
     http.Client? client,
   })  : _client = client ?? http.Client(),
         _ownsClient = client == null;
@@ -30,6 +34,28 @@ class LibraryDownloadExecutor implements DownloadTaskExecutor {
   final CustomBlockedTagsStore? customBlockedTagsStore;
   final http.Client _client;
   final bool _ownsClient;
+  final SourcesStore? sourcesStore;
+  late final _videos = VideoDownloadCatalog(
+    client: _client,
+    enabled: () => sourcesStore?.prefs.enableDanbooru == true,
+    rules: () => customBlockedTagsStore?.toRules() ?? const ContentRules(),
+  );
+
+  Future<void> _loadRules() async {
+    await sourcesStore?.load();
+    await customBlockedTagsStore?.load();
+  }
+
+  Future<List<VideoDownloadOption>> videoOptions(FeedItem item) async {
+    await _loadRules();
+    return _videos.options(item);
+  }
+
+  @override
+  Future<FeedItem> prepareVideo(FeedItem item, String quality) async {
+    await _loadRules();
+    return (await _videos.select(item, quality)).item;
+  }
 
   @override
   Future<bool> isAlreadySaved(DownloadTask task) async {
@@ -97,7 +123,8 @@ class LibraryDownloadExecutor implements DownloadTaskExecutor {
       client: _client,
     );
     try {
-      final outcome = await saver.save(item, canAccess: () => !control.isCancelled);
+      final outcome =
+          await saver.save(item, canAccess: () => !control.isCancelled);
       if (control.isCancelled) throw const DownloadCancelledException();
       if (outcome == SaveOutcome.alreadySaved) {
         return const DownloadExecutionResult(alreadySaved: true);
@@ -115,6 +142,10 @@ class LibraryDownloadExecutor implements DownloadTaskExecutor {
     DownloadTask task,
     DownloadTaskControl control,
   ) async {
+    await sourcesStore?.load();
+    if (control.isCancelled) throw const DownloadCancelledException();
+    final selected = await _videos.select(item, task.videoQuality);
+    if (control.isCancelled) throw const DownloadCancelledException();
     final token = VideoDownloadCancelToken();
     final watcher = Timer.periodic(const Duration(milliseconds: 150), (_) {
       if (control.isCancelled) token.cancel();
@@ -126,9 +157,24 @@ class LibraryDownloadExecutor implements DownloadTaskExecutor {
     );
     try {
       final outcome = await saver.save(
-        item,
+        selected.item,
+        transferUrl: selected.url,
+        canAccess: () => !control.isCancelled && _videos.allows(selected.item),
+        allowedDownloadUri: (uri) =>
+            !control.isCancelled &&
+            _videos.allows(selected.item) &&
+            VideoDownloadCatalog.isDownloadUri(uri),
+        expectHls: selected.quality.startsWith('hls:'),
+        revalidate: () async {
+          final fresh = await _videos.select(selected.item, selected.quality);
+          if (fresh.url.host != selected.url.host ||
+              fresh.url.path != selected.url.path) {
+            throw const DownloadTaskFailure('作品文件已变化，请回到作品重新选择。');
+          }
+          return fresh.item;
+        },
         headers: networkMediaHeaders(
-          mediaUrl: task.mediaUrl,
+          mediaUrl: selected.url.toString(),
           pageUrl: task.pageUrl,
         ),
         onProgress: (progress) => control.report(
@@ -141,7 +187,7 @@ class LibraryDownloadExecutor implements DownloadTaskExecutor {
       if (outcome == SaveOutcome.alreadySaved) {
         return const DownloadExecutionResult(alreadySaved: true);
       }
-      final saved = await repo.database.findByMediaUrl(task.mediaUrl);
+      final saved = await repo.database.findByMediaUrl(selected.item.mediaUrl);
       return DownloadExecutionResult(savedItemId: saved?.id.toString());
     } on VideoDownloadCancelled {
       throw const DownloadCancelledException();

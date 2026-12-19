@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
 import '../model/feed_item.dart';
@@ -165,8 +166,7 @@ class PixivRankingFeedSource extends FeedSource {
   }
 
   Future<PixivParsedPage> _fetchMode(String apiMode, int page) async {
-    final path =
-        '/ranking.php'
+    final path = '/ranking.php'
         '?mode=$apiMode&content=illust&format=json&p=$page';
     final response = await _request(path);
     return _parseWithGuard(() {
@@ -244,8 +244,7 @@ class PixivFollowLatestFeedSource extends FeedSource {
       );
     }
     final page = int.tryParse(cursor ?? '') ?? 1;
-    final path =
-        '/ajax/follow_latest/illust'
+    final path = '/ajax/follow_latest/illust'
         '?p=$page&mode=all&lang=zh';
     final PixivHttpResponse response;
     try {
@@ -332,7 +331,8 @@ class PixivTopFeedSource extends FeedSource {
     if (!response.isOk) {
       throw pixivResponseFailure(response, label: 'Pixiv 热门推荐');
     }
-    final items = _parseWithGuard(() => parsePixivTopJson(_decodeMap(response.body)));
+    final items =
+        _parseWithGuard(() => parsePixivTopJson(_decodeMap(response.body)));
     return FeedPage(items: _dedupe(items));
   }
 }
@@ -388,8 +388,7 @@ class PixivTagSearchFeedSource extends FeedSource {
 
     final page = int.tryParse(cursor ?? '') ?? 1;
     final encoded = Uri.encodeComponent(query);
-    final path =
-        '/ajax/search/artworks/$encoded'
+    final path = '/ajax/search/artworks/$encoded'
         '?word=$encoded&order=date_d&mode=all&p=$page&s_mode=s_tag_full&lang=zh';
     final PixivHttpResponse response;
     try {
@@ -498,11 +497,30 @@ PixivParsedPage parsePixivTagSearchJson(Object? decoded) {
   return PixivParsedPage(items: items, hasNext: hasNext);
 }
 
+String? pixivUserId(Object? raw) {
+  if (raw is! String && raw is! int) return null;
+  final value = raw.toString().trim();
+  return RegExp(r'^[1-9][0-9]*$').hasMatch(value) ? value : null;
+}
+
+String? _workDescription(Map raw, String? title) {
+  final value =
+      raw['description'] ?? raw['illustComment'] ?? raw['illust_comment'];
+  if (value is! String || value.trim().isEmpty) return null;
+  final fragment = html.parseFragment(value);
+  for (final hidden in fragment.querySelectorAll('style, script')) {
+    hidden.remove();
+  }
+  final text = fragment.text?.trim();
+  return text == null || text.isEmpty || text == title ? null : text;
+}
+
 /// 把单条 Pixiv 插画 JSON 转成统一 [FeedItem]。
 FeedItem? parsePixivIllustMap(
   Map raw, {
   String sourceLabel = 'Pixiv',
   String fallbackAuthor = '',
+  String? profileUserId,
   bool? forceAdult,
   Map<dynamic, dynamic> tagTranslations = const {},
 }) {
@@ -522,8 +540,16 @@ FeedItem? parsePixivIllustMap(
   final tags = _pixivTagsOf(raw, tagTranslations);
   final rating = pixivContentRating(raw, tags: tags, forceAdult: forceAdult);
 
-  final title = _asText(raw['illustTitle'] ?? raw['title']);
+  final titleText = _asText(raw['illustTitle'] ?? raw['title']);
+  final title = titleText.isNotEmpty ? titleText : null;
   final userName = _asText(raw['userName'] ?? raw['user_name']);
+  final published = _parsePixivPublishedDate(raw);
+  final userId = pixivUserId(raw['userId'] ?? raw['user_id']);
+  if (profileUserId != null &&
+      (raw['userId'] != null || raw['user_id'] != null) &&
+      userId != profileUserId) {
+    return null;
+  }
 
   return FeedItem(
     id: 'pixiv:$id',
@@ -538,12 +564,16 @@ FeedItem? parsePixivIllustMap(
     thumbnailUrl: rawUrl.isNotEmpty ? rawUrl : null,
     pageUrl: 'https://www.pixiv.net/artworks/$id',
     authorName: userName.isNotEmpty ? userName : fallbackAuthor,
+    authorId: userId ?? profileUserId,
     authorAvatarUrl: pixivAuthorAvatarUrl(raw),
-    title: title.isNotEmpty ? title : null,
+    description: _workDescription(raw, title),
+    title: title,
+    rawTitle: title,
     tags: tags,
-    publishedAt: _parsePixivDate(
-      _asText(raw['createDate'] ?? raw['create_date'] ?? raw['date']),
-    ),
+    publishedAt:
+        published.date ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    hasVerifiedPublishedAt: published.date != null,
+    publishedAtDateOnly: published.dateOnly,
     width: _asPositiveInt(raw['width']),
     height: _asPositiveInt(raw['height']),
   );
@@ -578,8 +608,7 @@ ContentRating pixivContentRating(
       content is Map && (content['sexual'] == true || content['sexual'] == 1);
   final lo = content is Map && (content['lo'] == true || content['lo'] == 1);
 
-  final adult =
-      forceAdult == true ||
+  final adult = forceAdult == true ||
       xRestrict >= 1 ||
       safetyLevel >= 6 ||
       tags.any(_isAdultTag);
@@ -680,13 +709,16 @@ int? _asPositiveInt(Object? raw) {
   return value;
 }
 
-DateTime _parsePixivDate(String raw) {
-  if (raw.trim().isEmpty) {
-    return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+({DateTime? date, bool dateOnly}) _parsePixivPublishedDate(Map raw) {
+  for (final candidate in [
+    raw['createDate'],
+    raw['create_date'],
+    raw['date'],
+  ]) {
+    final parsed = parseFlexiblePublishedDate(candidate);
+    if (parsed.date != null) return parsed;
   }
-  final parsed = DateTime.tryParse(raw.trim());
-  if (parsed != null) return parsed.toUtc();
-  return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  return (date: null, dateOnly: false);
 }
 
 Map<dynamic, dynamic> _decodeMap(String body) {

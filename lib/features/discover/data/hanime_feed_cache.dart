@@ -72,9 +72,8 @@ class HanimeFeedCache {
     for (final entry in entries) {
       wroteAny = true;
       final item = entry.item;
-      final normalizedGenres = entry.genres == null
-          ? null
-          : Set<String>.unmodifiable(entry.genres!);
+      final normalizedGenres =
+          entry.genres == null ? null : Set<String>.unmodifiable(entry.genres!);
       _remove(item.id);
       _items[item.id] = item;
       _savedAt[item.id] = now;
@@ -204,11 +203,17 @@ class HanimeFeedCache {
 
   Map<String, Object?> _encodeItem(FeedItem item) => {
         'title': item.title,
+        'rawTitle': item.rawTitle,
+        'description': item.description,
+        'localizedTitle': item.localizedTitle,
         'pageUrl': item.pageUrl,
         'authorName': item.authorName,
         'thumbnailUrl': item.thumbnailUrl,
         'tags': item.tags,
         'publishedAt': item.publishedAt.toIso8601String(),
+        'hasVerifiedPublishedAt': item.hasVerifiedPublishedAt,
+        'publishedAtDateOnly': item.publishedAtDateOnly,
+        'durationSeconds': item.durationSeconds,
         'width': item.width,
         'height': item.height,
         'rating': item.rating.name,
@@ -224,6 +229,16 @@ class HanimeFeedCache {
       (entry) => entry.name == rawRating,
       orElse: () => ContentRating.adult,
     );
+    final parsedPublishedAt =
+        DateTime.tryParse(value['publishedAt']?.toString() ?? '');
+    final publishedAt = parsedPublishedAt ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+    final hasVerifiedPublishedAt = value['hasVerifiedPublishedAt'] == true &&
+        parsedPublishedAt != null &&
+        parsedPublishedAt.millisecondsSinceEpoch > 0;
+    final publishedAtDateOnly =
+        hasVerifiedPublishedAt && value['publishedAtDateOnly'] == true;
+    final durationSeconds = parseDurationSecondsText(value['durationSeconds']);
     return FeedItem(
       id: id,
       source: SourceId.hanime,
@@ -233,12 +248,17 @@ class HanimeFeedCache {
       pageUrl: pageUrl,
       authorName: value['authorName']?.toString() ?? 'Hanime1',
       title: value['title']?.toString(),
+      rawTitle: value['rawTitle']?.toString(),
+      description: value['description']?.toString(),
+      localizedTitle: value['localizedTitle']?.toString(),
       thumbnailUrl: value['thumbnailUrl']?.toString(),
       tags: tags is List
           ? tags.map((tag) => tag.toString()).toList(growable: false)
           : const <String>[],
-      publishedAt: DateTime.tryParse(value['publishedAt']?.toString() ?? '') ??
-          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      publishedAt: publishedAt,
+      hasVerifiedPublishedAt: hasVerifiedPublishedAt,
+      publishedAtDateOnly: publishedAtDateOnly,
+      durationSeconds: durationSeconds,
       width: value['width'] is int ? value['width'] as int : null,
       height: value['height'] is int ? value['height'] as int : null,
       hasExplicitAdultRating: value['hasExplicitAdultRating'] == true,

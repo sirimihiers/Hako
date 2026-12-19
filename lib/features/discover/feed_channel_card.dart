@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../shared/channel_style.dart';
 import '../../shared/media/media_card_data.dart';
 import '../../shared/media/media_thumbnail.dart';
+import '../../shared/title_display_preference.dart';
 import '../saved/data/saved_repository.dart' show reusableOnlineWorkPage;
 import 'data/metadata_url.dart';
 import 'feed_image_preview.dart';
@@ -64,7 +65,11 @@ String? _feedMetaRight(FeedItem item) {
 }
 
 /// Convert feed metadata once for both discover and remote search.
-MediaCardData feedMediaCardData(FeedItem item, {required bool revealed}) {
+MediaCardData feedMediaCardData(
+  FeedItem item, {
+  required bool revealed,
+  TitleDisplayTemplate? titleTemplate,
+}) {
   final sensitive = ratingRequiresBlur(item.rating);
   return MediaCardData(
     isVideo: item.kind == MediaKind.video,
@@ -72,7 +77,10 @@ MediaCardData feedMediaCardData(FeedItem item, {required bool revealed}) {
     authorName: item.authorCaption,
     authorAvatarUrl: item.displayAvatar,
     sourceLabel: item.sourceCaption,
-    title: item.title,
+    title: formatFeedItemTitle(
+      item,
+      template: titleTemplate ?? TitleDisplayPreference.shared.template,
+    ),
     metaRight: _feedMetaRight(item),
     sensitive: sensitive,
     badgeLabel: ratingBadgeLabel(item.rating),
@@ -80,9 +88,13 @@ MediaCardData feedMediaCardData(FeedItem item, {required bool revealed}) {
   );
 }
 
-double feedMediaCardHeight(FeedItem item) =>
-    1 / clampChannelAspectRatio(item.aspectRatio) +
-    ((item.title?.isNotEmpty ?? false) ? 0.55 : 0.35);
+double feedMediaCardHeight(FeedItem item) {
+  final hasTitle = (item.title?.trim().isNotEmpty ?? false) ||
+      (item.rawTitle?.trim().isNotEmpty ?? false) ||
+      (item.localizedTitle?.trim().isNotEmpty ?? false);
+  return 1 / clampChannelAspectRatio(item.aspectRatio) +
+      (hasTitle ? 0.55 : 0.35);
+}
 
 /// Online preview adapter. Public URL fallback and error style are selected by
 /// the feature; the thumbnail keeps the caller's source-specific headers.
@@ -105,7 +117,8 @@ class FeedChannelCard extends StatefulWidget {
     required this.onTap,
     this.resolveOriginal,
     this.fallbackToMediaUrl = false,
-    this.showVideoPlayBadge = true,
+    this.showVideoPlayBadge = false,
+    this.titleTemplate,
   });
 
   final FeedItem item;
@@ -114,6 +127,7 @@ class FeedChannelCard extends StatefulWidget {
   final ResolveVisibleOriginal? resolveOriginal;
   final bool fallbackToMediaUrl;
   final bool showVideoPlayBadge;
+  final TitleDisplayTemplate? titleTemplate;
 
   @override
   State<FeedChannelCard> createState() => _FeedChannelCardState();
@@ -232,9 +246,25 @@ class _FeedChannelCardState extends State<FeedChannelCard> {
 
   @override
   Widget build(BuildContext context) {
+    final template = widget.titleTemplate;
+    if (template != null) {
+      return _buildCard(context, template);
+    }
+    return ListenableBuilder(
+      listenable: TitleDisplayPreference.shared,
+      builder: (context, _) =>
+          _buildCard(context, TitleDisplayPreference.shared.template),
+    );
+  }
+
+  Widget _buildCard(BuildContext context, TitleDisplayTemplate titleTemplate) {
     final generation = _generation;
     final item = widget.item;
-    final data = feedMediaCardData(item, revealed: widget.revealed);
+    final data = feedMediaCardData(
+      item,
+      revealed: widget.revealed,
+      titleTemplate: titleTemplate,
+    );
     final best = bestFeedImageUrl(item);
     final fallbackUrl = item.thumbnailUrl ??
         (data.isVideo && widget.fallbackToMediaUrl && item.mediaUrl.isNotEmpty

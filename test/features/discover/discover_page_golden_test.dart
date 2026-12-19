@@ -126,6 +126,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.runAsync(
+      () => precacheImage(
+        const AssetImage('assets/images/source_emblem.png'),
+        tester.element(find.byKey(_surface)),
+      ),
+    );
+    await tester.pumpAndSettle();
 
     expect(find.text('Fixture pic'), findsOneWidget);
     expect(find.text('Fixture vid'), findsOneWidget);

@@ -6,7 +6,10 @@ import 'package:media_kit_video/media_kit_video.dart';
 
 import '../../shared/media_headers.dart';
 import '../../design_system/tokens/hako_interaction.dart';
+import '../discover/hanime_verification_page.dart';
+import '../discover/model/feed_item.dart';
 import 'hanime_video_stream.dart';
+import 'playback_diagnostics.dart';
 import 'video_progress_store.dart';
 
 /// Starts inline on a user tap. Keeps media_kit controls and its fullscreen route.
@@ -14,10 +17,13 @@ class InlineVideoPreview extends StatefulWidget {
   const InlineVideoPreview({
     super.key,
     required this.pageUrl,
+    this.source,
     this.url,
     this.resolveUrl,
     this.resolveStreams,
     this.canAccess,
+    this.accessChanges,
+    this.onVerify,
     this.poster,
     this.progressKey,
     this.progressStore,
@@ -27,10 +33,13 @@ class InlineVideoPreview extends StatefulWidget {
   }) : assert(url != null || resolveUrl != null || resolveStreams != null);
 
   final String pageUrl;
+  final SourceId? source;
   final String? url;
   final Future<Uri?> Function()? resolveUrl;
   final Future<List<HanimeVideoStream>> Function()? resolveStreams;
   final bool Function()? canAccess;
+  final Listenable? accessChanges;
+  final Future<bool> Function()? onVerify;
   final Widget? poster;
   final VideoProgressKey? progressKey;
   final VideoProgressStore? progressStore;
@@ -58,10 +67,15 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
   static const _switchLimit = Duration(seconds: 10);
 
   Player? _player;
+  PlaybackDiagnostics? _diagnostics;
   VideoController? _controller;
   int _attempt = 0;
   bool _loading = false;
   bool _ready = false;
+  bool _verificationRequired = false;
+  bool _postVerificationFailed = false;
+  bool _verifying = false;
+  bool _revoked = false;
   String? _error;
 
   late final _history = widget.progressStore ?? VideoProgressStore.instance;
@@ -96,17 +110,53 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.accessChanges?.addListener(_onAccessChanged);
+    if (!_allowed) {
+      _revoked = true;
+      _error = '此视频当前不可播放。';
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant InlineVideoPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.accessChanges != widget.accessChanges) {
+      oldWidget.accessChanges?.removeListener(_onAccessChanged);
+      widget.accessChanges?.addListener(_onAccessChanged);
+    }
+    _onAccessChanged();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
       final player = _player;
-      if (_ready && player != null) {
+      if (_ready && _allowed && player != null) {
         unawaited(player.pause().catchError((Object _) {}));
         _recordProgress(force: true);
       }
     }
+  }
+
+  void _onAccessChanged() {
+    if (!_allowed) _revokeAccess();
+  }
+
+  void _revokeAccess() {
+    if (_revoked) return;
+    _revoked = true;
+    ++_attempt;
+    _noticeTimer?.cancel();
+    _releasePlayer();
+    unawaited(_clearFullscreen());
+    if (!mounted) return;
+    setState(() {
+      _ready = false;
+      _loading = false;
+      _verificationRequired = false;
+      _postVerificationFailed = false;
+      _error = '此视频当前不可播放。';
+    });
   }
 
   Media _media(Uri uri, {Duration? start}) => Media(
@@ -118,22 +168,76 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         ),
       );
 
-  Future<void> _start() async {
-    if (_loading || _ready || !_allowed) return;
+  Future<void> _verify() async {
+    if (_verifying || _loading || _ready || _revoked) return;
+    if (!_allowed) {
+      _revokeAccess();
+      return;
+    }
+    _verifying = true;
+    var verified = false;
+    try {
+      verified =
+          await (widget.onVerify?.call() ?? openHanimeVerification(context));
+    } finally {
+      _verifying = false;
+    }
+    if (!mounted || !verified) return;
+    if (!_allowed) {
+      _revokeAccess();
+      return;
+    }
+    await _start(afterVerification: true);
+  }
+
+  Future<void> _start({bool afterVerification = false}) async {
+    if (_loading || _ready || _revoked) return;
+    if (!_allowed) {
+      _revokeAccess();
+      return;
+    }
     final attempt = ++_attempt;
     setState(() {
       _loading = true;
       _error = null;
+      if (!afterVerification) _verificationRequired = false;
+      _postVerificationFailed = false;
     });
 
     bool active() => mounted && attempt == _attempt;
+    PlaybackDiagnostics? diagnostics;
     try {
+      final cleanup = _fullscreenCleanup;
+      if (cleanup != null) {
+        try {
+          await cleanup;
+        } finally {
+          if (identical(_fullscreenCleanup, cleanup)) {
+            _fullscreenCleanup = null;
+          }
+        }
+        if (!active() || _revoked) return;
+        if (!_allowed) {
+          _revokeAccess();
+          return;
+        }
+      }
+      diagnostics = PlaybackDiagnostics(
+        widget.source ?? (_hasQualities ? SourceId.hanime : SourceId.browser),
+        widget.url == null ? PlaybackStage.details : PlaybackStage.media,
+      );
+      _diagnostics = diagnostics;
+      final activeDiagnostics = diagnostics;
       Future<void> work() async {
         final HanimeVideoStream? stream;
         final List<HanimeVideoStream> streams;
         if (_hasQualities) {
           streams = await widget.resolveStreams!.call();
           if (!active()) return;
+          if (!_allowed) {
+            _revokeAccess();
+            return;
+          }
           final needsPreference =
               streams.length > 1 && streams.any((s) => s.height != null);
           final preferred = needsPreference
@@ -142,6 +246,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
                     onTimeout: () => null,
                   )
               : null;
+          if (!active()) return;
           stream = HanimeVideoStream.initial(streams, preferred);
         } else {
           streams = const [];
@@ -152,7 +257,11 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
               uri == null ? null : HanimeVideoStream(uri: uri, height: null);
         }
         if (!active()) return;
-        if (!_allowed || stream == null) {
+        if (!_allowed) {
+          _revokeAccess();
+          return;
+        }
+        if (stream == null) {
           throw const _PreviewFailure('无法解析视频地址。');
         }
 
@@ -161,6 +270,10 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         if (key != null) {
           await _history.load();
           if (!active()) return;
+          if (!_allowed) {
+            _revokeAccess();
+            return;
+          }
           start = _history.positionFor(key);
           _lastCheckpoint = start;
           _pendingResumeStart = start;
@@ -169,6 +282,11 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         _openCompleted = false;
         _observedPosition = false;
 
+        if (!_allowed) {
+          _revokeAccess();
+          return;
+        }
+        activeDiagnostics.stage = PlaybackStage.media;
         final media = _media(stream.uri, start: start);
         final controller =
             widget.createController?.call() ?? VideoController(Player());
@@ -178,23 +296,24 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         _attachProgressListeners(player);
         // Mount the video behind the poster so the first decoded frame may render.
         setState(() {});
-        if (_hasQualities) {
-          final errors = _PlaybackErrors(player);
-          try {
-            await errors.race(() async {
-              await player.open(media);
-              _openCompleted = true;
-              await controller.waitUntilFirstFrameRendered;
-            });
-          } finally {
-            unawaited(errors.close());
-          }
-        } else {
-          await player.open(media);
-          _openCompleted = true;
+        activeDiagnostics.observe(player);
+        final errors = _PlaybackErrors(player);
+        try {
+          await errors.race(() async {
+            await player.open(media);
+            if (!active()) return;
+            activeDiagnostics.stage = PlaybackStage.frame;
+            await controller.waitUntilFirstFrameRendered;
+          });
+        } finally {
+          unawaited(errors.close());
         }
         if (!active()) return;
-        if (!_allowed) throw const _PreviewFailure('此视频当前不可播放。');
+        if (!_allowed) {
+          _revokeAccess();
+          return;
+        }
+        _openCompleted = true;
         _quality.value = (
           streams: streams,
           current: stream,
@@ -205,6 +324,8 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         setState(() {
           _loading = false;
           _ready = true;
+          _verificationRequired = false;
+          _postVerificationFailed = false;
         });
         if (!_playbackStartedNotified) {
           _playbackStartedNotified = true;
@@ -212,19 +333,49 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         }
       }
 
-      await (_hasQualities ? work().timeout(_startupLimit) : work());
+      final pendingWork = work();
+      unawaited(pendingWork.catchError((Object _) {}));
+      await pendingWork.timeout(_startupLimit);
+    } on PlaybackAccessRevokedException {
+      if (!active()) return;
+      _revokeAccess();
+      return;
     } catch (error) {
       if (!active()) return;
+      if (!_allowed) {
+        _revokeAccess();
+        return;
+      }
       ++_attempt;
       _releasePlayer();
+      final issue = diagnostics?.failure(error,
+              missingStream: error is _PreviewFailure &&
+                  diagnostics.stage == PlaybackStage.details) ??
+          const PlaybackIssue('视频暂未起播，请重试。',
+              denied: false, timedOut: false);
+      final postVerificationRefusal =
+          afterVerification && (issue.denied || issue.verificationRequired);
       setState(() {
         _loading = false;
-        _error = switch (error) {
-          TimeoutException() => '暂未起播，可重新获取播放地址。',
-          _PreviewFailure(:final message) => message,
-          _ => '播放失败，请重试。',
-        };
+        if (postVerificationRefusal) {
+          _verificationRequired = false;
+          _postVerificationFailed = true;
+          _error = postVerificationRefusalMessage;
+        } else if (issue.verificationRequired) {
+          _verificationRequired = true;
+          _postVerificationFailed = false;
+          _error = issue.message;
+        } else {
+          _verificationRequired = false;
+          _postVerificationFailed = false;
+          _error = issue.message;
+        }
       });
+    } finally {
+      diagnostics?.close();
+      if (diagnostics != null && identical(_diagnostics, diagnostics)) {
+        _diagnostics = null;
+      }
     }
   }
 
@@ -326,7 +477,10 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
     try {
       await _openReplacement(player, next, position, playing, active);
       if (!active()) return;
-      if (!_allowed) throw const _PreviewFailure('此视频当前不可播放。');
+      if (!_allowed) {
+        _revokeAccess();
+        return;
+      }
       _quality.value = (
         streams: previous.streams,
         current: next,
@@ -340,18 +494,44 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
       }
     } catch (_) {
       if (!active()) return;
+      if (!_allowed) {
+        _revokeAccess();
+        return;
+      }
+      final rollbackDiagnostics = PlaybackDiagnostics(
+        widget.source ?? (_hasQualities ? SourceId.hanime : SourceId.browser),
+        PlaybackStage.media,
+      )..observe(player);
+      var recordedFailure = false;
       try {
-        if (!_allowed) throw const _PreviewFailure('此视频当前不可播放。');
-        await _openReplacement(player, current, position, playing, active);
+        await _openReplacement(
+          player,
+          current,
+          position,
+          playing,
+          active,
+          diagnostics: rollbackDiagnostics,
+        );
         if (!active()) return;
+        if (!_allowed) {
+          _revokeAccess();
+          return;
+        }
         _setQuality(previous, message: '切换失败，已恢复原画质。');
         _noticeTimer = Timer(const Duration(seconds: 3), () {
           if (active() && !_quality.value.switching) _setQuality(previous);
         });
-      } catch (_) {
+      } catch (rollbackError) {
         if (!active()) return;
+        if (!_allowed) {
+          _revokeAccess();
+          return;
+        }
+        rollbackDiagnostics.failure(rollbackError);
+        recordedFailure = true;
         ++_attempt;
         _releasePlayer();
+        unawaited(_clearFullscreen());
         _quality.value = (
           streams: previous.streams,
           current: null,
@@ -364,6 +544,8 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
           _loading = false;
           _error = '切换失败，无法恢复原画质，请重试。';
         });
+      } finally {
+        if (!recordedFailure) rollbackDiagnostics.close();
       }
     }
   }
@@ -388,13 +570,15 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
     HanimeVideoStream stream,
     Duration position,
     bool playing,
-    bool Function() active,
-  ) async {
+    bool Function() active, {
+    PlaybackDiagnostics? diagnostics,
+  }) async {
     final errors = _PlaybackErrors(player);
     final ready = Completer<void>();
     final initialVideo = player.state.videoParams;
     final initialDuration = player.state.duration;
     bool opened = false;
+    bool closed = false;
     bool sawMediaChange = false;
     bool sawPositionAfterOpen = false;
     _openCompleted = false;
@@ -454,14 +638,20 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
       player.stream.completed.listen((_) => check()),
     ];
     try {
-      await errors.race(() async {
+      final raceFuture = errors.race(() async {
         await player.open(_media(stream.uri, start: position), play: playing);
+        if (closed || !active()) return;
         opened = true;
-        _openCompleted = true;
+        diagnostics?.stage = PlaybackStage.frame;
         check();
         await ready.future;
-      }).timeout(_switchLimit);
+        if (closed || !active()) return;
+        _openCompleted = true;
+      });
+      unawaited(raceFuture.catchError((Object _) {}));
+      await raceFuture.timeout(_switchLimit);
     } finally {
+      closed = true;
       opened = false;
       if (!ready.isCompleted) ready.complete();
       for (final subscription in subscriptions) {
@@ -509,17 +699,23 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
 
   Future<void> _clearFullscreen() =>
       _fullscreenCleanup ??= Future.microtask(() async {
-        final route = _fullscreenRoute;
-        if (route != null && route.isActive) {
-          route.navigator?.removeRoute(route);
-        }
-        await _onExitFullscreen();
-        if (route != null) {
-          await route.completed;
+        try {
+          final route = _fullscreenRoute;
+          if (route != null && route.isActive) {
+            route.navigator?.removeRoute(route);
+          }
+          await _onExitFullscreen();
+          if (route != null) {
+            await route.completed;
+          }
+        } finally {
+          _enteringFullscreen = null;
+          _exitingFullscreen = null;
         }
       });
 
   void _releasePlayer() {
+    _diagnostics?.close();
     _openCompleted = false;
     for (final subscription in _progressSubscriptions) {
       unawaited(subscription.cancel());
@@ -534,6 +730,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.accessChanges?.removeListener(_onAccessChanged);
     _recordProgress(force: true);
     ++_attempt;
     _noticeTimer?.cancel();
@@ -662,7 +859,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (controller != null && (_hasQualities || _ready))
+            if (controller != null)
               IgnorePointer(
                 ignoring: !_ready,
                 child: Video(
@@ -702,7 +899,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
               Center(
                 child: ColoredBox(
                   color: Colors.black54,
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(12),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
@@ -713,17 +910,28 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
                           style: const TextStyle(
                               color: Colors.white, fontSize: 12),
                         ),
-                        TextButton(
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            minimumSize: const Size(
-                              HakoInteraction.minTapTarget,
-                              HakoInteraction.minTapTarget,
+                        if (_allowed && !_revoked)
+                          TextButton(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              minimumSize: const Size(
+                                HakoInteraction.minTapTarget,
+                                HakoInteraction.minTapTarget,
+                              ),
+                            ),
+                            onPressed:
+                                (_verificationRequired && !_postVerificationFailed)
+                                    ? _verify
+                                    : _start,
+                            child: Text(
+                              (_verificationRequired &&
+                                      !_postVerificationFailed)
+                                  ? '前往验证'
+                                  : (widget.url == null
+                                      ? '重新获取并重试'
+                                      : '重试播放'),
                             ),
                           ),
-                          onPressed: _start,
-                          child: const Text('重试播放'),
-                        ),
                       ],
                     ),
                   ),
@@ -841,12 +1049,16 @@ class _PlaybackErrors {
   final _failed = Completer<void>();
   late final StreamSubscription<String> _subscription;
 
-  Future<void> race(Future<void> Function() work) => Future.any([
-        _failed.future.then((_) {
-          throw const _PreviewFailure('播放失败，请重试。');
-        }),
-        work(),
-      ]);
+  Future<void> race(Future<void> Function() work) {
+    final task = work();
+    unawaited(task.catchError((Object _) {}));
+    return Future.any([
+      _failed.future.then((_) {
+        throw const _PreviewFailure('播放失败，请重试。');
+      }),
+      task,
+    ]);
+  }
 
   Future<void> close() => _subscription.cancel();
 }

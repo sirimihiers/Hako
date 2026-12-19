@@ -20,7 +20,7 @@ class SaveAllowed extends SaveDecision {
 class SaveBlocked extends SaveDecision {
   const SaveBlocked(this.reason);
 
-  /// 显示给用户的原因。
+  /// 显示给 yuu 看的原因。
   final String reason;
 }
 

@@ -27,22 +27,6 @@ Flutter/flutter_export_environment.sh
 ServiceDefinitions.json
 Runner/GeneratedPluginRegistrant.*
 
-# Local signing / credentials / private data
-*.mobileprovision
-*.provisionprofile
-*.p8
-*.p12
-*.cer
-*.pem
-*.key
-Runner/ExportOptions.plist
-GoogleService-Info.plist
-*.hakobak
-*.har
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm
-
 # Exceptions to above rules.
 !default.mode1v3
 !default.mode2v3

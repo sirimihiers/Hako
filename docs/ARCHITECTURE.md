@@ -1,10 +1,10 @@
-# Hako 系统架构与模块边界
+# Hako（A-app）系统架构与模块边界
 
 本文档描述 Hako 的整体技术架构、目录组织、核心数据流、持久化模型、模块边界约束及跨平台原生桥接实现。
 
 ## 1. 架构概览
 
-Hako 是一个**本地优先（Local-First）、无分享功能**的跨平台二次元图片与视频浏览收藏应用，目标平台为 **iOS**（含 iOS 26+ 原生液态玻璃）、**Android** 与 **Windows**。
+Hako 是一个**本地优先（Local-First）、个人自用、无分享功能**的跨平台二次元图片与视频浏览收藏应用，目标平台为 **iOS**（含 iOS 26+ 原生液态玻璃）、**Android** 与 **Windows**。
 
 ### 核心技术栈（见 `pubspec.yaml`）
 
@@ -74,8 +74,8 @@ flowchart LR
 ### 3.2 主导航容器（`lib/shell/home_shell.dart`）
 - 使用 `IndexedStack` 承载四个主标签页，保持各页滚动位置与状态：
   1. `DiscoverPage`（**发现**）
-  2. `SearchPage`（**搜索**）
-  3. `SavedPage`（**收藏库**）
+  2. `SearchPage`（**筛选**）
+  3. `SavedPage`（**已保存**）
   4. `SettingsPage`（**设置**）
 - 在 `HomeShell` 持有并加载唯一共享的 `SourcesStore`，通过回调 `_openBrowser` / `_openSources` 将 `BrowserPage`（内置网页抓图/登录）和 `SourcesSettingsPage`（发现页订阅源）作为二级页面推入导航栈。
 - 发现页下拉刷新会把各来源的第一页一起暂存：留在顶部则一次更新，滚开后点提示再应用。暂存期间仍可浏览现有卡片，但暂停旧游标翻页；应用后继续从新游标加载。普通续页只在底部追加去重后的新作品。切换来源、类型、分类或排序时清除提示并回到顶部。内容屏蔽与分级不等待手动应用。

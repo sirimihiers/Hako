@@ -13,14 +13,18 @@ import 'package:hako/features/browser/candidate_saver.dart';
 import 'package:hako/features/browser/page_scan.dart';
 import 'package:hako/features/browser/save_rules.dart';
 import 'package:hako/features/discover/data/content_rules.dart';
+import 'package:hako/features/discover/data/feed_diagnostic_log.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
+import 'package:hako/features/discover/data/hanime_feed_failure.dart';
 import 'package:hako/features/discover/data/hanime_parser.dart';
+import 'package:hako/features/discover/hanime_verification_page.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/video/hanime_video_stream.dart';
 import 'package:hako/features/video/online_video.dart';
+import 'package:hako/features/video/playback_diagnostics.dart';
 import 'package:hako/features/video/video_download_exception.dart';
 import 'package:hako/features/video/video_link.dart';
 import 'package:hako/features/video/video_player_page.dart';
@@ -647,6 +651,292 @@ void main() {
     await tester.pumpAndSettle();
     expect(button, findsNothing);
     expect(sources.prefs.hanimeBookmarks, isEmpty);
+  });
+
+  testWidgets('HanimePlayerPage 遭遇需验证时：取消不循环、验证完成仅重试一次并起播',
+      (tester) async {
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    final item = _video();
+    var resolveCalls = 0;
+    var verifyCalls = 0;
+    var verifyResult = false;
+    final verifyGate = Completer<bool>();
+    VideoPlayerPage? streamPlayer;
+
+    await tester.pumpWidget(MaterialApp(
+      home: HanimePlayerPage(
+        item: item,
+        nsfwFilter: NsfwFilter.includeNsfw,
+        verifyHanime: (_) {
+          verifyCalls++;
+          if (verifyCalls == 1) return Future.value(verifyResult);
+          return verifyGate.future;
+        },
+        resolveQualities: (_) async {
+          resolveCalls++;
+          if (resolveCalls == 1) {
+            throw const HanimeFeedFailure(
+              HanimeFeedFailureKind.verificationRequired,
+            );
+          }
+          return (
+            item: item,
+            genres: const <String>{'裏番'},
+            streams: [
+              HanimeVideoStream(uri: Uri.parse(_streamUrl), height: 480),
+            ],
+          );
+        },
+        buildStreamPlayer: (player) {
+          streamPlayer = player;
+          return Text(player.url);
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hanime1：站点需要你手动完成验证'), findsOneWidget);
+    expect(find.text('前往验证'), findsOneWidget);
+    _expectNoPlayer();
+    final entry = FeedDiagnosticLog.shared.entries.first;
+    expect(entry.operation, '播放 · 作品详情');
+    expect(entry.statusLabel, '站点要求手动验证');
+    expect(entry.httpStatus, isNull);
+
+    // 取消后留在原地，不自动弹窗也不发重试请求。
+    verifyResult = false;
+    await tester.tap(find.text('前往验证'));
+    await tester.pumpAndSettle();
+    expect(verifyCalls, 1);
+    expect(resolveCalls, 1);
+    expect(find.text('前往验证'), findsOneWidget);
+
+    // 重复点击不重入验证，验证完成后仅发起一次重试并起播。
+    final verifyBtn =
+        tester.widget<TextButton>(find.widgetWithText(TextButton, '前往验证'));
+    verifyBtn.onPressed!();
+    verifyBtn.onPressed!();
+    await tester.pump();
+    expect(verifyCalls, 2);
+
+    verifyGate.complete(true);
+    await tester.pumpAndSettle();
+    expect(resolveCalls, 2);
+    expect(streamPlayer, isNotNull);
+    expect(find.text(_streamUrl), findsOneWidget);
+  });
+
+  testWidgets('HanimePlayerPage 验证后详情仍被拒时展示明确拒绝提示且不循环验证',
+      (tester) async {
+    final item = _video();
+    var resolveCalls = 0;
+
+    await tester.pumpWidget(MaterialApp(
+      home: HanimePlayerPage(
+        item: item,
+        nsfwFilter: NsfwFilter.includeNsfw,
+        verifyHanime: (_) async => true,
+        resolveQualities: (_) async {
+          resolveCalls++;
+          if (resolveCalls == 1) {
+            throw const HanimeFeedFailure(
+              HanimeFeedFailureKind.verificationRequired,
+            );
+          }
+          throw const HanimeFeedFailure(
+            HanimeFeedFailureKind.accessDenied,
+            httpStatus: 403,
+          );
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hanime1：站点需要你手动完成验证'), findsOneWidget);
+    await tester.tap(find.text('前往验证'));
+    await tester.pumpAndSettle();
+
+    expect(resolveCalls, 2);
+    expect(find.text('Hanime1：$postVerificationRefusalMessage'), findsOneWidget);
+    expect(find.text('前往验证'), findsNothing);
+    expect(find.text('重新获取并重试'), findsOneWidget);
+    _expectNoPlayer();
+  });
+
+  testWidgets('HanimePlayerPage 收到 403 或需验证的启动故障时停止自动切流与降级原站',
+      (tester) async {
+    final item = _video();
+    const secondUrl = 'https://media.hanime1.me/video-720.mp4';
+    var resolveCalls = 0;
+    var playerBuilds = 0;
+    late VideoPlayerPage currentPlayer;
+
+    await tester.pumpWidget(MaterialApp(
+      home: HanimePlayerPage(
+        item: item,
+        nsfwFilter: NsfwFilter.includeNsfw,
+        verifyHanime: (_) async => true,
+        resolveQualities: (_) async {
+          resolveCalls++;
+          return (
+            item: item,
+            genres: const <String>{'裏番'},
+            streams: [
+              HanimeVideoStream(uri: Uri.parse(_streamUrl), height: 480),
+              HanimeVideoStream(uri: Uri.parse(secondUrl), height: 720),
+            ],
+          );
+        },
+        buildStreamPlayer: (player) {
+          playerBuilds++;
+          currentPlayer = player;
+          return Text(player.url);
+        },
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(playerBuilds, 1);
+
+    // 1. 媒体流 403 不自动切换第二条流，也不切到受限原站。
+    currentPlayer.onStartupIssue!(const PlaybackIssue(
+      '媒体流访问被拒（HTTP 403）。请重新获取播放地址，仍被拒时请稍后再试。',
+      denied: true,
+      timedOut: false,
+    ));
+    await tester.pumpAndSettle();
+    expect(playerBuilds, 1);
+    expect(resolveCalls, 1);
+    expect(_webView, findsNothing);
+    expect(
+      find.text('媒体流访问被拒（HTTP 403）。请重新获取播放地址，仍被拒时请稍后再试。'),
+      findsOneWidget,
+    );
+    expect(find.text('重新获取并重试'), findsOneWidget);
+
+    // 2. 手动重试后若播放器再次回报需要验证，验证完成再被拒则提示验证后仍无法读取。
+    await tester.tap(find.text('重新获取并重试'));
+    await tester.pumpAndSettle();
+    expect(playerBuilds, 2);
+    expect(resolveCalls, 2);
+
+    currentPlayer.onStartupIssue!(const PlaybackIssue(
+      '站点需要你手动完成验证',
+      denied: true,
+      timedOut: false,
+      verificationRequired: true,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Hanime1：站点需要你手动完成验证'), findsOneWidget);
+
+    await tester.tap(find.text('前往验证'));
+    await tester.pumpAndSettle();
+    expect(playerBuilds, 3);
+    expect(resolveCalls, 3);
+
+    currentPlayer.onStartupIssue!(const PlaybackIssue(
+      '媒体流访问被拒（HTTP 403）。请重新获取播放地址，仍被拒时请稍后再试。',
+      denied: true,
+      timedOut: false,
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Hanime1：$postVerificationRefusalMessage'), findsOneWidget);
+    expect(_webView, findsNothing);
+  });
+
+  testWidgets('HanimePlayerPage 解析直接抛出 TimeoutException 时展示诊断超时文案并记录日志',
+      (tester) async {
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    await tester.pumpWidget(MaterialApp(
+      home: HanimePlayerPage(
+        item: _video(),
+        nsfwFilter: NsfwFilter.includeNsfw,
+        resolveQualities: (_) async =>
+            throw TimeoutException('resolve timed out'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('作品详情读取超时，请重试。'), findsOneWidget);
+    expect(find.text('重新获取并重试'), findsOneWidget);
+    expect(find.text('前往验证'), findsNothing);
+    _expectNoPlayer();
+
+    final entry = FeedDiagnosticLog.shared.entries.single;
+    expect(entry.operation, '播放 · 作品详情');
+    expect(entry.statusLabel, '连接超时');
+    expect(entry.httpStatus, isNull);
+  });
+
+  testWidgets(
+      'HanimePlayerPage 启动错误态下访问或标签策略被撤销时立即改为不可用提示且 320dp 无溢出',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    // 1. 需验证启动错误态下 canAccess 翻转为 false，立即隐藏验证按钮并显示不可用文案。
+    final accessChanges = ChangeNotifier();
+    addTearDown(accessChanges.dispose);
+    var allowed = true;
+    await tester.pumpWidget(MaterialApp(
+      home: HanimePlayerPage(
+        key: const ValueKey('access-revoked'),
+        item: _video(),
+        nsfwFilter: NsfwFilter.includeNsfw,
+        canAccess: () => allowed,
+        accessChanges: accessChanges,
+        resolveQualities: (_) async => throw const HanimeFeedFailure(
+          HanimeFeedFailureKind.verificationRequired,
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hanime1：站点需要你手动完成验证'), findsOneWidget);
+    expect(find.text('前往验证'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    allowed = false;
+    accessChanges.notifyListeners();
+    await tester.pumpAndSettle();
+
+    expect(find.text('作品已不可用或未通过内容检查。'), findsOneWidget);
+    expect(find.text('Hanime1：站点需要你手动完成验证'), findsNothing);
+    expect(find.text('前往验证'), findsNothing);
+    expect(find.text('重新检查'), findsOneWidget);
+    _expectNoPlayer();
+    expect(tester.takeException(), isNull);
+
+    // 2. 超时错误态下标签策略命中自定义屏蔽词，同样立即刷新为不可用提示且 320dp 无溢出。
+    final tagsStore = CustomBlockedTagsStore.memory();
+    addTearDown(tagsStore.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: HanimePlayerPage(
+        key: const ValueKey('tag-revoked'),
+        item: _video(),
+        nsfwFilter: NsfwFilter.includeNsfw,
+        customBlockedTagsStore: tagsStore,
+        resolveQualities: (_) async =>
+            throw TimeoutException('resolve timed out'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('作品详情读取超时，请重试。'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tagsStore.add('Animation');
+    await tester.pumpAndSettle();
+
+    expect(find.text('作品已不可用或未通过内容检查。'), findsOneWidget);
+    expect(find.text('作品详情读取超时，请重试。'), findsNothing);
+    expect(find.text('重新检查'), findsOneWidget);
+    _expectNoPlayer();
+    expect(tester.takeException(), isNull);
   });
 
   test('网页保存门禁拒绝 Hanime 主域与子域', () {

@@ -64,6 +64,12 @@ class ChannelMediaDetail {
     this.isCircle = false,
     this.originSourceUrl,
     this.title,
+    this.rawTitle,
+    this.description,
+    this.authorKey,
+    this.onOpenAuthor,
+    this.authorStatus,
+    this.publishedAtText,
     this.savedAtText,
     this.tags = const [],
     this.sensitive = false,
@@ -92,6 +98,16 @@ class ChannelMediaDetail {
   /// 独立展示的外部原作地址，不作为作品页或媒体请求地址。
   final String? originSourceUrl;
   final String? title;
+  final String? rawTitle;
+  final String? description;
+
+  /// 适配器确认的稳定标识。站内关系由页面按需加载，与本地标记独立。
+  final String? authorKey;
+  final VoidCallback? onOpenAuthor;
+  final Widget? authorStatus;
+
+  /// 已核验的源站发布日期文案，通常为 `YYYY-MM-DD`。
+  final String? publishedAtText;
   final String? savedAtText;
   final List<String> tags;
   final bool sensitive;

@@ -18,6 +18,7 @@ import '../features/settings/settings_page.dart';
 import '../features/settings/sources_settings_page.dart';
 import '../shared/channel_style.dart'
     show channelAccent, channelCardBorder, channelCardColor;
+import '../shared/onboarding_preference.dart';
 
 /// 底部导航的四个主页面：发现、搜索、收藏库、设置。
 ///
@@ -27,7 +28,9 @@ import '../shared/channel_style.dart'
 /// iOS 26 及以上用系统原生的液态玻璃标签栏，页面延伸到它下面；
 /// 其他平台和更低的 iOS 版本仍用 Flutter 的底部导航。
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({super.key, this.onboardingPreference});
+
+  final OnboardingPreference? onboardingPreference;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -54,6 +57,7 @@ class _HomeShellState extends State<HomeShell> {
     // 下载管理页的继续 / 重试 / 全部恢复都走默认执行器，复用详情页的安全保存链路。
     final downloads = DownloadManager.shared;
     downloads.executor ??= LibraryDownloadExecutor(
+      sourcesStore: _sourcesStore,
       repository: defaultSavedRepository,
       customBlockedTagsStore: _customBlockedTagsStore,
     );
@@ -239,8 +243,12 @@ class _HomeShellState extends State<HomeShell> {
 
   @override
   Widget build(BuildContext context) {
+    final initialNsfwFilter = widget.onboardingPreference?.hideAdult == false
+        ? NsfwFilter.includeNsfw
+        : NsfwFilter.sfwOnly;
     final pages = <Widget>[
       DiscoverPage(
+        initialNsfwFilter: initialNsfwFilter,
         sourcesStore: _sourcesStore,
         customBlockedTagsStore: _customBlockedTagsStore,
         onOpenBrowser: _openBrowser,
@@ -248,6 +256,7 @@ class _HomeShellState extends State<HomeShell> {
         onOpenSources: _openSources,
       ),
       SearchPage(
+        initialNsfwFilter: initialNsfwFilter,
         sourcesStore: _sourcesStore,
         customBlockedTagsStore: _customBlockedTagsStore,
         onOpenBrowser: _openBrowser,

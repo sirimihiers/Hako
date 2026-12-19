@@ -36,7 +36,7 @@ class ChannelMediaCard extends StatefulWidget {
     this.badgeLabel,
     this.blurred = false,
     this.accentFooter = false,
-    this.showVideoPlayBadge = true,
+    this.showVideoPlayBadge = false,
     this.motionTag,
     this.onTapWithBlurredMedia,
   });
@@ -48,7 +48,7 @@ class ChannelMediaCard extends StatefulWidget {
     required MediaCardData data,
     required Widget media,
     required VoidCallback onTap,
-    bool showVideoPlayBadge = true,
+    bool showVideoPlayBadge = false,
     Object? motionTag,
     ValueChanged<bool>? onTapWithBlurredMedia,
   }) : this(

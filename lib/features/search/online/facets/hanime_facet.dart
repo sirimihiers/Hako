@@ -163,7 +163,11 @@ class HanimeFacet extends OnlineSourceFacet {
   }
 
   @override
-  Widget? buildEmptyState(OnlineFacetHost host) {
+  Widget? buildEmptyState(
+    OnlineFacetHost host, {
+    VoidCallback? onVerify,
+    bool postVerificationFailed = false,
+  }) {
     final sourceKey = emptySourceKey(host);
     if (sourceKey == null) return null;
     return HanimeEmptyCard(
@@ -174,6 +178,8 @@ class HanimeFacet extends OnlineSourceFacet {
       onRefresh: host.refreshOnline,
       onResetFilters:
           hasBrowseFilters(host) ? () => resetBrowseFilters(host) : null,
+      onVerify: onVerify,
+      postVerificationFailed: postVerificationFailed,
     );
   }
 

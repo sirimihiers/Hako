@@ -3,6 +3,7 @@ import 'package:hako/features/discover/data/custom_booru_source.dart';
 import 'package:hako/features/discover/data/danbooru_source.dart';
 import 'package:hako/features/discover/data/feed_diagnostic_log.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
+import 'package:hako/features/discover/data/hanime_feed_failure.dart';
 import 'package:hako/features/discover/data/pixiv_feed_sources.dart';
 import 'package:hako/features/discover/feed_controller.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
@@ -114,5 +115,90 @@ void main() {
       ),
       '响应格式异常',
     );
+  });
+
+  test('records Hanime verificationRequired with safe label and no leakage',
+      () async {
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(
+          HanimeFeedFailureKind.verificationRequired,
+          httpStatus: 403,
+        ),
+      ),
+      '站点要求手动验证',
+    );
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(
+          HanimeFeedFailureKind.verificationRequired,
+          httpStatus: 503,
+          stage: HanimeFeedStage.details,
+        ),
+      ),
+      '站点要求手动验证',
+    );
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(
+          HanimeFeedFailureKind.verificationRequired,
+        ),
+      ),
+      '站点要求手动验证',
+    );
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(
+          HanimeFeedFailureKind.accessDenied,
+          httpStatus: 403,
+          stage: HanimeFeedStage.listing,
+        ),
+      ),
+      '列表访问被拒',
+    );
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(
+          HanimeFeedFailureKind.accessDenied,
+          httpStatus: 403,
+          stage: HanimeFeedStage.details,
+        ),
+      ),
+      '作品详情访问被拒',
+    );
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(HanimeFeedFailureKind.offline),
+      ),
+      '设备离线',
+    );
+    expect(
+      FeedDiagnosticLog.failureLabel(
+        const HanimeFeedFailure(HanimeFeedFailureKind.transport),
+      ),
+      'TLS/代理/传输失败',
+    );
+
+    final log = FeedDiagnosticLog();
+    addTearDown(log.dispose);
+    final controller = FeedController(
+      diagnosticLog: log,
+      diagnosticContext: FeedDiagnosticContext.discover,
+      sources: [
+        _Source(() async {
+          throw const HanimeFeedFailure(
+            HanimeFeedFailureKind.verificationRequired,
+            httpStatus: 403,
+          );
+        }),
+      ],
+    );
+    addTearDown(controller.dispose);
+    await controller.refresh();
+    final entry = log.entries.single;
+    expect(entry.statusLabel, '站点要求手动验证');
+    expect(entry.httpStatus, 403);
+    expect(entry.isFailure, isTrue);
+    expect(entry.level, FeedDiagnosticLevel.error);
   });
 }

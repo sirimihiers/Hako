@@ -26,6 +26,7 @@ import 'feed_source_failures.dart';
 import 'hanime_browse_presets_bar.dart';
 import 'hanime_empty_card.dart';
 import 'hanime_rank_category_strip.dart';
+import 'hanime_verification_page.dart';
 import 'model/feed_item.dart';
 import 'model/source_capabilities.dart';
 import 'source_filter.dart';
@@ -44,6 +45,7 @@ class DiscoverPage extends StatefulWidget {
   const DiscoverPage({
     super.key,
     this.controller,
+    this.initialNsfwFilter,
     this.sourcesStore,
     this.customBlockedTagsStore,
     this.hanimeBrowsePresets,
@@ -55,10 +57,14 @@ class DiscoverPage extends StatefulWidget {
     this.videoProgressStore,
     this.onSaveImage,
     this.onExportToLocal,
+    this.onVerifyHanime,
   });
 
   /// 测试或以后替换数据源时传入；不传则使用 [sourcesStore] 或 sources_config.dart 里的来源。
   final FeedController? controller;
+
+  /// Cold-start filter chosen during first-run setup; omitted keeps the safe default.
+  final NsfwFilter? initialNsfwFilter;
 
   /// 可选的持久化订阅源配置；变更时发现页会自动重建来源并刷新。
   final SourcesStore? sourcesStore;
@@ -90,6 +96,9 @@ class DiscoverPage extends StatefulWidget {
   /// 点图片详情或大图页里的「下到本地」时调用；不传则通过 `LocalMediaExporter` 写入系统相册。
   final Future<String?> Function(FeedItem item)? onExportToLocal;
 
+  /// Hanime1 遇到验证页时打开手动验证页的回调；不传则默认使用 [openHanimeVerification]。
+  final HanimeVerificationRunner? onVerifyHanime;
+
   @override
   State<DiscoverPage> createState() => _DiscoverPageState();
 }
@@ -99,6 +108,8 @@ class _DiscoverPageState extends State<DiscoverPage> {
   final ScrollController _scroll = NotifyingScrollController();
   final GlobalKey _filterBarKey = GlobalKey();
   final TextEditingController _tagController = TextEditingController();
+  final HanimeVerificationTracker _hanimeVerification =
+      HanimeVerificationTracker();
   String _lastSyncedTagQuery = '';
   Object? _returningToTop;
   bool _hadMoreBeforeRefresh = false;
@@ -118,6 +129,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
       controller: widget.controller,
       sourcesStore: widget.sourcesStore,
       customBlockedTagsStore: widget.customBlockedTagsStore,
+      initialNsfwFilter: widget.initialNsfwFilter,
       filterCriteria: widget.filterCriteria,
       onResetScroll: _resetScrollToTop,
     );
@@ -151,6 +163,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
   }
 
   void _onCoordinatorChanged() {
+    _hanimeVerification.prune(_controller);
     final nextTag = _state.activeTagQuery;
     if (nextTag != _lastSyncedTagQuery) {
       _lastSyncedTagQuery = nextTag;
@@ -427,6 +440,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
     _coordinator.applyHanimePreset(preset);
   }
 
+  Future<void> _verifyHanime({Set<String>? sourceKeys}) =>
+      _hanimeVerification.verify(
+        context: context,
+        controller: _controller,
+        currentController: () => _controller,
+        isMounted: () => mounted,
+        onStateChanged: () => setState(() {}),
+        runner: widget.onVerifyHanime,
+        sourceKeys: sourceKeys,
+      );
+
   /// 在线媒体的详情、大图、播放、收藏与导出动作；按当前 widget 参数即时构造，
   /// 保证回调与订阅源配置始终是最新的。
   OnlineMediaActions get _actions => OnlineMediaActions(
@@ -435,6 +459,7 @@ class _DiscoverPageState extends State<DiscoverPage> {
         sourcesStore: widget.sourcesStore,
         customBlockedTagsStore: widget.customBlockedTagsStore,
         videoProgressStore: widget.videoProgressStore,
+        onVerifyHanime: widget.onVerifyHanime,
         onPlayVideo: widget.onPlayVideo,
         onSaveImage: widget.onSaveImage,
         onExportToLocal: widget.onExportToLocal,
@@ -717,6 +742,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 prefs: widget.sourcesStore?.prefs,
                 onOpenPixivLogin:
                     widget.onOpenPixivLogin ?? widget.onOpenBrowser,
+                onVerifyHanime: () => _verifyHanime(),
+                postVerificationFailedKeys:
+                    _hanimeVerification.activeFailedKeys(controller),
               ),
             ),
           if (state.nsfwFilter != NsfwFilter.sfwOnly)
@@ -766,6 +794,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 onResetFilters: state.hasHanimeBrowseFilters
                     ? _coordinator.resetHanimeBrowseFilters
                     : null,
+                onVerify: () => _verifyHanime(sourceKeys: {hanimeEmptyKey}),
+                postVerificationFailed: _hanimeVerification
+                    .isPostVerificationFailed(controller, hanimeEmptyKey),
               ),
             )
           else if (items.isEmpty && !failedWithoutResults)
@@ -845,18 +876,33 @@ class _DiscoverPageState extends State<DiscoverPage> {
   Widget _buildFooter({required bool hasVisibleItems}) {
     final staged = _controller.hasStagedRefresh;
     final retrying = _controller.errors.keys.any(_controller.isSourceLoading);
+    final hasPaginationErrors =
+        hasVisibleItems && !staged && _controller.errors.isNotEmpty;
+    final hasMore = staged ? _hadMoreBeforeRefresh : _controller.hasMore;
+    final failureBar = hasPaginationErrors
+        ? FeedPaginationFailureBar(
+            controller: _controller,
+            prefs: widget.sourcesStore?.prefs,
+            onVerifyHanime: () => _verifyHanime(),
+            postVerificationFailedKeys:
+                _hanimeVerification.activeFailedKeys(_controller),
+          )
+        : null;
     if (!staged && !retrying && _controller.isLoading) {
-      return hasVisibleItems
-          ? const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator.adaptive()),
-            )
-          : const SizedBox(height: 16);
+      if (!hasVisibleItems) return const SizedBox(height: 16);
+      const spinner = Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: CircularProgressIndicator.adaptive()),
+      );
+      return failureBar == null
+          ? spinner
+          : Column(
+              mainAxisSize: MainAxisSize.min, children: [failureBar, spinner]);
     }
-    if (!(staged ? _hadMoreBeforeRefresh : _controller.hasMore)) {
-      return const SizedBox(height: 16);
+    if (!hasMore) {
+      return failureBar ?? const SizedBox(height: 16);
     }
-    return Padding(
+    final loadMoreButton = Padding(
       padding: const EdgeInsets.all(16),
       child: Center(
         // 暂存刷新锁住游标时，不改变原有末行高度，也不留下不可用的操作。
@@ -872,6 +918,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
         ),
       ),
     );
+    return failureBar == null
+        ? loadMoreButton
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [failureBar, loadMoreButton],
+          );
   }
 }
 

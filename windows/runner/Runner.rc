@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "Hako contributors" "\0"
+            VALUE "CompanyName", "dev.hako" "\0"
             VALUE "FileDescription", "Hako" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "Hako" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 sirimihiers" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 dev.hako. All rights reserved." "\0"
             VALUE "OriginalFilename", "hako.exe" "\0"
             VALUE "ProductName", "Hako" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

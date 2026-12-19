@@ -27,6 +27,7 @@ class FeedPage {
     required this.items,
     this.nextCursor,
     this.availability,
+    this.partialFailure,
     this.detachedEvidence = const [],
   });
 
@@ -34,6 +35,9 @@ class FeedPage {
   final List<FeedSafetyEvidence> detachedEvidence;
   final String? nextCursor;
   final FeedAvailability? availability;
+
+  /// 已核验结果可以显示，但必须停止自动翻页，等用户重试本次游标。
+  final FeedSourceException? partialFailure;
 }
 
 /// 来源返回的错误：网络失败、接口返回异常，或者缺少配置。
@@ -97,6 +101,20 @@ abstract class FeedSource {
   /// 同一 [SourceId] 下可能有多个实例（多个自定义 Booru、多个 Pixiv 频道），
   /// [FeedController] 用这个 key 区分分页游标和错误。默认就是来源 id。
   String get key => id.name;
+
+  /// Canonical request group, independent of query, subscription or channel.
+  String get requestSiteKey {
+    if (key.startsWith('pixiv:')) return 'pixiv.net';
+    if (key.startsWith('x:')) return 'x.com';
+    return switch (id) {
+      SourceId.danbooru => 'danbooru.donmai.us',
+      SourceId.sakugabooru => 'sakugabooru.com',
+      SourceId.hanime || SourceId.hanimeBookmarks => 'hanime1.me',
+      SourceId.deviantArt => 'deviantart.com',
+      SourceId.bluesky => 'bsky.app',
+      SourceId.browser || SourceId.custom => key,
+    };
+  }
 
   /// 来源的 8 维能力声明。默认由 [id] 推导，共享 [SourceId.custom] 的实例应显式覆写。
   SourceCapabilities get capabilities => defaultCapabilitiesFor(id);

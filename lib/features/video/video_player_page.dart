@@ -14,17 +14,20 @@ import '../../design_system/tokens/hako_interaction.dart';
 import '../../design_system/platform/adaptive_dialog.dart';
 import '../discover/data/content_rules.dart';
 import '../discover/model/feed_item.dart';
+import '../discover/model/source_capabilities.dart';
 import '../saved/data/saved_repository.dart';
 import 'hanime_video_stream.dart';
 import 'inline_video_preview.dart';
+import 'playback_diagnostics.dart';
 import 'video_download_exception.dart';
+import 'video_download_action.dart';
 import 'video_progress_store.dart';
 import 'video_saver.dart';
 
 /// 视频播放页：直接按地址在线播放（HLS 或 mp4），边看边加载，不先下载。
 ///
 /// 播放器自带播放、暂停、进度和全屏控件。播放失败时把原因显示在画面上。
-/// 传入 [item] 时，右上角有「收藏视频」按钮，不用看完也能保存；播放已保存的本地文件时不传。
+/// 在线作品仅展示经站方授权的下载档位。本地文件没有下载入口。
 class VideoPlayerPage extends StatefulWidget {
   const VideoPlayerPage({
     super.key,
@@ -35,6 +38,7 @@ class VideoPlayerPage extends StatefulWidget {
     this.headers,
     this.onOpenWebsite,
     this.onPlaybackFailure,
+    this.onStartupIssue,
     this.progressKey,
     this.progressStore,
     this.resumeWithoutPrompt = false,
@@ -42,6 +46,7 @@ class VideoPlayerPage extends StatefulWidget {
     this.qualities,
     this.currentQuality,
     this.onQualitySelected,
+    this.qualityPreference,
     this.customBlockedTagsStore,
     this.canAccess,
     this.accessChanges,
@@ -54,12 +59,13 @@ class VideoPlayerPage extends StatefulWidget {
   final Map<String, String>? headers;
   final VoidCallback? onOpenWebsite;
   final VoidCallback? onPlaybackFailure;
+  final ValueChanged<PlaybackIssue>? onStartupIssue;
   final String? title;
 
   /// 正在播放的视频条目，用来保存。不传就没有保存按钮。
   final FeedItem? item;
 
-  /// 测试时传入自己的保存器；不传则保存到 app 自己的收藏库。
+  /// 仅用于本地样片集成测试。线上作品统一进入下载管理。
   final VideoSaver? saver;
   final VideoProgressKey? progressKey;
   final VideoProgressStore? progressStore;
@@ -68,6 +74,7 @@ class VideoPlayerPage extends StatefulWidget {
   final List<HanimeVideoStream>? qualities;
   final HanimeVideoStream? currentQuality;
   final ValueChanged<HanimeVideoStream>? onQualitySelected;
+  final HanimeQualityPreference? qualityPreference;
   final CustomBlockedTagsStore? customBlockedTagsStore;
   final bool Function()? canAccess;
   final Listenable? accessChanges;
@@ -93,6 +100,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   bool _controllerInitialized = false;
   Player get _player => _controller!.player;
   late final _history = widget.progressStore ?? VideoProgressStore.instance;
+  late final _qualityPreference =
+      widget.qualityPreference ?? HanimeQualityPreference.instance;
   late final _historyKey = widget.progressKey ??
       (widget.item == null ? null : VideoProgressKey.forWork(widget.item!));
   final _subscriptions = <StreamSubscription<dynamic>>[];
@@ -109,6 +118,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   bool _blocked = false;
   bool _showBlocked = false;
   bool _playbackFailed = false;
+  bool _disposed = false;
+  bool _retrying = false;
+  int _openAttempt = 0;
+  int _mediaGeneration = 0;
+  int? _openGeneration;
+  bool _opening = false;
+  Completer<void>? _openFailure;
+  Completer<void>? _switchFailure;
+  PlaybackDiagnostics? _startup;
+  PlaybackIssue? _issue;
   bool _switchingQuality = false;
   late String _activeUrl = widget.url;
   late Map<String, String>? _activeHeaders = widget.headers;
@@ -134,6 +153,14 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   void didUpdateWidget(covariant VideoPlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.accessChanges != widget.accessChanges) {
+      oldWidget.accessChanges?.removeListener(_onAccessChanged);
+      widget.accessChanges?.addListener(_onAccessChanged);
+    }
+    if (oldWidget.customBlockedTagsStore != widget.customBlockedTagsStore) {
+      oldWidget.customBlockedTagsStore?.removeListener(_onAccessChanged);
+      widget.customBlockedTagsStore?.addListener(_onAccessChanged);
+    }
     _onAccessChanged();
   }
 
@@ -149,10 +176,25 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
 
   @override
   void dispose() {
+    _disposed = true;
+    ++_openAttempt;
+    ++_mediaGeneration;
+    _openGeneration = null;
+    final openFailure = _openFailure;
+    _openFailure = null;
+    if (openFailure != null && !openFailure.isCompleted) {
+      openFailure.complete();
+    }
+    final switchFailure = _switchFailure;
+    _switchFailure = null;
+    if (switchFailure != null && !switchFailure.isCompleted) {
+      switchFailure.complete();
+    }
     WidgetsBinding.instance.removeObserver(this);
     // 离开页面就停掉还没下完的保存。
     widget.accessChanges?.removeListener(_onAccessChanged);
     widget.customBlockedTagsStore?.removeListener(_onAccessChanged);
+    _startup?.close();
     _cancelToken?.cancel();
     _recordProgress(force: true);
     for (final subscription in _subscriptions) {
@@ -178,6 +220,22 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   Future<void> _revokeAccess() async {
+    ++_openAttempt;
+    ++_mediaGeneration;
+    _opening = false;
+    _startup?.close();
+    _startup = null;
+    _openGeneration = null;
+    final openFailure = _openFailure;
+    _openFailure = null;
+    if (openFailure != null && !openFailure.isCompleted) {
+      openFailure.complete();
+    }
+    final switchFailure = _switchFailure;
+    _switchFailure = null;
+    if (switchFailure != null && !switchFailure.isCompleted) {
+      switchFailure.complete();
+    }
     setState(() => _blocked = true);
     _cancelToken?.cancel();
     if (_controllerInitialized) {
@@ -189,11 +247,42 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     widget.onAccessRevoked?.call();
   }
 
-  Future<void> _onPlaybackFailure() async {
+  Future<void> _onPlaybackFailure([Object? error]) async {
     if (!mounted || _blocked || _playbackFailed) return;
-    setState(() => _playbackFailed = true);
+    final issue = _startup?.failure(error);
+    _startup = null;
+    ++_openAttempt;
+    ++_mediaGeneration;
+    _opening = false;
+    _openGeneration = null;
+    final openFailure = _openFailure;
+    _openFailure = null;
+    if (openFailure != null && !openFailure.isCompleted) {
+      openFailure.complete();
+    }
+    if (_controllerInitialized) {
+      unawaited(_player.stop().catchError((Object _) {}));
+    }
+    final report = widget.onStartupIssue;
+    final shouldReport = issue != null &&
+        report != null &&
+        (issue.denied || issue.timedOut || issue.rateLimited);
     final onFailure = widget.onPlaybackFailure;
-    if (onFailure != null) await _handoffTo(onFailure);
+    final VoidCallback? handoff =
+        shouldReport ? () => report(issue) : onFailure;
+    setState(() {
+      _issue = issue;
+      _playbackFailed = true;
+      if (handoff == null) _ready = false;
+    });
+    if (handoff == null) {
+      unawaited(_clearFullscreen());
+      return;
+    }
+    await _handoffTo(handoff);
+    if (mounted && _ready) {
+      setState(() => _ready = false);
+    }
   }
 
   Future<void> _handoffTo(VoidCallback callback) async {
@@ -205,17 +294,23 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   // Disposal can run while the navigator is updating its routes.
   Future<void> _clearFullscreen() =>
       _fullscreenCleanup ??= Future.microtask(() async {
-        for (final route in _fullscreenRoutes.toList()) {
-          if (route.isActive) {
-            // A popup can be above the video. Remove the specific video route.
-            route.navigator!.removeRoute(route);
+        try {
+          for (final route in _fullscreenRoutes.toList()) {
+            if (route.isActive) {
+              // A popup can be above the video. Remove the specific video route.
+              route.navigator!.removeRoute(route);
+            }
           }
-        }
-        await _onExitFullscreen();
-        // The old controls can request fullscreen while native exit is pending.
-        // Include routes pushed and removed by _onEnterFullscreen during that wait.
-        while (_fullscreenRoutes.isNotEmpty) {
-          await Future.wait(_fullscreenRoutes.map((route) => route.completed));
+          await _onExitFullscreen();
+          // The old controls can request fullscreen while native exit is pending.
+          // Include routes pushed and removed by _onEnterFullscreen during that wait.
+          while (_fullscreenRoutes.isNotEmpty) {
+            await Future.wait(
+                _fullscreenRoutes.map((route) => route.completed));
+          }
+        } finally {
+          _enteringFullscreen = null;
+          _exitingFullscreen = null;
         }
       });
 
@@ -255,147 +350,330 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   Future<void> _open({bool fromRetry = false}) async {
-    await widget.customBlockedTagsStore?.load();
-    if (!mounted || _blocked) return;
-    final item = widget.item;
-    if (!_canAccess(item)) {
-      await _revokeAccess();
-      return;
-    }
+    if (_opening || _blocked) return;
+    _opening = true;
+    final attempt = ++_openAttempt;
+    bool active() => mounted && !_blocked && attempt == _openAttempt;
+    PlaybackDiagnostics? startup;
+    Completer<void>? openFailure;
+    try {
+      await widget.customBlockedTagsStore?.load();
+      if (!active()) return;
+      final item = widget.item;
+      if (!_canAccess(item)) {
+        await _revokeAccess();
+        return;
+      }
 
-    final key = _historyKey;
-    Duration? start = widget.initialPosition;
-    if (key != null) {
-      await _history.load();
-      if (!mounted || _blocked) return;
-      final generation = _history.generation;
-      final saved = _history.positionFor(key);
-      if (saved != null) {
-        final resume = fromRetry ||
-            widget.resumeWithoutPrompt ||
-            await showChannelConfirmDialog(
-              context,
-              title: '继续播放？',
-              message: '上次看到 ${_formatPosition(saved)}',
-              cancelLabel: '从头播放',
-              confirmLabel: '继续播放',
-            );
-        if (!mounted || _blocked) return;
-        if (generation == _history.generation) {
-          if (resume) {
-            start ??= saved;
-          } else {
-            unawaited(_history.update(key, null, generation: generation));
+      final key = _historyKey;
+      Duration? start = widget.initialPosition;
+      if (key != null) {
+        await _history.load();
+        if (!mounted || !active()) return;
+        final generation = _history.generation;
+        final saved = _history.positionFor(key);
+        if (saved != null) {
+          final resume = fromRetry ||
+              widget.resumeWithoutPrompt ||
+              await showChannelConfirmDialog(
+                context,
+                title: '继续播放？',
+                message: '上次看到 ${_formatPosition(saved)}',
+                cancelLabel: '从头播放',
+                confirmLabel: '继续播放',
+              );
+          if (!active()) return;
+          if (generation == _history.generation) {
+            if (resume) {
+              start ??= saved;
+            } else {
+              unawaited(_history.update(key, null, generation: generation));
+            }
           }
         }
+        _lastCheckpoint = start;
+        _recordingGeneration = _history.generation;
       }
-      _lastCheckpoint = start;
-      _recordingGeneration = _history.generation;
-    }
-    _pendingResumeStart = start;
-    _openCompleted = false;
-    _observedPosition = false;
+      _pendingResumeStart = start;
+      _openCompleted = false;
+      _observedPosition = false;
 
-    if (!_canAccess(item)) {
-      await _revokeAccess();
-      return;
-    }
-    if (!_controllerInitialized) {
-      _controller =
-          widget.createController?.call() ?? VideoController(Player());
-      _controllerInitialized = true;
-    }
-    final player = _player;
-    if (key != null && !_listenersAttached) {
-      _listenersAttached = true;
-      _subscriptions.addAll([
-        player.stream.position.listen((_) => _recordProgress()),
-        player.stream.playing.listen((playing) {
-          if (!playing) _recordProgress(force: true);
-        }),
-        player.stream.completed.listen((completed) {
-          if (completed) _recordProgress(force: true);
-        }),
-      ]);
-    }
-    if (!_ready) {
-      setState(() => _ready = true);
-      if (item != null) unawaited(_checkSaved(item));
-    }
-    final native = player.platform;
-    if (native is NativePlayer && !_nativeEventObserved) {
-      _nativeEventObserved = true;
-      // stream.error includes diagnostic logs, including recoverable ones.
-      await native.observeEvent(mpv_event_id.MPV_EVENT_END_FILE, (event) async {
-        final reason = event.ref.data.cast<mpv_event_end_file>().ref.reason;
-        if (reason == mpv_end_file_reason.MPV_END_FILE_REASON_ERROR) {
-          unawaited(_onPlaybackFailure());
+      if (!_canAccess(item)) {
+        await _revokeAccess();
+        return;
+      }
+      if (!_controllerInitialized) {
+        _controller =
+            widget.createController?.call() ?? VideoController(Player());
+        _controllerInitialized = true;
+      }
+      final player = _player;
+      if (key != null && !_listenersAttached) {
+        _listenersAttached = true;
+        _subscriptions.addAll([
+          player.stream.position.listen((_) => _recordProgress()),
+          player.stream.playing.listen((playing) {
+            if (!playing) _recordProgress(force: true);
+          }),
+          player.stream.completed.listen((completed) {
+            if (completed) _recordProgress(force: true);
+          }),
+        ]);
+      }
+      if (!_ready) {
+        setState(() => _ready = true);
+        if (item != null && !item.source.isOnlineOnly && widget.saver != null) {
+          unawaited(_checkSaved(item));
         }
-      });
-    }
-    if (!mounted || _blocked) return;
-    try {
-      await player.open(
-        Media(_activeUrl, httpHeaders: _activeHeaders, start: start),
-      );
+      }
+      final native = player.platform;
+      if (native is NativePlayer && !_nativeEventObserved) {
+        _nativeEventObserved = true;
+        // stream.error includes diagnostic logs, including recoverable ones.
+        await native.observeEvent(mpv_event_id.MPV_EVENT_END_FILE,
+            (event) async {
+          if (!mounted || _disposed || _blocked || _playbackFailed) return;
+          final reason = event.ref.data.cast<mpv_event_end_file>().ref.reason;
+          if (reason != mpv_end_file_reason.MPV_END_FILE_REASON_ERROR) return;
+          final generation = _mediaGeneration;
+          if (generation == 0) return;
+          final switchFailure = _switchFailure;
+          if (_switchingQuality) {
+            if (switchFailure != null && !switchFailure.isCompleted) {
+              switchFailure.completeError(const _QualitySwitchFailure());
+            }
+            return;
+          }
+          final pendingOpenFailure = _openFailure;
+          if (pendingOpenFailure != null &&
+              !pendingOpenFailure.isCompleted &&
+              _openGeneration == generation) {
+            pendingOpenFailure.completeError(const _PlaybackOpenFailure());
+            return;
+          }
+          if (!_ready || (_opening && _openFailure == null)) return;
+          if (generation != _mediaGeneration) return;
+          unawaited(_onPlaybackFailure());
+        });
+      }
+      if (!active()) return;
+      startup = item == null
+          ? null
+          : (PlaybackDiagnostics(item.source, PlaybackStage.media)
+            ..observe(player));
+      _startup = startup;
+      final generation = ++_mediaGeneration;
+      openFailure = Completer<void>();
+      _openFailure = openFailure;
+      _openGeneration = generation;
+      Future<void> startVideo() async {
+        await player.open(
+          Media(_activeUrl, httpHeaders: _activeHeaders, start: start),
+        );
+        if (!active() ||
+            generation != _mediaGeneration ||
+            !identical(startup, _startup)) {
+          return;
+        }
+        if (startup != null) {
+          startup.stage = PlaybackStage.frame;
+          await _controller!.waitUntilFirstFrameRendered;
+        }
+      }
+
+      final startTask = startVideo();
+      unawaited(startTask.catchError((Object _) {}));
+      final race = Future.any<void>([startTask, openFailure.future]);
+      unawaited(race.catchError((Object _) {}));
+      await (startup == null
+          ? race
+          : race.timeout(const Duration(seconds: 10)));
+      if (!active() ||
+          _playbackFailed ||
+          generation != _mediaGeneration ||
+          !identical(_startup, startup)) {
+        return;
+      }
+      _startup = null;
       _openCompleted = true;
       if (!_playbackStartedNotified) {
         _playbackStartedNotified = true;
         widget.onPlaybackStarted?.call();
       }
-    } catch (_) {
-      await _onPlaybackFailure();
+    } catch (error) {
+      if (active() && identical(_startup, startup)) {
+        await _onPlaybackFailure(error);
+      }
+    } finally {
+      if (openFailure != null && identical(_openFailure, openFailure)) {
+        _openFailure = null;
+        _openGeneration = null;
+      }
+      startup?.close();
+      if (attempt == _openAttempt) _opening = false;
     }
   }
 
-  void _retry() {
-    if (_blocked || !_canAccess(widget.item)) return;
-    setState(() => _playbackFailed = false);
-    unawaited(_open(fromRetry: true));
+  Future<void> _retry() async {
+    if (_blocked || _opening || _retrying || !_canAccess(widget.item)) return;
+    _retrying = true;
+    try {
+      setState(() {
+        _issue = null;
+        _playbackFailed = false;
+      });
+      final cleanup = _fullscreenCleanup;
+      if (cleanup != null) {
+        try {
+          await cleanup;
+        } finally {
+          if (mounted && !_blocked && identical(_fullscreenCleanup, cleanup)) {
+            _fullscreenCleanup = null;
+          }
+        }
+        if (!mounted || _blocked) return;
+        if (!_canAccess(widget.item)) {
+          await _revokeAccess();
+          return;
+        }
+      }
+      await _open(fromRetry: true);
+    } finally {
+      _retrying = false;
+    }
   }
 
   Future<void> _selectQuality(HanimeVideoStream next) async {
-    if (_blocked || !_controllerInitialized || _switchingQuality) return;
-    final current = _currentQuality;
-    if (current != null && current.uri == next.uri) {
+    if (_blocked ||
+        !_controllerInitialized ||
+        _switchingQuality ||
+        _opening ||
+        _playbackFailed) {
+      return;
+    }
+    final previous = _currentQuality;
+    if (previous != null && previous.uri == next.uri) {
       if (next.height != null) {
-        unawaited(HanimeQualityPreference.instance.save(next.height!));
+        unawaited(_qualityPreference.save(next.height!));
       }
       return;
     }
+    final attempt = _openAttempt;
+    bool active() => mounted && !_blocked && attempt == _openAttempt;
     final position = _player.state.position;
     final playing = _player.state.playing;
     _recordProgress(force: true);
-    if (next.height != null) {
-      unawaited(HanimeQualityPreference.instance.save(next.height!));
-    }
     final resumePos = position > Duration.zero ? position : _lastCheckpoint;
+    final previousUrl = _activeUrl;
+    final previousHeaders = _activeHeaders;
+    final previousOpenCompleted = _openCompleted;
+    final nextUrl = next.uri.toString();
     final nextHeaders = widget.item != null
         ? networkMediaHeaders(
-            mediaUrl: next.uri.toString(),
+            mediaUrl: nextUrl,
             pageUrl: widget.item!.pageUrl,
           )
         : widget.headers;
-    setState(() {
-      _switchingQuality = true;
-      _currentQuality = next;
-      _activeUrl = next.uri.toString();
-      _activeHeaders = nextHeaders;
-      _playbackFailed = false;
-    });
+    setState(() => _switchingQuality = true);
     _pendingResumeStart = resumePos;
     _openCompleted = false;
-    widget.onQualitySelected?.call(next);
+
+    Future<void> openStream(
+      String url,
+      Map<String, String>? headers,
+      PlaybackDiagnostics? diagnostics,
+    ) async {
+      final switchFailure = Completer<void>();
+      _switchFailure = switchFailure;
+      try {
+        Future<void> work() async {
+          final generation = ++_mediaGeneration;
+          await _player.open(
+            Media(url, httpHeaders: headers, start: resumePos),
+            play: playing,
+          );
+          if (!active() || generation != _mediaGeneration) return;
+          if (diagnostics != null) {
+            diagnostics.stage = PlaybackStage.frame;
+          }
+          await _controller!.waitUntilFirstFrameRendered;
+        }
+
+        final task = work();
+        unawaited(task.catchError((Object _) {}));
+        final race = Future.any<void>([task, switchFailure.future]);
+        unawaited(race.catchError((Object _) {}));
+        await race.timeout(const Duration(seconds: 10));
+      } finally {
+        if (identical(_switchFailure, switchFailure)) {
+          _switchFailure = null;
+        }
+      }
+    }
+
+    PlaybackDiagnostics? createDiagnostics() => widget.item == null
+        ? null
+        : (PlaybackDiagnostics(widget.item!.source, PlaybackStage.media)
+          ..observe(_player));
+
+    final switchDiagnostics = createDiagnostics();
+    var switchHandedOff = false;
     try {
-      await _player.open(
-        Media(_activeUrl, httpHeaders: _activeHeaders, start: resumePos),
-        play: playing,
-      );
+      await openStream(nextUrl, nextHeaders, switchDiagnostics);
+      if (!active()) return;
       _openCompleted = true;
-    } catch (_) {
-      await _onPlaybackFailure();
+      setState(() {
+        _currentQuality = next;
+        _activeUrl = nextUrl;
+        _activeHeaders = nextHeaders;
+        _playbackFailed = false;
+        _issue = null;
+      });
+      if (next.height != null) {
+        unawaited(_qualityPreference.save(next.height!));
+      }
+      widget.onQualitySelected?.call(next);
+    } catch (switchError) {
+      if (!active()) return;
+      if (previous == null) {
+        _startup = switchDiagnostics;
+        switchHandedOff = true;
+        await _onPlaybackFailure(switchError);
+        return;
+      }
+      switchDiagnostics?.close();
+      final rollbackDiagnostics = createDiagnostics();
+      var rollbackHandedOff = false;
+      try {
+        await openStream(previousUrl, previousHeaders, rollbackDiagnostics);
+        if (!active()) return;
+        _openCompleted = previousOpenCompleted;
+        _showMessage('切换失败，已恢复原画质。');
+      } catch (rollbackError) {
+        if (!active()) return;
+        _startup = rollbackDiagnostics;
+        rollbackHandedOff = true;
+        await _onPlaybackFailure(rollbackError);
+      } finally {
+        if (!rollbackHandedOff) {
+          rollbackDiagnostics?.close();
+        } else if (identical(_startup, rollbackDiagnostics)) {
+          _startup?.close();
+          _startup = null;
+        }
+      }
     } finally {
-      if (mounted) setState(() => _switchingQuality = false);
+      if (!switchHandedOff) {
+        switchDiagnostics?.close();
+      } else if (identical(_startup, switchDiagnostics)) {
+        _startup?.close();
+        _startup = null;
+      }
+      if (mounted) {
+        setState(() => _switchingQuality = false);
+      } else {
+        _switchingQuality = false;
+      }
     }
   }
 
@@ -548,13 +826,10 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     );
   }
 
-  Future<SavedRepository> _repository() async =>
-      widget.saver?.repository ?? await defaultSavedRepository();
-
   /// 进入页面时查一下：已经保存过的视频直接显示「已保存」。
   Future<void> _checkSaved(FeedItem item) async {
     try {
-      final repository = await _repository();
+      final repository = widget.saver!.repository;
       if (await repository.isSaved(item.mediaUrl) && mounted) {
         setState(() => _saveState = _SaveState.saved);
       }
@@ -574,14 +849,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       _progress = null;
       _cancelToken = token;
     });
-    VideoSaver? saver;
     try {
-      saver = widget.saver ??
-          VideoSaver(
-            repository: await defaultSavedRepository(),
-            customBlockedTagsStore: widget.customBlockedTagsStore,
-          );
-      final outcome = await saver.save(
+      final outcome = await widget.saver!.save(
         item,
         cancelToken: token,
         canAccess: () => mounted && _canAccess(item),
@@ -606,8 +875,6 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       if (!mounted) return;
       setState(() => _saveState = _SaveState.idle);
       _showMessage('收藏失败，请稍后重试。');
-    } finally {
-      if (widget.saver == null) saver?.close();
     }
   }
 
@@ -643,15 +910,17 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   @override
   Widget build(BuildContext context) {
     final item = widget.item;
-    final quality = _ready && !_blocked ? _qualityControl() : null;
+    final quality =
+        _ready && !_blocked && !_playbackFailed ? _qualityControl() : null;
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         title: Text(widget.title ?? '播放'),
         actions: [
           if (quality != null) quality,
-          if (_ready && !_blocked && _controllerInitialized) _speedMenu(),
-          if (_ready && !_blocked && _historyKey != null)
+          if (_ready && !_blocked && !_playbackFailed && _controllerInitialized)
+            _speedMenu(),
+          if (_ready && !_blocked && !_playbackFailed && _historyKey != null)
             PopupMenuButton<_HistoryAction>(
               tooltip: '播放记录',
               onSelected: _changeHistory,
@@ -666,7 +935,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 ),
               ],
             ),
-          if (_ready && !_blocked && item != null) _saveButton(item),
+          if (_ready &&
+              !_blocked &&
+              !_playbackFailed &&
+              item != null &&
+              !item.source.isOnlineOnly)
+            if (widget.saver != null)
+              _saveButton(item)
+            else if (item.source == SourceId.danbooru)
+              VideoDownloadAction(
+                  item: item,
+                  compact: true,
+                  canAccess: () => mounted && _canAccess(item)),
           if (!_blocked && widget.onOpenWebsite != null)
             IconButton(
               tooltip: '转到原站播放',
@@ -696,9 +976,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    widget.onOpenWebsite == null
-                        ? '播放失败，请稍后重试。'
-                        : '播放失败，请点右上角转到原站播放。',
+                    _issue?.message ?? '播放失败，请稍后重试。',
                     textAlign: TextAlign.center,
                     style: const TextStyle(color: Colors.white),
                   ),
@@ -713,7 +991,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                           HakoInteraction.minTapTarget,
                         ),
                       ),
-                      onPressed: _retry,
+                      onPressed: () => unawaited(_retry()),
                       child: const Text('重试'),
                     ),
                   ],
@@ -724,4 +1002,12 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       ),
     );
   }
+}
+
+class _PlaybackOpenFailure implements Exception {
+  const _PlaybackOpenFailure();
+}
+
+class _QualitySwitchFailure implements Exception {
+  const _QualitySwitchFailure();
 }

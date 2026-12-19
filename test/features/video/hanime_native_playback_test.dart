@@ -10,8 +10,12 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
 import 'package:hako/features/discover/data/content_rules.dart';
+import 'package:hako/features/discover/data/feed_diagnostic_log.dart';
 import 'package:hako/features/discover/data/hanime_parser.dart';
+import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/video/hanime_video_stream.dart';
 import 'package:hako/features/video/online_video.dart';
+import 'package:hako/features/video/playback_diagnostics.dart';
 import 'package:hako/features/video/video_player_page.dart';
 import 'package:hako/features/video/video_progress_store.dart';
 
@@ -33,6 +37,7 @@ class _NativeBackend implements NativePlayer {
   int pauses = 0;
   int disposals = 0;
   int openCalls = 0;
+  final openedUrls = <String>[];
 
   @override
   PlayerConfiguration get configuration => _events.configuration;
@@ -62,6 +67,7 @@ class _NativeBackend implements NativePlayer {
     bool synchronized = true,
   }) async {
     openCalls++;
+    openedUrls.add((playable as Media).uri);
     if (openFails) throw StateError('Cannot open media');
     await onOpen?.call(playable, this);
   }
@@ -105,14 +111,20 @@ class _NativeBackend implements NativePlayer {
 }
 
 class _Controller implements VideoController {
-  _Controller(_NativeBackend backend)
+  _Controller(_NativeBackend backend, {this.onWaitFirstFrame})
       : player = Player(platformPlayer: backend);
+
+  final Future<void> Function()? onWaitFirstFrame;
 
   @override
   final Player player;
 
   @override
   final notifier = ValueNotifier<PlatformVideoController?>(null);
+
+  @override
+  Future<void> get waitUntilFirstFrameRendered =>
+      onWaitFirstFrame?.call() ?? Future.value();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -430,5 +442,518 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpAndSettle();
     expect(created, 0);
+  });
+
+  testWidgets('独立播放器首帧渲染前不触发 onPlaybackStarted，且仅在线条目不展示收藏按钮',
+      (tester) async {
+    final firstFrame = Completer<void>();
+    final backend = _NativeBackend();
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    var started = 0;
+    final item = FeedItem(
+      id: 'hanime:777',
+      source: SourceId.hanime,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: _mediaUrl,
+      pageUrl: 'https://hanime1.me/watch?v=777',
+      authorName: '测试作者',
+      tags: const ['Animation'],
+      publishedAt: DateTime.utc(2026),
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: _mediaUrl,
+        item: item,
+        progressStore: store,
+        onPlaybackStarted: () => started++,
+        createController: () => _Controller(
+          backend,
+          onWaitFirstFrame: () => firstFrame.future,
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+
+    expect(started, 0);
+    expect(find.byTooltip('收藏视频'), findsNothing);
+
+    firstFrame.complete();
+    await tester.pumpAndSettle();
+    expect(started, 1);
+    expect(find.byTooltip('收藏视频'), findsNothing);
+  });
+
+  testWidgets('首帧超时后快速连点重试只发一次并发请求，迟到旧完成不覆盖当前状态',
+      (tester) async {
+    final firstFrame = Completer<void>();
+    final secondFrame = Completer<void>();
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    var waitCalls = 0;
+    var started = 0;
+    final backend = _NativeBackend();
+    final item = FeedItem(
+      id: 'bluesky:888',
+      source: SourceId.bluesky,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: _mediaUrl,
+      pageUrl: 'https://bsky.app/profile/test/post/888',
+      authorName: '画师',
+      tags: const ['anime'],
+      publishedAt: DateTime.utc(2026),
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: _mediaUrl,
+        item: item,
+        progressStore: store,
+        onPlaybackStarted: () => started++,
+        createController: () => _Controller(
+          backend,
+          onWaitFirstFrame: () =>
+              waitCalls++ == 0 ? firstFrame.future : secondFrame.future,
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(backend.openCalls, 1);
+    expect(started, 0);
+
+    await tester.pump(const Duration(seconds: 10));
+    expect(find.text('等待首帧超时，视频暂未起播。'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(started, 0);
+
+    final retryButton =
+        tester.widget<TextButton>(find.widgetWithText(TextButton, '重试'));
+    retryButton.onPressed!();
+    retryButton.onPressed!();
+    await tester.pump();
+    await tester.pump();
+    expect(backend.openCalls, 2);
+
+    // 迟到的第一次首帧完成绝不能覆盖当前尝试状态。
+    firstFrame.complete();
+    await tester.pump();
+    expect(started, 0);
+
+    secondFrame.complete();
+    await tester.pumpAndSettle();
+    expect(backend.openCalls, 2);
+    expect(started, 1);
+    expect(find.text('重试'), findsNothing);
+  });
+
+  testWidgets('清晰度切档失败时先回滚恢复原画质并提示，不写偏好且不记失败日志',
+      (tester) async {
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    final low = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/480.mp4'),
+      height: 480,
+    );
+    final high = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/720.mp4'),
+      height: 720,
+    );
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    final qualityPref = HanimeQualityPreference();
+    final selected = <HanimeVideoStream>[];
+    var failures = 0;
+    final item = FeedItem(
+      id: 'hanime:901',
+      source: SourceId.hanime,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: low.uri.toString(),
+      pageUrl: 'https://hanime1.me/watch?v=901',
+      authorName: '测试作者',
+      tags: const ['Animation'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final backend = _NativeBackend(
+      onOpen: (playable, _) async {
+        final media = playable as Media;
+        if (media.uri == high.uri.toString()) {
+          throw StateError('720p failed');
+        }
+      },
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: low.uri.toString(),
+        item: item,
+        progressStore: store,
+        qualities: [low, high],
+        currentQuality: low,
+        qualityPreference: qualityPref,
+        onQualitySelected: selected.add,
+        onPlaybackFailure: () => failures++,
+        createController: () => _Controller(backend),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(backend.openedUrls, [low.uri.toString()]);
+
+    await tester.tap(find.text('480p'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('720p').last);
+    await tester.pumpAndSettle();
+
+    expect(backend.openedUrls, [
+      low.uri.toString(),
+      high.uri.toString(),
+      low.uri.toString(),
+    ]);
+    expect(find.text('切换失败，已恢复原画质。'), findsOneWidget);
+    expect(selected, isEmpty);
+    expect(await qualityPref.load(), isNull);
+    expect(FeedDiagnosticLog.shared.entries, isEmpty);
+    expect(failures, 0);
+    expect(find.text('480p'), findsOneWidget);
+  });
+
+  testWidgets('清晰度切档与回滚均失败时记录诊断并进入失败处理路径', (tester) async {
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    final low = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/480.mp4'),
+      height: 480,
+    );
+    final high = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/720.mp4'),
+      height: 720,
+    );
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    final qualityPref = HanimeQualityPreference();
+    final selected = <HanimeVideoStream>[];
+    PlaybackIssue? reportedIssue;
+    var openCount = 0;
+    final item = FeedItem(
+      id: 'hanime:902',
+      source: SourceId.hanime,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: low.uri.toString(),
+      pageUrl: 'https://hanime1.me/watch?v=902',
+      authorName: '测试作者',
+      tags: const ['Animation'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final backend = _NativeBackend(
+      onOpen: (playable, b) async {
+        openCount++;
+        if (openCount == 2) {
+          throw StateError('720p failed');
+        }
+        if (openCount == 3) {
+          b.reportError('HTTP 403 Forbidden');
+          throw StateError('rollback 403');
+        }
+      },
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: low.uri.toString(),
+        item: item,
+        progressStore: store,
+        qualities: [low, high],
+        currentQuality: low,
+        qualityPreference: qualityPref,
+        onQualitySelected: selected.add,
+        onStartupIssue: (issue) => reportedIssue = issue,
+        createController: () => _Controller(backend),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('480p'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('720p').last);
+    await tester.pumpAndSettle();
+
+    expect(backend.openedUrls, [
+      low.uri.toString(),
+      high.uri.toString(),
+      low.uri.toString(),
+    ]);
+    expect(selected, isEmpty);
+    expect(await qualityPref.load(), isNull);
+    expect(reportedIssue, isNotNull);
+    expect(reportedIssue!.denied, isTrue);
+    final entry = FeedDiagnosticLog.shared.entries.single;
+    expect(entry.operation, '播放 · 媒体流');
+    expect(entry.statusLabel, '媒体流访问被拒');
+    expect(entry.httpStatus, 403);
+  });
+
+  testWidgets('首帧前收到 MPV_EVENT_END_FILE_REASON_ERROR 立即失败，不等待 10s 启动超时',
+      (tester) async {
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    final firstFrame = Completer<void>();
+    final backend = _NativeBackend();
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    var started = 0;
+    final item = FeedItem(
+      id: 'hanime:903',
+      source: SourceId.hanime,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: _mediaUrl,
+      pageUrl: 'https://hanime1.me/watch?v=903',
+      authorName: '测试作者',
+      tags: const ['Animation'],
+      publishedAt: DateTime.utc(2026),
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: _mediaUrl,
+        item: item,
+        progressStore: store,
+        onPlaybackStarted: () => started++,
+        createController: () => _Controller(
+          backend,
+          onWaitFirstFrame: () => firstFrame.future,
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump();
+    expect(backend.openCalls, 1);
+    expect(started, 0);
+    expect(find.text('重试'), findsNothing);
+    expect(FeedDiagnosticLog.shared.entries, isEmpty);
+
+    // 首帧尚未渲染时终止错误到来，应立即失败而不等待 10s 超时。
+    await backend.endFile(mpv_end_file_reason.MPV_END_FILE_REASON_ERROR);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('视频暂未起播，请重试。'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(started, 0);
+    expect(backend.stops, 1);
+    final entry = FeedDiagnosticLog.shared.entries.single;
+    expect(entry.operation, '播放 · 首帧');
+    expect(entry.statusLabel, '暂未起播');
+    expect(entry.httpStatus, isNull);
+
+    // 迟到的首帧完成或超过 10s 都不能再触发起播回调或追加超时日志。
+    firstFrame.complete();
+    await tester.pump(const Duration(seconds: 11));
+    expect(started, 0);
+    expect(FeedDiagnosticLog.shared.entries, hasLength(1));
+  });
+
+  testWidgets('独立播放器失败时清理全屏并隐藏 AppBar 播放菜单，点重试可清除错误并重开',
+      (tester) async {
+    const channel = MethodChannel('com.alexmercerind/media_kit_video');
+    final nativeCalls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async {
+        nativeCalls.add(call.method);
+        return null;
+      },
+    );
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null));
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    final key = VideoProgressKey.forFile('e' * 64)!;
+    final low = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/904-480.mp4'),
+      height: 480,
+    );
+    final high = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/904-720.mp4'),
+      height: 720,
+    );
+    final item = FeedItem(
+      id: 'bluesky:904',
+      source: SourceId.bluesky,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: low.uri.toString(),
+      pageUrl: 'https://bsky.app/profile/test/post/904',
+      authorName: '画师',
+      tags: const ['anime'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final backend = _NativeBackend();
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: low.uri.toString(),
+        item: item,
+        progressKey: key,
+        progressStore: store,
+        resumeWithoutPrompt: true,
+        qualities: [low, high],
+        currentQuality: low,
+        createController: () => _Controller(backend),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('480p'), findsOneWidget);
+    expect(find.byTooltip('播放速度'), findsOneWidget);
+    expect(find.byTooltip('播放记录'), findsOneWidget);
+    // Bluesky 仅提供播放地址，重试前后均无已核验下载入口。
+    expect(find.byTooltip('收藏视频'), findsNothing);
+    expect(find.byTooltip('下载视频'), findsNothing);
+
+    await tester.state<VideoState>(find.byType(Video)).enterFullscreen();
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(FullscreenInheritedWidget, skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(nativeCalls, ['Utils.EnterNativeFullscreen']);
+
+    await backend.endFile(mpv_end_file_reason.MPV_END_FILE_REASON_ERROR);
+    await tester.pumpAndSettle();
+
+    expect(
+      find.byType(FullscreenInheritedWidget, skipOffstage: false),
+      findsNothing,
+    );
+    expect(
+      nativeCalls,
+      ['Utils.EnterNativeFullscreen', 'Utils.ExitNativeFullscreen'],
+    );
+    expect(find.text('480p'), findsNothing);
+    expect(find.byTooltip('播放速度'), findsNothing);
+    expect(find.byTooltip('播放记录'), findsNothing);
+    expect(find.byTooltip('收藏视频'), findsNothing);
+    expect(find.byType(Video), findsNothing);
+    expect(find.text('播放失败，请稍后重试。'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    expect(backend.openCalls, 2);
+    expect(find.text('重试'), findsNothing);
+    expect(find.text('播放失败，请稍后重试。'), findsNothing);
+    expect(find.byType(Video), findsOneWidget);
+    expect(find.text('480p'), findsOneWidget);
+    expect(find.byTooltip('播放速度'), findsOneWidget);
+    expect(find.byTooltip('播放记录'), findsOneWidget);
+    // Bluesky 仅提供播放地址，重试前后均无已核验下载入口。
+    expect(find.byTooltip('收藏视频'), findsNothing);
+    expect(find.byTooltip('下载视频'), findsNothing);
+
+    // 清理标志位后仍可再次正常进入全屏。
+    await tester.state<VideoState>(find.byType(Video)).enterFullscreen();
+    await tester.pumpAndSettle();
+    expect(
+      find.byType(FullscreenInheritedWidget, skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(nativeCalls, [
+      'Utils.EnterNativeFullscreen',
+      'Utils.ExitNativeFullscreen',
+      'Utils.EnterNativeFullscreen',
+    ]);
+  });
+
+  testWidgets('独立播放器切档与回滚失败仍保留诊断日志、正常关闭诊断监听并支持重试',
+      (tester) async {
+    FeedDiagnosticLog.shared.clear();
+    addTearDown(FeedDiagnosticLog.shared.clear);
+
+    final low = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/905-480.mp4'),
+      height: 480,
+    );
+    final high = HanimeVideoStream(
+      uri: Uri.parse('https://vdownload.hembed.com/905-720.mp4'),
+      height: 720,
+    );
+    final store = VideoProgressStore();
+    addTearDown(store.dispose);
+    final qualityPref = HanimeQualityPreference();
+    final item = FeedItem(
+      id: 'hanime:905',
+      source: SourceId.hanime,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      mediaUrl: low.uri.toString(),
+      pageUrl: 'https://hanime1.me/watch?v=905',
+      authorName: '测试作者',
+      tags: const ['Animation'],
+      publishedAt: DateTime.utc(2026),
+    );
+    var failSwitch = true;
+    final backend = _NativeBackend(
+      onOpen: (playable, b) async {
+        final uri = (playable as Media).uri;
+        if (failSwitch && (b.openCalls == 2 || b.openCalls == 3)) {
+          if (uri == low.uri.toString()) {
+            b.reportError('HTTP 403 Forbidden');
+          }
+          throw StateError('open failed');
+        }
+      },
+    );
+
+    await tester.pumpWidget(MaterialApp(
+      home: VideoPlayerPage(
+        url: low.uri.toString(),
+        item: item,
+        progressStore: store,
+        qualities: [low, high],
+        currentQuality: low,
+        qualityPreference: qualityPref,
+        createController: () => _Controller(backend),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('480p'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('720p').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('媒体流访问被拒（HTTP 403）。请重新获取播放地址，仍被拒时请稍后再试。'),
+        findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    final entry = FeedDiagnosticLog.shared.entries.single;
+    expect(entry.operation, '播放 · 媒体流');
+    expect(entry.statusLabel, '媒体流访问被拒');
+    expect(entry.httpStatus, 403);
+
+    // 重试后旧诊断已安全关闭，可重新起播并正常切换清晰度。
+    failSwitch = false;
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Video), findsOneWidget);
+    await tester.tap(find.text('480p'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('720p').last);
+    await tester.pumpAndSettle();
+    expect(find.text('720p'), findsOneWidget);
+    expect(FeedDiagnosticLog.shared.entries, hasLength(1));
   });
 }

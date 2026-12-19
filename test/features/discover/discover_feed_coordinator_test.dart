@@ -39,8 +39,7 @@ class _TestFeedSource extends FeedSource {
   String get key => _sourceKey ?? sourceId.name;
 
   @override
-  SourceCapabilities get capabilities =>
-      _capabilities ?? super.capabilities;
+  SourceCapabilities get capabilities => _capabilities ?? super.capabilities;
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
@@ -83,6 +82,19 @@ FeedItem _item(
     );
 
 void main() {
+  test('冷启动 NSFW 默认沿用隐藏，首启选择可切到显示全部', () {
+    final safe = DiscoverFeedCoordinator(autoLoadInitial: false);
+    addTearDown(safe.dispose);
+    expect(safe.browseState.nsfwFilter, NsfwFilter.sfwOnly);
+
+    final visible = DiscoverFeedCoordinator(
+      autoLoadInitial: false,
+      initialNsfwFilter: NsfwFilter.includeNsfw,
+    );
+    addTearDown(visible.dispose);
+    expect(visible.browseState.nsfwFilter, NsfwFilter.includeNsfw);
+  });
+
   group('榜单保序与显式范围', () {
     final dan = DiscoverSourceOption.forBooruRanking(
         const SourcesPreferences(enableDanbooru: true).booruRankings.first);
@@ -510,7 +522,8 @@ void main() {
         sourceId: SourceId.bluesky,
         handlers: [
           (_) => throw const FeedSourceException('network down'),
-          (_) => FeedPage(items: [_item('recovered-2', source: SourceId.bluesky)]),
+          (_) =>
+              FeedPage(items: [_item('recovered-2', source: SourceId.bluesky)]),
         ],
       );
       final controller = FeedController(sources: [fast, failing]);
@@ -592,7 +605,8 @@ void main() {
       coordinator.applyPendingRefresh();
       expect(coordinator.refreshPending, isFalse);
       expect(resetScrollCount, 1);
-      expect(coordinator.buildProjection().items.map((e) => e.id), ['staged-3']);
+      expect(
+          coordinator.buildProjection().items.map((e) => e.id), ['staged-3']);
 
       // 离开顶部且全部源均未返回页面时丢弃暂存刷新并保留现有内容。
       final failFuture = coordinator.requestRefresh(isAtTop: () => false);
@@ -600,7 +614,8 @@ void main() {
       final discardedOutcome = await failFuture;
       expect(discardedOutcome, DiscoverRefreshOutcome.discardedIncomplete);
       expect(coordinator.refreshPending, isFalse);
-      expect(coordinator.buildProjection().items.map((e) => e.id), ['staged-3']);
+      expect(
+          coordinator.buildProjection().items.map((e) => e.id), ['staged-3']);
     });
 
     test('projectFeed 保持首次序位并在分级收紧或条目消失时撤销揭示', () {
@@ -658,8 +673,8 @@ void main() {
               capabilities: defaultCapabilitiesFor(SourceId.hanime),
             ),
           ],
-          preserveSingleSourceOrder: state.selectedOnlyHanime &&
-              !state.hanimeOptions.isUnion,
+          preserveSingleSourceOrder:
+              state.selectedOnlyHanime && !state.hanimeOptions.isUnion,
         ),
       );
       addTearDown(coordinator.dispose);
