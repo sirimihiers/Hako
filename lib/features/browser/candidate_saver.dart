@@ -11,7 +11,7 @@ import '../../shared/media_headers.dart';
 import 'page_scan.dart';
 import 'save_rules.dart';
 
-/// 下载失败的原因，文字直接显示给用户。
+/// 下载失败的原因，文字直接显示给 yuu 看。
 class DownloadException implements Exception {
   const DownloadException(this.message);
 

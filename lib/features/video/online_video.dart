@@ -18,16 +18,23 @@ import 'package:flutter_inappwebview/flutter_inappwebview.dart'
         WebViewFeature;
 import 'package:material_ui/material_ui.dart';
 
+import '../../design_system/platform/platform_interaction.dart';
+import '../../design_system/tokens/hako_interaction.dart';
 import '../../shared/media_headers.dart';
 import '../discover/data/content_rules.dart';
+import '../discover/data/feed_diagnostic_log.dart';
 import '../discover/data/feed_source.dart';
+import '../discover/data/hanime_feed_failure.dart';
 import '../discover/data/hanime_parser.dart';
 import '../discover/data/hanime_source.dart';
 import '../discover/data/online_feed_nsfw.dart';
+import '../discover/hanime_verification_page.dart';
 import '../discover/model/feed_item.dart';
 import '../discover/model/source_capabilities.dart';
 import '../discover/sources_store.dart';
 import 'hanime_video_stream.dart';
+import 'playback_diagnostics.dart';
+import 'video_download_action.dart';
 import 'video_player_page.dart';
 import 'video_progress_store.dart';
 
@@ -43,6 +50,7 @@ void openOnlineVideo(
   HanimeDetailWithQualities? initialDetail,
   Duration? initialPosition,
   VoidCallback? onPlaybackStarted,
+  HanimeVerificationRunner? verifyHanime,
 }) {
   if (canAccess?.call() == false) return;
   Navigator.of(context).push(MaterialPageRoute<void>(
@@ -58,6 +66,7 @@ void openOnlineVideo(
             initialDetail: initialDetail,
             initialPosition: initialPosition,
             onPlaybackStarted: onPlaybackStarted,
+            verifyHanime: verifyHanime,
           )
         : VideoPlayerPage(
             url: item.mediaUrl,
@@ -74,9 +83,20 @@ void openOnlineVideo(
   ));
 }
 
-String videoHint(FeedItem item) => item.source.usesHanimePlayer
-    ? '仅在线播放。可在来源菜单的「Hanime1 · 在线书签」中重新打开。'
-    : '在播放页点右上角的按钮保存。';
+String? videoHint(FeedItem item) =>
+    item.source.usesHanimePlayer ? '仅在线播放。可在来源菜单的「Hanime1 · 在线书签」中重新打开。' : null;
+
+Widget? onlineVideoAction(
+  FeedItem item,
+  SourcesStore? store, {
+  CustomBlockedTagsStore? customBlockedTagsStore,
+  required bool Function() canAccess,
+}) =>
+    item.source == SourceId.danbooru
+        ? VideoDownloadAction(item: item, canAccess: canAccess)
+        : onlineBookmarkButton(item, store,
+            customBlockedTagsStore: customBlockedTagsStore,
+            canAccess: canAccess);
 
 Widget? onlineBookmarkButton(
   FeedItem item,
@@ -147,6 +167,7 @@ class HanimePlayerPage extends StatefulWidget {
     this.progressStore,
     this.resumeWithoutPrompt = false,
     this.onPlaybackStarted,
+    this.verifyHanime,
     this.buildStreamPlayer,
   });
   final FeedItem item;
@@ -161,6 +182,7 @@ class HanimePlayerPage extends StatefulWidget {
   final VideoProgressStore? progressStore;
   final bool resumeWithoutPrompt;
   final VoidCallback? onPlaybackStarted;
+  final HanimeVerificationRunner? verifyHanime;
 
   /// 替换原生播放器以便离线测试重试逻辑。
   final Widget Function(VideoPlayerPage)? buildStreamPlayer;
@@ -177,6 +199,73 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
   bool _reresolving = false;
   bool _resumeAfterRetry = false;
   bool _useInitialDetail = true;
+  bool _verificationRequired = false;
+  bool _postVerificationFailed = false;
+  bool _afterVerificationAttempt = false;
+  bool _verifying = false;
+  int _resolveAttempt = 0;
+  String? _startupError;
+
+  void _retry({bool afterVerification = false}) => setState(() {
+        _startupError = null;
+        _detail = null;
+        _streamKey = null;
+        _useInitialDetail = false;
+        _streamIndex = 0;
+        _selectedQuality = null;
+        _retriedResolve = false;
+        _reresolving = false;
+        _resumeAfterRetry = true;
+        _useWeb = false;
+        _afterVerificationAttempt = afterVerification;
+        if (!afterVerification) {
+          _verificationRequired = false;
+        }
+        _postVerificationFailed = false;
+      });
+
+  Future<void> _verifyHanime(BuildContext context) async {
+    if (_verifying || !mounted) return;
+    _verifying = true;
+    var verified = false;
+    try {
+      verified = await (widget.verifyHanime ?? openHanimeVerification)(context);
+    } finally {
+      _verifying = false;
+    }
+    if (!mounted || !verified || !_canPlay(widget.item)) return;
+    _retry(afterVerification: true);
+  }
+
+  void _handleResolveFailure(
+    Object error,
+    PlaybackIssue issue, {
+    required bool afterVerification,
+  }) {
+    final isDeniedFailure = issue.denied ||
+        issue.verificationRequired ||
+        (error is HanimeFeedFailure &&
+            (error.hanimeKind == HanimeFeedFailureKind.accessDenied ||
+                error.hanimeKind ==
+                    HanimeFeedFailureKind.verificationRequired));
+    if (afterVerification && isDeniedFailure) {
+      _verificationRequired = false;
+      _postVerificationFailed = true;
+      _startupError = 'Hanime1：$postVerificationRefusalMessage';
+    } else if (issue.verificationRequired) {
+      _verificationRequired = true;
+      _postVerificationFailed = false;
+      _startupError = 'Hanime1：站点需要你手动完成验证';
+    } else {
+      _verificationRequired = false;
+      _postVerificationFailed = false;
+      _startupError =
+          error is FeedSourceException && error is! HanimeFeedFailure
+              ? error.message
+              : issue.message;
+    }
+  }
+
   Key? _streamKey;
   HanimeVideoStream? _selectedQuality;
   late final _accessChanges = Listenable.merge(
@@ -202,7 +291,36 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
         freshlyConfirmedAdult: tags.any(ContentRules.isR18Tag),
       );
 
-  Future<_ResolvedHanime?> _resolve({bool useInitial = true}) async {
+  Future<_ResolvedHanime?> _resolve({
+    bool useInitial = true,
+    bool afterVerification = false,
+  }) async {
+    final attempt = ++_resolveAttempt;
+    final diagnostics =
+        PlaybackDiagnostics(widget.item.source, PlaybackStage.details);
+    try {
+      final resolved = await _readDetail(useInitial);
+      if (mounted && attempt == _resolveAttempt) {
+        _verificationRequired = false;
+        _postVerificationFailed = false;
+      }
+      return resolved;
+    } catch (error) {
+      final issue = mounted ? diagnostics.failure(error) : null;
+      if (mounted && attempt == _resolveAttempt && issue != null) {
+        _handleResolveFailure(
+          error,
+          issue,
+          afterVerification: afterVerification,
+        );
+      }
+      rethrow;
+    } finally {
+      diagnostics.close();
+    }
+  }
+
+  Future<_ResolvedHanime?> _readDetail(bool useInitial) async {
     await widget.customBlockedTagsStore?.load();
     if (!mounted || !_canPlay(widget.item)) {
       return null;
@@ -248,7 +366,7 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
     );
   }
 
-  Future<void> _reresolveAfterExpiry(
+  Future<void> _refreshStreams(
     List<HanimeVideoStream> previousStreams,
   ) async {
     setState(() {
@@ -281,11 +399,15 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
           _useWeb = true;
         });
       }
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _reresolving = false;
-        _useWeb = true;
+        if (!_verificationRequired && !_postVerificationFailed) {
+          _startupError = error is HanimeFeedFailure
+              ? error.displayMessage
+              : '无法重新读取作品详情，请稍后重试。';
+        }
       });
     }
   }
@@ -297,42 +419,75 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
       );
 
   Widget _buildPlayer() => FutureBuilder<_ResolvedHanime?>(
-        future: _detail ??= _resolve(useInitial: _useInitialDetail),
+        future: _detail ??= _resolve(
+          useInitial: _useInitialDetail,
+          afterVerification: _afterVerificationAttempt,
+        ),
         builder: (context, snapshot) {
           final detail = snapshot.data;
           final waiting =
               _reresolving || snapshot.connectionState != ConnectionState.done;
           final error = snapshot.error;
+          final canPlayItem = _canPlay(widget.item);
+          final showVerify =
+              _verificationRequired && !_postVerificationFailed && canPlayItem;
+          final effectiveStartupError = canPlayItem ? _startupError : null;
+          final effectiveError = canPlayItem ? error : null;
+          final isCupertino = isCupertinoPlatform(context);
           // A mounted stream handles revocation before this page replaces it.
           if (waiting ||
+              _startupError != null ||
               detail == null ||
-              (_streamKey == null && !_canPlay(detail.item))) {
+              (_streamKey == null &&
+                  (!canPlayItem || !_canPlay(detail.item)))) {
             return Scaffold(
               appBar: AppBar(title: const Text('Hanime1')),
-              body: Center(
-                  child: waiting
-                      ? const CircularProgressIndicator.adaptive()
-                      : Column(mainAxisSize: MainAxisSize.min, children: [
-                          Text(error is FeedSourceException
-                              ? error.message
-                              : error != null
-                                  ? '无法读取视频，请稍后重试。'
-                                  : '作品已不可用或未通过内容检查。'),
-                          TextButton(
-                              onPressed: () {
-                                setState(() {
-                                  _detail = null;
-                                  _useInitialDetail = false;
-                                  _streamIndex = 0;
-                                  _selectedQuality = null;
-                                  _retriedResolve = false;
-                                  _reresolving = false;
-                                  _resumeAfterRetry = false;
-                                  _useWeb = false;
-                                });
-                              },
-                              child: const Text('重新检查')),
-                        ])),
+              body: SafeArea(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Center(
+                    child: waiting
+                        ? const CircularProgressIndicator.adaptive()
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                effectiveStartupError ??
+                                    (effectiveError is FeedSourceException
+                                        ? effectiveError.message
+                                        : effectiveError != null
+                                            ? '无法读取视频，请稍后重试。'
+                                            : '作品已不可用或未通过内容检查。'),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              TextButton(
+                                style: TextButton.styleFrom(
+                                  minimumSize: const Size(
+                                    HakoInteraction.minTapTarget,
+                                    HakoInteraction.minTapTarget,
+                                  ),
+                                  splashFactory: isCupertino
+                                      ? NoSplash.splashFactory
+                                      : null,
+                                ),
+                                onPressed: showVerify
+                                    ? () => unawaited(_verifyHanime(context))
+                                    : _retry,
+                                child: Text(
+                                  showVerify
+                                      ? '前往验证'
+                                      : (effectiveError == null &&
+                                              effectiveStartupError == null
+                                          ? '重新检查'
+                                          : '重新获取并重试'),
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
             );
           }
           final item = detail.item;
@@ -358,11 +513,39 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
               canAccess: () => _canPlay(item),
               accessChanges: _accessChanges,
               onAccessRevoked: () => setState(() => _streamKey = null),
-              onPlaybackStarted: widget.onPlaybackStarted,
+              onPlaybackStarted: () {
+                _afterVerificationAttempt = false;
+                widget.onPlaybackStarted?.call();
+              },
               onOpenWebsite: () => setState(() {
                 _streamKey = null;
                 _useWeb = true;
               }),
+              onStartupIssue: (issue) {
+                if (!mounted ||
+                    _useWeb ||
+                    !_canPlay(item) ||
+                    _streamIndex != index) {
+                  return;
+                }
+                setState(() {
+                  _streamKey = null;
+                  if (_afterVerificationAttempt &&
+                      (issue.denied || issue.verificationRequired)) {
+                    _verificationRequired = false;
+                    _postVerificationFailed = true;
+                    _startupError = 'Hanime1：$postVerificationRefusalMessage';
+                  } else if (issue.verificationRequired) {
+                    _verificationRequired = true;
+                    _postVerificationFailed = false;
+                    _startupError = 'Hanime1：站点需要你手动完成验证';
+                  } else {
+                    _verificationRequired = false;
+                    _postVerificationFailed = false;
+                    _startupError = issue.message;
+                  }
+                });
+              },
               onPlaybackFailure: () {
                 if (!mounted ||
                     _useWeb ||
@@ -379,7 +562,7 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
                   });
                 } else if (!_retriedResolve) {
                   _retriedResolve = true;
-                  unawaited(_reresolveAfterExpiry(detail.allStreams));
+                  unawaited(_refreshStreams(detail.allStreams));
                 } else {
                   setState(() {
                     _streamKey = null;
@@ -391,7 +574,22 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
             return widget.buildStreamPlayer?.call(player) ?? player;
           }
           return Scaffold(
-            appBar: AppBar(title: const Text('Hanime1 · 原站播放')),
+            appBar: AppBar(
+              title: const Text('Hanime1 · 原站播放'),
+              actions: [
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(
+                      HakoInteraction.minTapTarget,
+                      HakoInteraction.minTapTarget,
+                    ),
+                    splashFactory: isCupertino ? NoSplash.splashFactory : null,
+                  ),
+                  onPressed: _retry,
+                  child: const Text('重新获取并重试'),
+                ),
+              ],
+            ),
             body: SafeArea(
               child: _HanimeWebsite(
                 key: ValueKey(page),
@@ -419,10 +617,35 @@ class _HanimeWebsiteState extends State<_HanimeWebsite> {
     () => PlatformWebViewFeature.static()
         .isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT),
   );
+  final Stopwatch _loadWatch = Stopwatch();
   List<String>? _tags;
   bool _blocked = false;
+  String? _refusal;
   int _loadGeneration = 0;
   int? _scanRevision;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadWatch.start();
+  }
+
+  @override
+  void dispose() {
+    _loadWatch.stop();
+    super.dispose();
+  }
+
+  static bool _hasCfMitigatedChallenge(Map<String, String>? headers) {
+    if (headers == null || headers.isEmpty) return false;
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == 'cf-mitigated' &&
+          entry.value.toLowerCase().contains('challenge')) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   @override
   void didUpdateWidget(covariant _HanimeWebsite oldWidget) {
@@ -562,8 +785,12 @@ class _HanimeWebsiteState extends State<_HanimeWebsite> {
                         ? NavigationActionPolicy.ALLOW
                         : NavigationActionPolicy.CANCEL,
                 onWebViewCreated: _registerReview,
-                onLoadStart: (_, url) => _cover(
-                    blocked: url != null && url.toString() != widget.page),
+                onLoadStart: (_, url) {
+                  _loadWatch
+                    ..reset()
+                    ..start();
+                  _cover(blocked: url != null && url.toString() != widget.page);
+                },
                 onLoadStop: _watch,
                 onUpdateVisitedHistory: (_, url, __) {
                   if (url != null && url.toString() != widget.page) {
@@ -573,13 +800,61 @@ class _HanimeWebsiteState extends State<_HanimeWebsite> {
                 onReceivedError: (_, request, __) {
                   if (request.isForMainFrame == true) _cover(blocked: true);
                 },
-                onReceivedHttpError: (_, request, __) {
-                  if (request.isForMainFrame == true) _cover(blocked: true);
+                onReceivedHttpError: (_, request, response) {
+                  if (!mounted || _blocked) return;
+                  final main = request.isForMainFrame == true;
+                  final status = response.statusCode;
+                  final cfMitigated =
+                      _hasCfMitigatedChallenge(response.headers);
+                  final isChallengeOr403 =
+                      status == 403 || (status == 503 && cfMitigated);
+                  if (isChallengeOr403 &&
+                      (main || isHanimeMediaUri(request.url))) {
+                    final stage =
+                        main ? PlaybackStage.details : PlaybackStage.media;
+                    final elapsedMs = _loadWatch.elapsedMilliseconds;
+                    final String statusLabel;
+                    if (cfMitigated) {
+                      statusLabel = '站点要求手动验证';
+                      _refusal = '站点需要你手动完成验证';
+                    } else if (main) {
+                      const failure = HanimeFeedFailure(
+                        HanimeFeedFailureKind.accessDenied,
+                        stage: HanimeFeedStage.details,
+                        httpStatus: 403,
+                      );
+                      statusLabel = FeedDiagnosticLog.failureLabel(failure);
+                      _refusal = failure.displayMessage;
+                    } else {
+                      statusLabel = '媒体流访问被拒';
+                      _refusal = '媒体流访问被拒（HTTP 403）。请重新获取播放地址，仍被拒时请稍后再试。';
+                    }
+                    FeedDiagnosticLog.shared.add(FeedDiagnosticEntry(
+                      time: DateTime.now(),
+                      sourceLabel: SourceId.hanime.label,
+                      operation: '播放 · ${stage.label}',
+                      statusLabel: statusLabel,
+                      elapsedMs: elapsedMs,
+                      httpStatus: status,
+                      isFailure: true,
+                    ));
+                    _cover(blocked: true);
+                  } else if (main) {
+                    _cover(blocked: true);
+                  }
                 },
               ),
             ),
           if (_blocked)
-            const Center(child: Text('作品已不可用或未通过内容检查。'))
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Text(
+                  _refusal ?? '作品已不可用或未通过内容检查。',
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            )
           else if (_tags == null)
             const Center(child: Text('正在检查网页内容…')),
         ],

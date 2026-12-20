@@ -257,8 +257,12 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
           ),
           const SizedBox(height: 4),
           Text(
-            '$sourceLabel'
-            '${task.authorName.isEmpty ? '' : ' · ${task.authorName}'}',
+            [
+              sourceLabel,
+              if (task.videoQuality case final quality?)
+                videoQualityLabel(quality),
+              if (task.authorName.isNotEmpty) task.authorName,
+            ].join(' · '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(

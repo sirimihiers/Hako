@@ -123,7 +123,7 @@ void main() {
     await tester.runAsync(() => repository.database.close());
   });
 
-  testWidgets('视频条目有播放图标，缩略图取自缩略图文件，不会拿视频文件当图片', (tester) async {
+  testWidgets('视频条目显示时长且不显示封面播放三角，缩略图取自缩略图文件', (tester) async {
     final repository = await _openRepository(tester, [
       _item(
         author: '画师甲',
@@ -146,7 +146,8 @@ void main() {
         .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
     await _settle(tester);
 
-    expect(find.byIcon(Icons.play_circle_fill), findsOneWidget);
+    expect(find.byIcon(Icons.play_circle_fill), findsNothing);
+    expect(find.text('Vid.'), findsOneWidget);
     final shownFiles = [
       for (final widget in tester.widgetList<Image>(find.byType(Image)))
         if (widget.image case FileImage image) image.file.path,

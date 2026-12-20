@@ -152,6 +152,7 @@ List<FeedItem> parseSakugabooruPosts(
     );
 
     final rating = _parseRating(raw['rating']);
+    final published = parseFlexiblePublishedDate(raw['created_at']);
 
     items.add(
       FeedItem(
@@ -168,9 +169,13 @@ List<FeedItem> parseSakugabooruPosts(
         authorRole: metadata.authorRole,
         title: metadata.title,
         tags: tags,
-        publishedAt: _parseCreatedAt(raw['created_at']),
+        publishedAt: published.date ?? DateTime.now().toUtc(),
+        hasVerifiedPublishedAt: published.date != null,
+        publishedAtDateOnly: published.dateOnly,
         width: _positiveInt(raw['width']),
         height: _positiveInt(raw['height']),
+        durationSeconds:
+            kind == MediaKind.video ? _parseVideoDuration(raw) : null,
       ),
     );
   }
@@ -183,19 +188,6 @@ ContentRating _parseRating(Object? raw) => switch (raw?.toString()) {
       'e' => ContentRating.adult,
       _ => ContentRating.sensitive,
     };
-
-DateTime _parseCreatedAt(Object? raw) {
-  if (raw is num) {
-    return DateTime.fromMillisecondsSinceEpoch(
-      raw.toInt() * 1000,
-      isUtc: true,
-    );
-  }
-  if (raw is String) {
-    return DateTime.tryParse(raw)?.toUtc() ?? DateTime.now().toUtc();
-  }
-  return DateTime.now().toUtc();
-}
 
 List<String> _splitTags(Object? raw) {
   if (raw is! String || raw.trim().isEmpty) return const [];
@@ -228,4 +220,12 @@ String _extOf(Object? extField, String url) {
 int? _positiveInt(Object? value) {
   if (value is num && value > 0) return value.toInt();
   return null;
+}
+
+int? _parseVideoDuration(Map<String, dynamic> raw) {
+  final mediaAsset = raw['media_asset'];
+  return parseDurationSecondsText(raw['duration']) ??
+      (mediaAsset is Map
+          ? parseDurationSecondsText(mediaAsset['duration'])
+          : null);
 }

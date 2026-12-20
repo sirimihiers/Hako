@@ -3,11 +3,16 @@ import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 
 import 'app.dart';
+import 'features/translation/translation_service.dart';
+import 'features/discover/data/content_rules.dart';
 import 'shared/app_lock_preference.dart';
 import 'shared/app_privacy_preference.dart';
 import 'shared/incognito_preference.dart';
+import 'shared/media/translation_scope.dart';
 import 'shared/network_proxy.dart';
+import 'shared/onboarding_preference.dart';
 import 'shared/theme_mode_preference.dart';
+import 'shared/title_display_preference.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,13 +25,27 @@ Future<void> main() async {
   await NetworkProxyRuntime.initialize();
   // 无痕浏览开关决定浏览历史 / 视频进度 / 近期标签是否写入，必须在首帧前读取。
   // 在首帧前读取主题，避免重启时短暂显示系统明暗色。
-  await Future.wait(
-      [IncognitoPreference.shared.load(), ThemeModePreference.shared.load()]);
+  final sensitiveBlurStore = createDefaultSensitiveBlurStore();
+  await Future.wait([
+    IncognitoPreference.shared.load(),
+    ThemeModePreference.shared.load(),
+    TitleDisplayPreference.shared.load(),
+    OnboardingPreference.shared.load(),
+    sensitiveBlurStore.load(),
+    TranslationSettings.shared.load(),
+  ]);
   if (defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS) {
     // 先读出应用锁状态，首帧就能直接显示锁定遮罩，避免闪现内容。
     await AppLockPreference.shared.load();
     await AppPrivacyPreference.shared.load();
   }
-  runApp(const HakoApp());
+  runApp(DetailTranslationHost(
+    controller: TranslationSettings.shared,
+    child: HakoApp(
+      onboardingPreference: OnboardingPreference.shared,
+      onApplyOnboardingChoices: (hideAdult, maskSensitive) =>
+          sensitiveBlurStore.setEnabled(maskSensitive),
+    ),
+  ));
 }

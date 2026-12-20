@@ -1,0 +1,471 @@
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+
+import '../../model/feed_item.dart';
+import '../../model/plugin_work_access.dart';
+import '../../model/source_capabilities.dart';
+import '../../source_request_queue.dart';
+import '../content_rules.dart';
+import '../custom_booru_source.dart';
+import '../feed_source.dart';
+import 'contracts/source_contract.dart';
+import 'html/html_rules.dart';
+import 'json/json_rules.dart';
+import 'manifest/source_manifest.dart';
+import 'network/plugin_transport.dart';
+import 'normalize/plugin_row.dart';
+import 'templates/booru_template.dart';
+
+/// One live lease per enabled manifest. Disable/upgrade/uninstall revokes
+/// all page, detail and media work for this exact installation generation.
+final class PluginRuntime {
+  PluginRuntime(this.manifest, this.queue, PluginTransportFactory transport,
+      {this.detailTagsAllowed})
+      : _transport = transport(manifest.descriptor);
+
+  final SourceManifest manifest;
+  final SourceRequestQueue queue;
+  final PluginTransport _transport;
+  final bool Function(Iterable<String>)? detailTagsAllowed;
+  final _active = <PluginCancellation>{};
+  bool _enabled = true;
+  bool get enabled => _enabled;
+  String get siteKey => manifest.base.host.replaceFirst(RegExp(r'^www\.'), '');
+
+  void dispose() {
+    _enabled = false;
+    for (final token in _active.toList()) {
+      token.cancel();
+    }
+  }
+
+  Future<PluginResponse> fetch(
+      PluginRequest request, PluginCancellation token) async {
+    if (!_enabled) throw const PluginCancelled();
+    token.check();
+    final hosts = request.kind == PluginRequestKind.image
+        ? manifest.descriptor.mediaHosts
+        : manifest.descriptor.requestHosts;
+    if (pluginLink(request.uri.toString(), manifest.base, hosts) == null) {
+      throw const PluginDocumentError('来源地址超出允许范围。');
+    }
+    _active.add(token);
+    try {
+      final response = await _transport.fetch(request, token);
+      token.check();
+      if (!_enabled ||
+          pluginLink(response.uri.toString(), manifest.base, hosts) == null) {
+        throw const PluginDocumentError('来源响应地址超出允许范围。');
+      }
+      if (response.status != 200) {
+        throw FeedSourceException('来源返回 HTTP ${response.status}。',
+            httpStatus: response.status);
+      }
+      return response;
+    } finally {
+      _active.remove(token);
+    }
+  }
+
+  Future<PluginResponse> secondary(
+      PluginRequest request, bool Function() needed) async {
+    if (!_enabled || !needed()) throw const PluginCancelled();
+    final token = PluginCancellation();
+    final job = queue.schedule(
+      siteKey,
+      () {
+        if (!needed()) throw const PluginCancelled();
+        return fetch(request, token);
+      },
+      abort: token.cancel,
+    );
+    final abort = job.cancel;
+    // Covers queued work as well as requests which are already in transport.
+    final lease = PluginCancellation()..addAbort(abort);
+    _active.add(lease);
+    try {
+      final response = await job.result;
+      if (!_enabled || !needed()) throw const PluginCancelled();
+      return response;
+    } finally {
+      _active.remove(lease);
+    }
+  }
+
+  SourceCapabilities capabilitiesFor(SourceChannel channel) =>
+      pluginCapabilities(
+        channel: channel,
+        pagination:
+            manifest.rules?.pagination.mode ?? SourcePaginationMode.pageNumber,
+        implementsSearch:
+            manifest.template != null || manifest.rules?.search != null,
+        implementsDetail: manifest.rules?.detail != null,
+        // A reference-only bookmark is possible for fixed Booru decoding; a
+        // user supplied mapping cannot certify that it reads all safety tags.
+        allowsBookmark: manifest.template != null,
+      );
+}
+
+final class PluginFeedSource extends FeedSource {
+  PluginFeedSource(this.runtime, this.channel, this.query);
+
+  final PluginRuntime runtime;
+  final SourceChannel channel;
+  final PluginQuery query;
+  final _active = <PluginCancellation>{};
+  final _visited = <String>{};
+  bool _disposed = false;
+
+  SourceManifest get manifest => runtime.manifest;
+  SourceDescriptor get descriptor => manifest.descriptor;
+
+  @override
+  SourceId get id => SourceId.custom;
+  @override
+  String get key => descriptor.channelKey(pluginSubscriptionId, channel.id);
+  @override
+  String get requestSiteKey => runtime.siteKey;
+  @override
+  String get displayName => manifest.descriptor.channels.length == 1
+      ? manifest.name
+      : '${manifest.name} · ${channel.id}';
+  @override
+  SourceCapabilities get capabilities => runtime.capabilitiesFor(channel);
+
+  @override
+  Future<FeedPage> fetchPage({String? cursor}) async {
+    if (_disposed || !runtime.enabled) throw const PluginCancelled();
+    final token = PluginCancellation();
+    _active.add(token);
+    try {
+      final request = _request(cursor);
+      final response = await runtime.fetch(
+        PluginRequest(request, PluginRequestKind.document),
+        token,
+      );
+      final rules = manifest.rules;
+      final result = switch (descriptor.protocol) {
+        SourcePluginProtocol.booru =>
+          parseBooruPlugin(manifest, response, cursor),
+        SourcePluginProtocol.json => parseJsonRules(rules!, response),
+        SourcePluginProtocol.html => parseHtmlRules(rules!, response),
+        _ => throw const PluginDocumentError('协议不受支持。'),
+      };
+      token.check();
+
+      var cursorNext =
+          rules == null ? result.next : _next(result, response.uri, cursor);
+      if (cursor == null) _visited.clear();
+      final repeats = cursorNext != null &&
+          (cursorNext == cursor ||
+              !_visited.add(cursorNext) ||
+              _visited.length > 512);
+      if (repeats) cursorNext = null;
+      final rows = <String, FeedItem>{};
+      final evidence = <FeedSafetyEvidence>[];
+      var incomplete = repeats;
+      for (final row in result.rows) {
+        final normalized = _normalize(row, response.uri);
+        incomplete |= normalized.incomplete;
+        if (normalized.item case final item?) {
+          final old = rows[item.id];
+          rows[item.id] = old?.mergeSourceDuplicate(item) ?? item;
+        }
+        if (normalized.evidence case final info?) evidence.add(info);
+      }
+      return PluginPage(
+        items: rows.values,
+        detachedEvidence: evidence,
+        cursor: cursorNext,
+        failure: incomplete
+            ? PluginDocumentError(repeats ? '分页游标重复或超过上限。' : '部分作品缺少可核验的结构或媒体。')
+            : null,
+      ).toFeedPage();
+    } on PluginCancelled {
+      rethrow;
+    } on FeedSourceException {
+      rethrow;
+    } on Exception {
+      throw const PluginDocumentError('无法读取来源规则或响应。');
+    } finally {
+      _active.remove(token);
+    }
+  }
+
+  Uri _request(String? cursor) {
+    final remote = capabilities.supportsRemoteTagSearch ? query.remote : '';
+    final template = manifest.template;
+    if (template != null) {
+      return buildCustomBooruRequest(
+          host: manifest.base.host,
+          type: template,
+          limit: pluginPageSize,
+          tags: remote,
+          cursor: cursor);
+    }
+    final rules = manifest.rules!;
+    if (rules.pagination == RulePagination.link && cursor != null) {
+      final link = pluginLink(cursor, manifest.base, descriptor.requestHosts);
+      if (link == null) throw const PluginDocumentError('分页链接超出站点范围。');
+      return link;
+    }
+    final path =
+        remote.isNotEmpty ? rules.search ?? rules.browse : rules.browse;
+    return ruleEndpoint(manifest, path, {
+      'query': remote,
+      'page': cursor ?? '1',
+      'offset': cursor ?? '0',
+      'cursor': cursor ?? '',
+      'limit': '$pluginPageSize',
+    });
+  }
+
+  String? _next(RuleResult result, Uri response, String? cursor) {
+    if (result.rows.isEmpty) return null;
+    final rules = manifest.rules!;
+    switch (rules.pagination) {
+      case RulePagination.none:
+        return null;
+      case RulePagination.cursor:
+        final next = result.next;
+        if (next != null && next.length > 512) {
+          throw const PluginDocumentError('分页游标过长。');
+        }
+        return next;
+      case RulePagination.link:
+        final next = result.next;
+        if (next == null) return null;
+        final link = pluginLink(next, response, descriptor.requestHosts);
+        if (link == null) throw const PluginDocumentError('分页链接超出站点范围。');
+        return link.toString();
+      case RulePagination.page:
+      case RulePagination.offset:
+        if (result.rows.length < pluginPageSize && result.next == null) {
+          return null;
+        }
+        return rules.pagination == RulePagination.page
+            ? '${(int.tryParse(cursor ?? '') ?? 1) + 1}'
+            : '${(int.tryParse(cursor ?? '') ?? 0) + result.rows.length}';
+    }
+  }
+
+  ({FeedItem? item, FeedSafetyEvidence? evidence, bool incomplete}) _normalize(
+    PluginRow row,
+    Uri base,
+  ) {
+    final raw = row.values;
+    final remoteId = pluginText(raw['id'], max: 128);
+    if (remoteId == null) return (item: null, evidence: null, incomplete: true);
+    final id = descriptor.workId(remoteId);
+    final tags = pluginTags(raw['tags']);
+    final declared = pluginRating(raw['rating']);
+    final rating = row.trustedBooruRating ??
+        (declared == ContentRating.adult
+            ? ContentRating.adult
+            : ContentRating.sensitive);
+    final evidence = FeedSafetyEvidence(
+      itemId: id,
+      tags: tags ?? const [],
+      rating: rating,
+      hasExplicitAdultRating: declared == ContentRating.adult,
+    );
+    if (tags == null || declared == null) {
+      return (item: null, evidence: evidence, incomplete: true);
+    }
+    if (tags.any(ContentRules.isBlockedTag)) {
+      return (item: null, evidence: evidence, incomplete: false);
+    }
+    final media = _imageUris(raw, base, descriptor.mediaHosts);
+    if (media == null || media.isEmpty) {
+      return (item: null, evidence: evidence, incomplete: true);
+    }
+    final preview = pluginLink(raw['preview'], base, descriptor.mediaHosts);
+    if (raw['preview'] != null && preview == null) {
+      return (item: null, evidence: evidence, incomplete: true);
+    }
+    final page = pluginLink(raw['page'], base, descriptor.requestHosts);
+    final timestamp = pluginText(raw['publishedAt']);
+    final date =
+        timestamp == null ? null : DateTime.tryParse(timestamp)?.toUtc();
+    final gallery = _PluginWork(
+      runtime: runtime,
+      remoteId: remoteId,
+      identity: id,
+      rating: rating,
+      original: media,
+      preview: preview,
+      needsDetail: capabilities.supportsLazyOriginalResolution,
+      bookmark: capabilities.supportsOnlineBookmarks &&
+          rating == ContentRating.general &&
+          page != null &&
+          !page.hasFragment,
+    );
+    return (
+      item: FeedItem(
+        id: id,
+        source: SourceId.custom,
+        sourceLabelOverride: displayName,
+        kind: MediaKind.image,
+        rating: rating,
+        hasExplicitAdultRating: declared == ContentRating.adult,
+        mediaUrl: gallery.cover,
+        thumbnailUrl: gallery.preview,
+        pageUrl: page?.toString() ?? '',
+        authorName: pluginText(raw['creator']) ?? '',
+        authorRole: pluginText(raw['creator']) == null
+            ? FeedAuthorRole.unknown
+            : FeedAuthorRole.artist,
+        title: pluginText(raw['title']),
+        tags: tags,
+        publishedAt:
+            date ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        hasVerifiedPublishedAt: date != null,
+        publishedAtDateOnly: date != null && timestamp?.length == 10,
+        width: _size(raw['width']),
+        height: _size(raw['height']),
+        pluginAccess: gallery,
+      ),
+      evidence: evidence,
+      incomplete: false,
+    );
+  }
+
+  @override
+  void cancelActiveRequests() {
+    for (final token in _active.toList()) {
+      token.cancel();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    cancelActiveRequests();
+  }
+}
+
+int? _size(Object? value) {
+  final parsed = int.tryParse(value?.toString() ?? '');
+  return parsed != null && parsed > 0 && parsed <= 65536 ? parsed : null;
+}
+
+List<Uri>? _imageUris(
+    Map<String, Object?> values, Uri base, Set<String> allowed) {
+  final list = values['images'];
+  final items = list is List && list.isNotEmpty ? list : [values['media']];
+  if (items.length > 24) return null;
+  final links = items.map((value) => pluginLink(value, base, allowed)).toList();
+  if (links.contains(null)) return null;
+  return links.whereType<Uri>().toSet().toList(growable: false);
+}
+
+final class _PluginWork implements PluginWorkAccess {
+  _PluginWork({
+    required this.runtime,
+    required this.remoteId,
+    required String identity,
+    required this.rating,
+    required List<Uri> original,
+    required Uri? preview,
+    required this.needsDetail,
+    required bool bookmark,
+  })  : _identity = identity,
+        _defaultBookmark = bookmark {
+    _original = [for (final uri in original) _remember(uri)];
+    _cover = preview == null ? null : _remember(preview);
+  }
+
+  final PluginRuntime runtime;
+  final String remoteId;
+  final String _identity;
+  final ContentRating rating;
+  final bool needsDetail;
+  final bool _defaultBookmark;
+  final _byKey = <String, Uri>{};
+  late final List<String> _original;
+  late final String? _cover;
+  bool _blocked = false;
+  List<String>? _verifiedDetail;
+  Future<List<String>>? _pendingDetail;
+
+  String _remember(Uri uri) {
+    final key =
+        'hako-plugin-image:${sha256.convert('$_identity\n$uri'.codeUnits)}';
+    _byKey[key] = uri;
+    return key;
+  }
+
+  String get cover => _original.first;
+  String? get preview => _cover;
+
+  @override
+  bool get active => runtime.enabled && !_blocked;
+  @override
+  bool get hasGallery => needsDetail || _original.length > 1;
+  @override
+  bool get canBookmark => active && _defaultBookmark;
+  @override
+  Object get cacheScope => runtime;
+
+  @override
+  Future<Uint8List> readImage(
+      String handle, bool Function() stillNeeded) async {
+    bool ready() => active && stillNeeded();
+    if (!ready()) throw const PluginCancelled();
+    if (needsDetail && handle != _cover) {
+      final verified = await gallery(ready);
+      if (!verified.contains(handle) && handle != cover) {
+        throw const PluginDocumentError('详情未确认该原图。');
+      }
+      // The first detail page is authoritative if its URL changed.
+      if (handle == cover) handle = verified.first;
+    }
+    final uri = _byKey[handle];
+    if (uri == null) throw const PluginDocumentError('该媒体不属于此作品。');
+    final response = await runtime.secondary(
+      PluginRequest(uri, PluginRequestKind.image),
+      ready,
+    );
+    return response.bytes;
+  }
+
+  @override
+  Future<List<String>> gallery(bool Function() stillNeeded) {
+    if (!active || !stillNeeded()) return Future.error(const PluginCancelled());
+    if (!needsDetail) return Future.value(List.unmodifiable(_original));
+    if (_verifiedDetail case final pages?) return Future.value(pages);
+    return _pendingDetail ??=
+        _resolveDetail(stillNeeded).whenComplete(() => _pendingDetail = null);
+  }
+
+  Future<List<String>> _resolveDetail(bool Function() stillNeeded) async {
+    bool ready() => active && stillNeeded();
+    final manifest = runtime.manifest;
+    final rules = manifest.rules!;
+    final uri = ruleEndpoint(manifest, rules.detail!, {'id': remoteId});
+    final response = await runtime.secondary(
+        PluginRequest(uri, PluginRequestKind.document), ready);
+    final detail = manifest.descriptor.protocol == SourcePluginProtocol.html
+        ? parseHtmlDetail(rules, response)
+        : parseJsonDetail(rules, response);
+    final tags = pluginTags(detail.values['tags']);
+    final newRating = pluginRating(detail.values['rating']);
+    if (pluginText(detail.values['id'], max: 128) != remoteId ||
+        tags == null ||
+        newRating == null ||
+        newRating.index > rating.index ||
+        tags.any((tag) =>
+            ContentRules.isBlockedTag(tag) ||
+            runtime.detailTagsAllowed?.call([tag]) == false)) {
+      _blocked = true;
+      throw const PluginDocumentError('详情身份或内容规则复核失败，未加载原图。');
+    }
+    final urls =
+        _imageUris(detail.values, response.uri, manifest.descriptor.mediaHosts);
+    if (urls == null || urls.isEmpty || !ready()) {
+      throw const PluginDocumentError('详情没有可用原图。');
+    }
+    return _verifiedDetail = List.unmodifiable(urls.map(_remember));
+  }
+}

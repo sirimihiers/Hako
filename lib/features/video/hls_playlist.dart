@@ -6,7 +6,11 @@ sealed class HlsPlaylist {
 }
 
 class HlsVariant {
-  const HlsVariant({required this.url, required this.bandwidth});
+  const HlsVariant(
+      {required this.url, required this.bandwidth, this.width, this.height});
+
+  final int? width;
+  final int? height;
 
   final Uri url;
 
@@ -49,6 +53,11 @@ HlsPlaylist parseHlsPlaylist(String text, Uri baseUrl) {
   if (lines.isEmpty || lines.first != '#EXTM3U') {
     throw const VideoDownloadException('这不是有效的 HLS 播放列表。');
   }
+  if (lines.any((line) =>
+      line.startsWith('#EXT-X-SESSION-KEY:') ||
+      (line.startsWith('#EXT-X-KEY:') && line != '#EXT-X-KEY:METHOD=NONE'))) {
+    throw const VideoDownloadException('这个视频是加密的，暂不支持保存。');
+  }
   if (lines.any((line) => line.startsWith('#EXT-X-STREAM-INF'))) {
     return _parseMaster(lines, baseUrl);
   }
@@ -58,6 +67,8 @@ HlsPlaylist parseHlsPlaylist(String text, Uri baseUrl) {
   throw const VideoDownloadException('这不是有效的 HLS 播放列表。');
 }
 
+final _resolution =
+    RegExp(r'[:,]RESOLUTION=([1-9]\d{0,4})x([1-9]\d{0,4})(?:,|$)');
 final _bandwidth = RegExp(r'[:,]BANDWIDTH=(\d+)');
 
 HlsMasterPlaylist _parseMaster(List<String> lines, Uri baseUrl) {
@@ -74,9 +85,12 @@ HlsMasterPlaylist _parseMaster(List<String> lines, Uri baseUrl) {
       throw const VideoDownloadException('HLS 播放列表格式不对：缺少画质的地址。');
     }
     final bandwidth = _bandwidth.firstMatch(line)?.group(1);
+    final resolution = _resolution.firstMatch(line);
     variants.add(
       HlsVariant(
         url: baseUrl.resolve(lines[i + 1]),
+        width: int.tryParse(resolution?.group(1) ?? ''),
+        height: int.tryParse(resolution?.group(2) ?? ''),
         bandwidth: int.tryParse(bandwidth ?? '') ?? 0,
       ),
     );
@@ -91,9 +105,6 @@ HlsMediaPlaylist _parseMedia(List<String> lines, Uri baseUrl) {
   final segments = <Uri>[];
   var ended = false;
   for (final line in lines) {
-    if (line.startsWith('#EXT-X-KEY:') && !line.contains('METHOD=NONE')) {
-      throw const VideoDownloadException('这个视频是加密的，暂不支持保存。');
-    }
     if (line.startsWith('#EXT-X-MAP:')) {
       throw const VideoDownloadException('这个视频是分段 mp4 格式，暂不支持保存。');
     }

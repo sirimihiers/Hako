@@ -11,6 +11,7 @@ import '../discover/data/content_rules.dart';
 import '../discover/data/feed_source.dart';
 import '../discover/discover_page.dart';
 import '../discover/feed_controller.dart';
+import '../discover/hanime_verification_page.dart';
 import '../discover/model/feed_item.dart';
 import '../discover/model/source_capabilities.dart';
 import '../discover/source_filter.dart';
@@ -43,6 +44,7 @@ class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     this.repository,
+    this.initialNsfwFilter,
     this.sourcesStore,
     this.customBlockedTagsStore,
     this.onPlayVideo,
@@ -53,10 +55,14 @@ class SearchPage extends StatefulWidget {
     this.onlineSourcesBuilder,
     this.incognitoPreference,
     this.recentSearchStore,
+    this.onVerifyHanime,
   });
 
   /// 测试时传入；不传则打开 app 数据目录下的收藏库。
   final SavedRepository? repository;
+
+  /// Cold-start filter chosen during first-run setup; omitted keeps the safe default.
+  final NsfwFilter? initialNsfwFilter;
 
   /// 共享的订阅源配置；用于 Pixiv 登录态与已启用 Booru 标签源。
   final SourcesStore? sourcesStore;
@@ -84,6 +90,9 @@ class SearchPage extends StatefulWidget {
   /// 无痕和偏好尚未加载时均不访问历史。
   final IncognitoPreference? incognitoPreference;
   final RecentSearchStore? recentSearchStore;
+
+  /// Hanime1 遇到验证页时打开手动验证页的回调；不传则默认使用 [openHanimeVerification]。
+  final HanimeVerificationRunner? onVerifyHanime;
 
   @override
   State<SearchPage> createState() => _SearchPageState();
@@ -134,7 +143,7 @@ class _SearchPageState extends State<SearchPage>
   bool _keyboardVisible = false;
   bool _onlineSourcesDirty = false;
   SearchMode _mode = SearchMode.online;
-  NsfwFilter _nsfwFilter = NsfwFilter.sfwOnly;
+  late NsfwFilter _nsfwFilter;
   MediaKind? _mediaFilter;
   AspectRatioFilter _aspectFilter = AspectRatioFilter.all;
   FeedSortOrder _sortOrder = FeedSortOrder.newest;
@@ -248,8 +257,10 @@ class _SearchPageState extends State<SearchPage>
   @override
   void initState() {
     super.initState();
+    _nsfwFilter = widget.initialNsfwFilter ?? NsfwFilter.sfwOnly;
     WidgetsBinding.instance.addObserver(this);
     _session = OnlineSearchSession(
+      requestQueue: widget.sourcesStore?.requestQueue,
       customBlockedTagsStore: widget.customBlockedTagsStore,
       diagnosticFilter: () => _nsfwFilter,
     );
@@ -268,6 +279,7 @@ class _SearchPageState extends State<SearchPage>
       onSaveImage: widget.onSaveImage,
       onTagSelected: _toggleTagChip,
       onReveal: (id) => _session.reveal(id),
+      onVerifyHanime: widget.onVerifyHanime,
     );
     _repository.then((repo) async {
       if (!mounted) return;
@@ -925,6 +937,7 @@ class _SearchPageState extends State<SearchPage>
                   onOpenPixivLogin: widget.onOpenPixivLogin,
                   onOpenBrowser: widget.onOpenBrowser,
                   onOpenSources: widget.onOpenSources,
+                  onVerifyHanime: widget.onVerifyHanime,
                 );
         },
       ),

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../design_system/tokens/hako_colors.dart';
@@ -12,6 +13,7 @@ import 'channel_avatar.dart';
 import 'channel_detail_motion.dart';
 import 'channel_media_detail.dart';
 import 'local_author_follows.dart';
+import 'translation_scope.dart';
 
 /// 频道风格详情弹窗：统一的头部 `Pic./Vid.` 标签、可选媒体预览、作者/来源信息、
 /// 等宽 Tag 芯片、网址框以及操作按钮。
@@ -26,6 +28,7 @@ Future<void> showChannelDetailSheet(
   required String pageUrl,
   String? authorAvatarUrl,
   String? title,
+  String? publishedAtText,
   String? savedAtText,
   List<String> tags = const [],
   bool sensitive = false,
@@ -53,6 +56,7 @@ Future<void> showChannelDetailSheet(
       sourceLabel: sourceLabel,
       pageUrl: pageUrl,
       title: title,
+      publishedAtText: publishedAtText,
       savedAtText: savedAtText,
       tags: tags,
       sensitive: sensitive,
@@ -81,23 +85,12 @@ Future<void> showChannelDetailSheet(
 /// 以统一数据模型渲染详情弹窗；收藏库与筛选页的新代码走这一入口。
 Future<void> showChannelMediaDetail(
   BuildContext context,
-  ChannelMediaDetail detail,
-) {
+  ChannelMediaDetail detail, {
+  ValueListenable<ChannelMediaDetail>? detailListenable,
+}) {
   final theme = Theme.of(context);
   final cardColor = channelCardColor(theme.brightness);
   final isDark = theme.brightness == Brightness.dark;
-  final localAuthor = localAuthorFor(
-    pageUrl: detail.pageUrl,
-    authorName: detail.authorName,
-    sourceLabel: detail.sourceLabel,
-  );
-
-  final mainActions = detail.actions
-      .where((action) => action.role != MediaDetailActionRole.destructive)
-      .toList(growable: false);
-  final destructiveActions = detail.actions
-      .where((action) => action.role == MediaDetailActionRole.destructive)
-      .toList(growable: false);
   final motion = detail.motion;
   final isCupertino = isCupertinoPlatform(context);
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -123,409 +116,393 @@ Future<void> showChannelMediaDetail(
     final maxHeight = MediaQuery.sizeOf(sheetContext).height * 0.88;
     final isCupertino = isCupertinoPlatform(sheetContext);
     final wide = MediaQuery.sizeOf(sheetContext).width >= 720;
-    final previewWidget = Builder(
-      builder: (context) {
-        final canOpenFullImage =
-            !detail.isVideo && detail.onOpenFullImage != null;
-        final stageBackdrop = isDark
-            ? Colors.white.withValues(alpha: 0.04)
-            : const Color(0xFFF3F5F6);
-        Widget mediaBox = ClipRRect(
-          borderRadius: BorderRadius.circular(14),
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: detail.isVideo ? null : stageBackdrop,
-            ),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight:
-                    canOpenFullImage ? (detail.preview == null ? 120 : 44) : 0,
-                // 图片按可用宽度和原比例完整展示，交给外层滚动；
-                // 视频封面仍沿用固定高度上限。
-                maxHeight: detail.isVideo ? 240 : double.infinity,
+
+    Widget renderDetail(
+        ChannelMediaDetail detail, DetailTranslation translation) {
+      final localAuthor = detail.authorKey != null
+          ? stableLocalAuthor(detail.authorKey!)
+          : localAuthorFor(
+              pageUrl: detail.pageUrl,
+              authorName: detail.authorName,
+              sourceLabel: detail.sourceLabel,
+            );
+      final mainActions = detail.actions
+          .where((action) => action.role != MediaDetailActionRole.destructive)
+          .toList(growable: false);
+      final destructiveActions = detail.actions
+          .where((action) => action.role == MediaDetailActionRole.destructive)
+          .toList(growable: false);
+      final activeMotion = detail.motion ?? motion;
+      final previewWidget = Builder(
+        builder: (context) {
+          final canOpenFullImage =
+              !detail.isVideo && detail.onOpenFullImage != null;
+          final stageBackdrop = isDark
+              ? Colors.white.withValues(alpha: 0.04)
+              : const Color(0xFFF3F5F6);
+          Widget mediaBox = ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: detail.isVideo ? null : stageBackdrop,
               ),
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  SizedBox(width: double.infinity, child: detail.preview),
-                  if (detail.isVideo && !detail.previewIsPlayer)
-                    Container(
-                      decoration: const BoxDecoration(
-                        color: Color(0x73000000),
-                        shape: BoxShape.circle,
-                      ),
-                      padding: const EdgeInsets.all(6),
-                      child: const Icon(
-                        Icons.play_arrow_rounded,
-                        color: Colors.white,
-                        size: 32,
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-        if (motionTag != null) {
-          mediaBox = Hero(
-            tag: motionTag,
-            placeholderBuilder: retainChannelHeroFrame,
-            createRectTween: (begin, end) => RectTween(begin: begin, end: end),
-            flightShuttleBuilder:
-                (context, animation, direction, fromHero, toHero) {
-              if (direction == HeroFlightDirection.pop &&
-                  motion?.allowPopFlight?.call() == false) {
-                return const SizedBox.shrink();
-              }
-              final popFrame = direction == HeroFlightDirection.pop
-                  ? motion?.resolvePopFrame?.call()
-                  : null;
-              final frame = ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: Image(
-                  image: popFrame ?? motion!.frame!,
-                  fit: BoxFit.cover,
-                  excludeFromSemantics: true,
-                  errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: canOpenFullImage
+                      ? (detail.preview == null ? 120 : 44)
+                      : 0,
+                  // 图片按可用宽度和原比例完整展示，交给外层滚动；
+                  // 视频封面仍沿用固定高度上限。
+                  maxHeight: detail.isVideo ? 240 : double.infinity,
                 ),
-              );
-              return motion?.wrapFrame?.call(frame) ?? frame;
-            },
-            child: mediaBox,
-          );
-        }
-        if (canOpenFullImage) {
-          mediaBox = Semantics(
-            button: true,
-            label: '查看大图',
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: detail.onOpenFullImage,
-              child: mediaBox,
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    SizedBox(width: double.infinity, child: detail.preview),
+                    if (detail.isVideo && !detail.previewIsPlayer)
+                      Container(
+                        decoration: const BoxDecoration(
+                          color: Color(0x73000000),
+                          shape: BoxShape.circle,
+                        ),
+                        padding: const EdgeInsets.all(6),
+                        child: const Icon(
+                          Icons.play_arrow_rounded,
+                          color: Colors.white,
+                          size: 32,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
           );
-        }
-        return mediaBox;
-      },
-    );
-    final content = SafeArea(
-      top: false,
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            (wrapHandle ?? _identityDetailHeader)(Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const SizedBox(
-                  width: double.infinity,
-                  child: ChannelSheetHandle(),
-                ),
-                // 顶部固定标识条与关闭按钮，防止长内容滚出视线或顶进状态栏。
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
-                  child: Row(
-                    children: [
-                      Text(
-                        detail.isVideo ? 'Vid.' : 'Pic.',
-                        style: channelMono(
-                          sheetContext,
-                          size: 12,
-                          fontWeight: FontWeight.w700,
-                          color: channelAccent,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '// ${detail.sourceLabel}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: channelMono(sheetContext, size: 11),
-                        ),
-                      ),
-                      if (detail.sensitive || detail.ratingBadge != null) ...[
-                        ChannelPillBadge(label: detail.ratingBadge ?? '敏感'),
-                        const SizedBox(width: 4),
-                      ],
-                      IconButton(
-                        tooltip: '关闭',
-                        visualDensity: VisualDensity.standard,
-                        style: IconButton.styleFrom(
-                          backgroundColor: isDark
-                              ? Colors.white.withValues(alpha: 0.08)
-                              : const Color(0xFFF0F2F4),
-                          foregroundColor: theme.colorScheme.onSurfaceVariant,
-                          splashFactory:
-                              isCupertino ? NoSplash.splashFactory : null,
-                          padding: const EdgeInsets.all(6),
-                          minimumSize: const Size(44, 44),
-                        ),
-                        onPressed: () => Navigator.of(sheetContext).pop(),
-                        icon: const Icon(Icons.close_rounded, size: 18),
-                      ),
-                    ],
+          if (motionTag != null) {
+            mediaBox = Hero(
+              tag: motionTag,
+              placeholderBuilder: retainChannelHeroFrame,
+              createRectTween: (begin, end) =>
+                  RectTween(begin: begin, end: end),
+              flightShuttleBuilder:
+                  (context, animation, direction, fromHero, toHero) {
+                if (direction == HeroFlightDirection.pop &&
+                    activeMotion?.allowPopFlight?.call() == false) {
+                  return const SizedBox.shrink();
+                }
+                final popFrame = direction == HeroFlightDirection.pop
+                    ? activeMotion?.resolvePopFrame?.call()
+                    : null;
+                final frame = ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Image(
+                    image: popFrame ?? activeMotion!.frame!,
+                    fit: BoxFit.cover,
+                    excludeFromSemantics: true,
+                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
                   ),
-                ),
-              ],
-            )),
-            Flexible(
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                );
+                return activeMotion?.wrapFrame?.call(frame) ?? frame;
+              },
+              child: mediaBox,
+            );
+          }
+          if (canOpenFullImage) {
+            mediaBox = Semantics(
+              button: true,
+              label: '查看大图',
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: detail.onOpenFullImage,
+                child: mediaBox,
+              ),
+            );
+          }
+          return mediaBox;
+        },
+      );
+      final content = SafeArea(
+        top: false,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxHeight),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              (wrapHandle ?? _identityDetailHeader)(Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (wide && detail.preview != null)
-                    Expanded(
-                        child: Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 10, 20),
-                      child: Center(
-                          child: SingleChildScrollView(child: previewWidget)),
-                    )),
-                  Expanded(
-                      child: SingleChildScrollView(
-                    padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomPad),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
+                  const SizedBox(
+                    width: double.infinity,
+                    child: ChannelSheetHandle(),
+                  ),
+                  // 顶部固定标识条与关闭按钮，防止长内容滚出视线或顶进状态栏。
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 0, 12, 8),
+                    child: Row(
                       children: [
-                        if (!wide && detail.preview != null) ...[
-                          previewWidget,
-                          const SizedBox(height: 14),
-                        ],
-                        if (detail.title != null &&
-                            detail.title!.isNotEmpty) ...[
-                          SelectionArea(
-                            child: Text(
-                              detail.title!,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 10),
-                        ],
-                        // 作者与来源元信息卡片
-                        Container(
-                          width: double.infinity,
-                          key: const ValueKey('detail-byline'),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 9),
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? Colors.white.withValues(alpha: 0.05)
-                                : const Color(0xFFF3F5F6),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: channelCardBorder(theme.brightness),
-                              width: HakoSpacing.hairline,
-                            ),
-                          ),
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              if (detail.authorName.trim().isNotEmpty &&
-                                  detail.authorAvatarUrl?.trim().isNotEmpty ==
-                                      true)
-                                ChannelAvatar.byline(
-                                  url: detail.authorAvatarUrl!,
-                                  size: 36,
-                                  gap: 10,
-                                ),
-                              Expanded(
-                                child: SelectionArea(
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      if (detail.authorName
-                                          .trim()
-                                          .isNotEmpty) ...[
-                                        Text(
-                                          detail.isCircle
-                                              ? '社团 · ${detail.authorName}'
-                                              : detail.authorName,
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: theme.textTheme.bodyMedium
-                                              ?.copyWith(
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                        const SizedBox(height: 2),
-                                      ],
-                                      Text(
-                                        detail.sourceLabel,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style:
-                                            theme.textTheme.bodySmall?.copyWith(
-                                          color: theme
-                                              .colorScheme.onSurfaceVariant,
-                                        ),
-                                      ),
-                                      if (detail.savedAtText != null) ...[
-                                        const SizedBox(height: 2),
-                                        Text(
-                                          '保存于：${detail.savedAtText}',
-                                          style: channelMono(sheetContext,
-                                              size: 11),
-                                        ),
-                                      ],
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              if (localAuthor != null) ...[
-                                const SizedBox(width: 6),
-                                _LocalFollowButton(
-                                  author: localAuthor,
-                                  store: detail.localFollows ??
-                                      LocalAuthorFollows.shared,
-                                ),
-                              ],
-                            ],
+                        Text(
+                          detail.isVideo ? 'Vid.' : 'Pic.',
+                          style: channelMono(
+                            sheetContext,
+                            size: 12,
+                            fontWeight: FontWeight.w700,
+                            color: channelAccent,
                           ),
                         ),
-                        if (detail.isVideo && detail.onPlayVideo != null) ...[
-                          const SizedBox(height: 14),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.icon(
-                              style: FilledButton.styleFrom(
-                                backgroundColor: channelAccent,
-                                foregroundColor:
-                                    channelBackground(Brightness.dark),
-                                elevation: 0,
-                                shadowColor: Colors.transparent,
-                                splashFactory:
-                                    isCupertino ? NoSplash.splashFactory : null,
-                                padding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(12),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '// ${detail.sourceLabel}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: channelMono(sheetContext, size: 11),
+                          ),
+                        ),
+                        if (detail.sensitive || detail.ratingBadge != null) ...[
+                          ChannelPillBadge(label: detail.ratingBadge ?? '敏感'),
+                          const SizedBox(width: 4),
+                        ],
+                        IconButton(
+                          tooltip: '关闭',
+                          visualDensity: VisualDensity.standard,
+                          style: IconButton.styleFrom(
+                            backgroundColor: isDark
+                                ? Colors.white.withValues(alpha: 0.08)
+                                : const Color(0xFFF0F2F4),
+                            foregroundColor: theme.colorScheme.onSurfaceVariant,
+                            splashFactory:
+                                isCupertino ? NoSplash.splashFactory : null,
+                            padding: const EdgeInsets.all(6),
+                            minimumSize: const Size(44, 44),
+                          ),
+                          onPressed: () => Navigator.of(sheetContext).pop(),
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              )),
+              Flexible(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (wide && detail.preview != null)
+                      Expanded(
+                          child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 10, 20),
+                        child: Center(
+                            child: SingleChildScrollView(child: previewWidget)),
+                      )),
+                    Expanded(
+                        child: SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(20, 4, 20, 20 + bottomPad),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (!wide && detail.preview != null) ...[
+                            previewWidget,
+                            const SizedBox(height: 14),
+                          ],
+                          if (detail.title != null &&
+                              detail.title!.isNotEmpty) ...[
+                            SelectionArea(
+                              child: Text(
+                                translation.title ?? detail.title!,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontWeight: FontWeight.w700,
                                 ),
                               ),
-                              onPressed: () {
-                                Navigator.of(sheetContext).pop();
-                                detail.onPlayVideo!();
-                              },
-                              icon: const Icon(Icons.play_arrow),
-                              label: const Text('播放'),
                             ),
+                            const SizedBox(height: 10),
+                          ],
+                          // 作者与来源元信息卡片
+                          Container(
+                            width: double.infinity,
+                            key: const ValueKey('detail-byline'),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 9),
+                            decoration: BoxDecoration(
+                              color: isDark
+                                  ? Colors.white.withValues(alpha: 0.05)
+                                  : const Color(0xFFF3F5F6),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: channelCardBorder(theme.brightness),
+                                width: HakoSpacing.hairline,
+                              ),
+                            ),
+                            child: _AuthorByline(
+                                detail: detail, author: localAuthor),
                           ),
-                        ],
-                        if (mainActions.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          _MediaDetailActionList(actions: mainActions),
-                        ],
-                        if (detail.savedAtText == null &&
-                            detail.customActionsWidget != null) ...[
-                          const SizedBox(height: 12),
-                          detail.customActionsWidget!,
-                        ],
-                        if (detail.tags.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 6,
-                            children: [
-                              for (final tag in detail.tags)
-                                GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: detail.onTapTag == null
-                                      ? null
-                                      : () {
-                                          Navigator.of(sheetContext).pop();
-                                          detail.onTapTag!(tag);
-                                        },
-                                  child: ConstrainedBox(
-                                    constraints: detail.onTapTag == null
-                                        ? const BoxConstraints()
-                                        : const BoxConstraints(
-                                            minHeight: 44, minWidth: 44),
-                                    child: Align(
-                                      widthFactor: 1,
-                                      heightFactor: 1,
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 9,
-                                          vertical: 4,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: channelAccent.withValues(
-                                            alpha: isDark ? 0.16 : 0.10,
+                          if (detail.isVideo && detail.onPlayVideo != null) ...[
+                            const SizedBox(height: 14),
+                            SizedBox(
+                              width: double.infinity,
+                              child: FilledButton.icon(
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: channelAccent,
+                                  foregroundColor:
+                                      channelBackground(Brightness.dark),
+                                  elevation: 0,
+                                  shadowColor: Colors.transparent,
+                                  splashFactory: isCupertino
+                                      ? NoSplash.splashFactory
+                                      : null,
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 12),
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(12),
+                                  ),
+                                ),
+                                onPressed: () {
+                                  Navigator.of(sheetContext).pop();
+                                  detail.onPlayVideo!();
+                                },
+                                icon: const Icon(Icons.play_arrow),
+                                label: const Text('播放'),
+                              ),
+                            ),
+                          ],
+                          if (mainActions.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            _MediaDetailActionList(actions: mainActions),
+                          ],
+                          if (detail.savedAtText == null &&
+                              detail.customActionsWidget != null) ...[
+                            const SizedBox(height: 12),
+                            detail.customActionsWidget!,
+                          ],
+                          if (detail.description?.trim().isNotEmpty ==
+                              true) ...[
+                            const SizedBox(height: 12),
+                            SelectableText(
+                                translation.description ?? detail.description!),
+                          ],
+                          if (translation.controls case final controls?) ...[
+                            const SizedBox(height: 12),
+                            controls,
+                          ],
+                          if (detail.tags.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final (index, tag) in detail.tags.indexed)
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: detail.onTapTag == null
+                                        ? null
+                                        : () {
+                                            Navigator.of(sheetContext).pop();
+                                            detail.onTapTag!(tag);
+                                          },
+                                    child: ConstrainedBox(
+                                      constraints: detail.onTapTag == null
+                                          ? const BoxConstraints()
+                                          : const BoxConstraints(
+                                              minHeight: 44, minWidth: 44),
+                                      child: Align(
+                                        widthFactor: 1,
+                                        heightFactor: 1,
+                                        child: Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 9,
+                                            vertical: 4,
                                           ),
-                                          borderRadius: BorderRadius.circular(
-                                              HakoRadius.pill),
-                                        ),
-                                        child: Text(
-                                          '#$tag',
-                                          style: channelMono(
-                                            sheetContext,
-                                            size: detail.onTapTag == null
-                                                ? 11
-                                                : 13,
-                                            color: isDark
-                                                ? HakoColors.accentLight
-                                                : _detailAccentOnLight,
+                                          decoration: BoxDecoration(
+                                            color: channelAccent.withValues(
+                                              alpha: isDark ? 0.16 : 0.10,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                                HakoRadius.pill),
+                                          ),
+                                          child: Text(
+                                            '#${translation.tags[index]}',
+                                            style: channelMono(
+                                              sheetContext,
+                                              size: detail.onTapTag == null
+                                                  ? 11
+                                                  : 13,
+                                              color: isDark
+                                                  ? HakoColors.accentLight
+                                                  : _detailAccentOnLight,
+                                            ),
                                           ),
                                         ),
                                       ),
                                     ),
                                   ),
-                                ),
-                            ],
-                          ),
-                        ],
-                        for (final link in [
-                          if (detail.pageUrl.isNotEmpty)
-                            (origin: false, url: detail.pageUrl),
-                          if (detail.originSourceUrl?.trim().isNotEmpty ==
-                                  true &&
-                              detail.originSourceUrl != detail.pageUrl)
-                            (origin: true, url: detail.originSourceUrl!),
-                        ]) ...[
-                          const SizedBox(height: 12),
-                          _DetailLink(
-                            key: ValueKey(link),
-                            url: link.url,
-                            origin: link.origin,
-                          ),
-                        ],
-                        // Saved entries bundle removal with their local actions.
-                        // Keep that group below the metadata, away from the image.
-                        if (detail.savedAtText != null &&
-                            detail.customActionsWidget != null) ...[
-                          const SizedBox(height: 12),
-                          detail.customActionsWidget!,
-                        ],
-                        if (destructiveActions.isNotEmpty) ...[
-                          const SizedBox(height: 12),
-                          _MediaDetailActionList(actions: destructiveActions),
-                        ],
-                        if (detail.footerHint != null &&
-                            detail.footerHint!.isNotEmpty) ...[
-                          const SizedBox(height: 10),
-                          Text(
-                            detail.footerHint!,
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
+                              ],
                             ),
-                          ),
+                          ],
+                          for (final link in [
+                            if (detail.pageUrl.isNotEmpty)
+                              (origin: false, url: detail.pageUrl),
+                            if (detail.originSourceUrl?.trim().isNotEmpty ==
+                                    true &&
+                                detail.originSourceUrl != detail.pageUrl)
+                              (origin: true, url: detail.originSourceUrl!),
+                          ]) ...[
+                            const SizedBox(height: 12),
+                            _DetailLink(
+                              key: ValueKey(link),
+                              url: link.url,
+                              origin: link.origin,
+                            ),
+                          ],
+                          // Saved entries bundle removal with their local actions.
+                          // Keep that group below the metadata, away from the image.
+                          if (detail.savedAtText != null &&
+                              detail.customActionsWidget != null) ...[
+                            const SizedBox(height: 12),
+                            detail.customActionsWidget!,
+                          ],
+                          if (destructiveActions.isNotEmpty) ...[
+                            const SizedBox(height: 12),
+                            _MediaDetailActionList(actions: destructiveActions),
+                          ],
+                          if (detail.footerHint != null &&
+                              detail.footerHint!.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              detail.footerHint!,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
-                  )),
-                ],
+                      ),
+                    )),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
+      );
+      return detail.wrapContent?.call(content) ?? content;
+    }
+
+    Widget buildFor(ChannelMediaDetail detail) => DetailTranslationScope(
+          workId: detail.pageUrl,
+          title: detail.rawTitle ?? detail.title,
+          description: detail.description,
+          tags: detail.tags,
+          builder: (_, translation) => renderDetail(detail, translation),
+        );
+
+    if (detailListenable == null) {
+      return buildFor(detail);
+    }
+    return ValueListenableBuilder<ChannelMediaDetail>(
+      valueListenable: detailListenable,
+      builder: (_, currentDetail, __) => buildFor(currentDetail),
     );
-    return detail.wrapContent?.call(content) ?? content;
   }
 
   if (useMotionSheet) {
@@ -722,8 +699,97 @@ class _MediaDetailActionList extends StatelessWidget {
   }
 }
 
+class _AuthorByline extends StatelessWidget {
+  const _AuthorByline({required this.detail, required this.author});
+
+  final ChannelMediaDetail detail;
+  final LocalAuthor? author;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final date = detail.publishedAtText?.trim();
+    final open = detail.onOpenAuthor;
+    final identity = Row(children: [
+      if (detail.authorName.trim().isNotEmpty &&
+          detail.authorAvatarUrl?.trim().isNotEmpty == true)
+        ChannelAvatar.byline(url: detail.authorAvatarUrl!, size: 36, gap: 10),
+      Expanded(
+          child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (detail.authorName.trim().isNotEmpty) ...[
+            Text(
+                detail.isCircle
+                    ? '社团 · ${detail.authorName}'
+                    : detail.authorName,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 2),
+          ],
+          Text(
+              date == null || date.isEmpty
+                  ? detail.sourceLabel
+                  : '${detail.sourceLabel} · $date',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          if (detail.authorStatus case final status?) status,
+          if (detail.savedAtText != null) ...[
+            const SizedBox(height: 2),
+            Text('保存于：${detail.savedAtText}',
+                style: channelMono(context, size: 11)),
+          ],
+        ],
+      )),
+      if (open != null) const Icon(Icons.chevron_right, size: 18),
+    ]);
+    final info = open == null
+        ? SelectionArea(child: identity)
+        : Semantics(
+            button: true,
+            label: '查看作者作品',
+            child: InkWell(
+              key: const ValueKey('detail-open-author'),
+              onTap: open,
+              splashFactory:
+                  isCupertinoPlatform(context) ? NoSplash.splashFactory : null,
+              child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: identity),
+            ));
+    if (author == null) return info;
+    final mark = _LocalFollowButton(
+      key: ValueKey(author),
+      author: author!,
+      stable: detail.authorKey != null,
+      store: detail.localFollows ?? LocalAuthorFollows.shared,
+    );
+    return LayoutBuilder(builder: (context, constraints) {
+      if (detail.authorKey != null &&
+          (constraints.maxWidth < 280 ||
+              MediaQuery.textScalerOf(context).scale(14) > 18)) {
+        return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [info, mark]);
+      }
+      return Row(
+          children: [Expanded(child: info), const SizedBox(width: 6), mark]);
+    });
+  }
+}
+
 class _LocalFollowButton extends StatefulWidget {
-  const _LocalFollowButton({required this.author, required this.store});
+  const _LocalFollowButton(
+      {super.key,
+      required this.author,
+      required this.store,
+      required this.stable});
+
+  final bool stable;
 
   final LocalAuthor author;
   final LocalAuthorFollows store;
@@ -739,7 +805,14 @@ class _LocalFollowButtonState extends State<_LocalFollowButton> {
   @override
   void initState() {
     super.initState();
+    widget.store.addListener(_load);
     _load();
+  }
+
+  @override
+  void dispose() {
+    widget.store.removeListener(_load);
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -771,9 +844,9 @@ class _LocalFollowButtonState extends State<_LocalFollowButton> {
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 94),
+        constraints: BoxConstraints(maxWidth: widget.stable ? 124 : 94),
         child: Tooltip(
-          message: _following ? '取消本地关注' : '仅在本机关注',
+          message: _following ? '取消本地标记' : '仅在本机标记',
           child: SizedBox(
             height: 44,
             child: TextButton(
@@ -803,7 +876,13 @@ class _LocalFollowButtonState extends State<_LocalFollowButton> {
                             width: HakoSpacing.hairline))),
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
-                  child: Text(_following ? '已关注' : '关注'),
+                  child: widget.stable
+                      ? Row(mainAxisSize: MainAxisSize.min, children: [
+                          Icon(_following ? Icons.check : Icons.add, size: 16),
+                          const SizedBox(width: 3),
+                          Text(_following ? '已标记' : '本地标记'),
+                        ])
+                      : Text(_following ? '已关注' : '关注'),
                 ),
               ),
             ),

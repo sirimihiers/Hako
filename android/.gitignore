@@ -12,14 +12,3 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
-*.p12
-*.p8
-*.mobileprovision
-*.pem
-*.key
-*.cer
-*.hakobak
-*.har
-*.sqlite
-*.sqlite-wal
-*.sqlite-shm

@@ -1,4 +1,4 @@
-# Hako 数据源适配、抓图与内容安全规范
+# Hako（A-app）数据源适配、抓图与内容安全规范
 
 本文档定义 Hako 所有在线数据源、内置浏览器抓图、视频嵌入/下载以及内容安全过滤的协议实现与扩展标准。
 
@@ -16,7 +16,7 @@
 | **Pixiv 全站标签搜索** | `PixivTagSearchFeedSource` | `SourceId.custom` / `pixiv:tag_search` | 内置网页登录同步 `PHPSESSID` | 插画（含 `tagTranslation`） | 页码游标（`p=1, 2, ...`） |
 | **Pixiv 画师动态** | `PixivArtistFeedSource` | `SourceId.custom` / `pixiv:artist:<artist.id>` | 内置网页登录同步 `PHPSESSID` | 插画 | 按批次分页请求 `/ajax/user/<id>/profile/illusts` |
 | **X（Twitter）画师** | `XArtistFeedSource` | `SourceId.custom` / `x:artist:<artist.id>` | 优先内置网页 X Cookie（`auth_token` + `ct0`），回退 RSSHub/Nitter 镜像 | 图片 + 视频 | 单页最新动态 |
-| **Bluesky** | `BlueskyFeedSource` | `SourceId.bluesky` / `bluesky` | 免登录公开 AppView API | 图片 + HLS 视频 | 当前仅第一页（`limit=25`） |
+| **Bluesky** | `BlueskyFeedSource` | `SourceId.bluesky` / `bluesky` | 免登录公开 AppView API | 图片 + HLS 视频 | 聚合仅第一页，单作者按 DID 和 cursor 翻页（`limit=25`） |
 | **DeviantArt** | `DeviantArtFeedSource` | `SourceId.deviantArt` / `deviantart:<tag>` | `--dart-define` 注入 OAuth2 Client Credentials | 图片 | `offset` 游标 |
 | **内置网页抓图** | `BrowserPage` + `CandidateSaver` | `SourceId.browser` | 复用 WebView 原生会话与 Cookie | 图片 + MP4/WebM/HLS `.m3u8` | 按页扫描保存 |
 
@@ -70,8 +70,7 @@
 - **画师主页链接自动识别（`artist_profile_parser.dart`）**：
   - `parseArtistProfileUrl` 可识别 `x.com` / `twitter.com`（过滤 `home`/`explore`/`status` 等非主页路径）、`pixiv.net/users/<id>`（含语言前缀与旧版 `member.php?id=`）、`bsky.app/profile/<handle>`、以及 Danbooru / Moebooru / Gelbooru 作者标签主页链接，转换为 `FollowedArtist`。
 - **X 画师动态（`artist_feed_sources.dart`）**：
-  - 同步 X Cookie（需同时包含 `auth_token` 与 `ct0`）后直连 `/i/api/1.1/statuses/user_timeline.json`（携带 `x-csrf-token` 与 `OAuth2Session` 头）；失败或未登录时通过 `buildXMirrorFeedUri` 拼接用户配置的 RSSHub / Nitter 镜像拉取 RSS/Atom XML。镜像回退仅发送 `Accept` 与 `User-Agent`，**不携带** Hako 保存的 X 会话 Cookie。
-  - 内置浏览器的 X 公开单帖预览与上述画师动态完全分离：仅匿名请求 `publish.x.com` 官方公开嵌入服务，不发送 Cookie、OAuth 或登录态，不跟随重定向、不执行响应 HTML、不导出媒体。
+  - 同步 X Cookie（需同时包含 `auth_token` 与 `ct0`）后直连 `/i/api/1.1/statuses/user_timeline.json`（携带 `x-csrf-token` 与 `OAuth2Session` 头）；失败或未登录时通过 `buildXMirrorFeedUri` 拼接用户配置的 RSSHub / Nitter 镜像拉取 RSS/Atom XML。
 
 ### 3.3 内置浏览器抓图与流媒体合规（`lib/features/browser/` & `lib/features/video/`）
 - **按页面选择扫描策略**：
@@ -95,7 +94,7 @@
 
 ### 3.4 Hanime1 公开页面适配（实验性）
 
-- `hanime_source.dart` 对最新上传和搜索使用 `/search`，仅从结果卡片收集本站作品 ID。最多并发两次请求读取 `/watch` 详情。404 和 410 略过单条，访问被拒、验证页和异常列表结构报告来源错误。不开后台会话或验证码自动处理。
+- `hanime_source.dart` 对最新上传和搜索使用 `/search`，从结果卡片收集本站作品 ID 与候选展示字段，只有 `/watch` 详情通过内容规则才能展示。404 和 410 略过单条，访问被拒、验证页和异常列表结构报告来源错误。不开后台会话或验证码自动处理。
 - 在发现的「浏览范围」或在线搜索的来源筛选中进入 Hanime1 子菜单，可与 Pixiv 等来源同时选中。Hanime1 的设置只作用于该来源，可组合站内日榜、周榜、月榜和「全部／里番／3D 动画／泡面番／Motion Anime／2D 动画／MMD／2.5D」，点「完成」或「应用筛选」后生效。排行沿用站方结果顺序，不按发布日期重排；3D 筛选只请求站内 3DCG 分类，不把 MMD 或 2.5D 当作同一分类。2.5D 单独筛选，只接受详情里同时有本站 2.5D 分类链接和另一项已认可动画分类链接的作品；普通标签中的 2.5D 仍会被拦截。这些选项不影响其他来源和在线书签，结果仍通过原有作品复核与分级过滤。
 - Hanime1 类型可以多选，点「全部」清空类型条件。「默认／最新」按类型分别请求，展示已加载结果的合集并去重，每轮至多轮询两个类型；未处理的类型继续分页。部分类型无法读取时提示刷新。「日榜／周榜／月榜」多选时按标签页分别看各类型的站内榜单，只请求当前页，切换不改变已选类型，不拼成假全站榜。
 - 发现页只选 Hanime1 时显示「常用筛选」：默认「3D · 日榜」「里番 · 周榜」，点击立即应用。可在「管理」保存当前排序与一个或多个类型，或移除组合，点「完成」持久化到本机。组合不保存关键词、分级、作品或播放地址，不对书签、在线搜索或其他来源生效。
@@ -106,7 +105,20 @@
 - 原生播放器已实现全屏清理。切流、转到原站、撤销访问资格或卸载播放器页面时，移除旧播放器的全屏路由并等待原生全屏退出。清理期间旧控件重新发起的全屏请求也会被清理。
 - Android 在创建原站 WebView 前检查 `WebViewFeature.DOCUMENT_START_SCRIPT`。只有确认支持文档起始脚本注入才创建 WebView 并加载页面，检查失败或设备不支持时显示阻断提示。原站 WebView 只允许当前作品的主文档及 通过媒体域名校验的 HTTPS HTML5 媒体。检测到子框架或嵌入文档时阻断页面。同页标签或播放器内容变化时重新遮盖、暂停媒体并复查。该页面不提供通用扫描或保存。
 - `SourcesPreferences.hanimeBookmarks` 只持久化去重后的作品编号，重新打开时复查详情。书签频道仅在用户选中后请求，不参与默认聚合。关闭来源保留书签。此功能不写入 Drift 文件收藏库。
-- 默认关闭，需由成年用户在设置中手动启用；仅在线观看，不提供保存。离线测试与真实站点/设备验收分开记录：实站目录、翻页、正向关键词与排除项、详情和书签回读仍待联网验证；Android WebView 能力检查和阻断、原站 WebView 播放、原生解码与全屏清理仍待目标设备验收。若页面要求验证或不能确认标签，保持关闭或等待恢复，不放宽规则。
+- 设备和联网验收按发布目标分别进行；页面要求验证或无法确认标签时，保持关闭或等待恢复，不放宽规则。
+
+### 3.5 作品信息与作者页
+
+- 只把有站方发布依据的日期标为 `hasVerifiedPublishedAt`，仅日期使用 `publishedAtDateOnly` 保留日历日。排序占位和修改时间不展示。时长由站方标注解析，不探测媒体流。Hanime1 缓存保留原题、明确的中文字段、简介、时长和日期依据。
+- Pixiv 用用户 ID 请求画师作品，按 ID 快照偏移翻页。进入详情后核验登录会话，同一传输通道返回匹配用户 ID 的 `isFollowed` 布尔值才显示站内状态。Bluesky 核对 DID 和帖子 URI，作者页过滤非本人动态。旧昵称标记保留，不能据此推断账号。
+- 翻译服务只在配置、启用并主动选择后发出请求。标签查询、屏蔽、分级和保存始终使用原文。内存缓存按服务、语种和原文区分，无痕模式禁用。
+
+### 3.6 请求中断与视频下载
+
+- 仅验证页证据触发受限 WebView。普通 403、429、手动验证和格式异常分开记录。部分成功后遇到限流或验证时，`FeedPage.partialFailure` 保留已核验结果，停止继续派发和预取，用户可重试原游标。目录和 WebView 未共享会话时不保证恢复。
+- 播放失败诊断只记录固定来源、阶段、状态、时间和明确的 HTTP 码。媒体流 403 或 429 停止自动轮换，播放历史等待首帧确认。
+- 在线视频下载首批只核验 Danbooru。匹配[作品下载入口](https://github.com/danbooru/danbooru/blob/master/app/views/posts/show.html.erb#L96-L100)与[当前作品元数据](https://github.com/danbooru/danbooru/blob/master/app/helpers/posts_helper.rb#L40-L60)，检查来源开关、作品 ID、标签、分级、文件类型与域名。入队、执行及重试、入库前重新核验。MP4、WebM 和普通未加密 HLS 点播仅展示实际可用档位。下载档位独立于播放偏好，档位消失须重新选择。
+- 新任务使用稳定作品页加档位标识，临时下载地址仅在内存中使用。旧任务无档位时必须能匹配仍有效的明确下载入口。Hanime1 与在线书签维持仅在线，三站官方嵌入及通用网页门禁保持不变。
 
 ## 4. 内容安全与分级过滤链路
 
@@ -150,13 +162,13 @@
 | `CustomBooruFeedSource`（Moebooru） | `pageNumber` | 是 / 是 | 无 | 匿名 | 是 | 是 | 否 | 否 |
 | `CustomBooruFeedSource`（Danbooru） | `pageNumber` | 是 / 是 | 无 | 匿名 | 是 | 是 | 否 | 否 |
 | `CustomBooruFeedSource`（Gelbooru） | `pageNumber`（`pid`） | 是 / 是 | 无 | 匿名 | 是 | 是 | 否 | 否 |
-| `BlueskyFeedSource` | `none` | 否 / 否 | 无 | 匿名 | 是 | 是 | 否 | 否 |
+| `BlueskyFeedSource` | 聚合 `none`，单作者 `cursor` | 否 / 否 | 无 | 匿名 | 是 | 是 | 否 | 否 |
 | `DeviantArtFeedSource` | `offset` | 否 / 否 | 无 | OAuth2 Client Credentials | 是 | 否 | 否 | 否 |
 | `PixivFollowLatestFeedSource` | `pageNumber` | 否 / 否 | 无 | 内置 Cookie 会话 | 是 | 否 | 否 | 否 |
 | `PixivTopFeedSource` | `none` | 否 / 否 | 无 | 内置 Cookie 会话 | 是 | 否 | 否 | 否 |
 | `PixivRankingFeedSource` | `pageNumber` | 否 / 否 | `pixivRankingMode` | 内置 Cookie 会话 | 是 | 否 | 否 | 否 |
 | `PixivTagSearchFeedSource` | `pageNumber` | 是 / 否 | 无 | 内置 Cookie 会话 | 是 | 否 | 否 | 否 |
-| `PixivArtistFeedSource` | `none` | 否 / 否 | 无 | 内置 Cookie 会话 | 是 | 否 | 否 | 否 |
+| `PixivArtistFeedSource` | `offset` | 否 / 否 | 无 | 内置 Cookie 会话 | 是 | 否 | 否 | 否 |
 | `XArtistFeedSource` | `none` | 否 / 否 | 无 | 会话或镜像 | 是 | 是 | 否 | 否 |
 | `HanimeFeedSource` | `cursor` | 是 / 是 | `hanimeSortAndRank` | 匿名 HTML | 否 | 是 | 是 | 是 |
 | `HanimeFeedSource`（在线书签） | `pageNumber` | 否 / 否 | 无 | 匿名 HTML | 否 | 是 | 是 | 否 |
@@ -376,7 +388,7 @@ runFeedSourceContract(FeedSourceContractCase(
 - [ ] 429：提示请求过于频繁，保留已加载内容，不自动循环重试。
 - [ ] 超时隔离：拔网/弱网时仅该来源失败，其他来源仍可浏览与分页，重试沿用失败页游标。
 - [ ] 诊断日志：只记录来源名、操作、状态、耗时、条数与 HTTP 状态码，不含网址、查询词、Cookie、响应正文或私网地址。
-- [ ] 多端分记：Android 真机、iOS（26+ 与低版本分支）、Windows 分别记录实际结果与未测项；Android 测试设备仅同包名同签名覆盖安装，不通过卸载或清数据解决版本冲突。
+- [ ] 多端分记：Android 真机、iOS（26+ 与低版本分支）、Windows 分别记录实际结果与未测项；魅族 20 Pro 仅同包名同签名覆盖安装。
 
 ### V3：X 的免费公开入口
 

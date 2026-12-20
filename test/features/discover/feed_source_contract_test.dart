@@ -286,6 +286,38 @@ void main() {
     isSecondPageRequest: (uri) => uri.queryParameters['pid'] == '1',
   ));
 
+  http.Response blueskyResponse(http.Request request) => jsonResponse({
+        if (!request.url.queryParameters.containsKey('cursor'))
+          'cursor': 'next',
+        'feed': [
+          {
+            'post': {
+              'uri': 'at://did:plc:fixture/app.bsky.feed.post/contract1',
+              'author': {
+                'did': 'did:plc:fixture',
+                'handle': 'artist.example.test',
+                'displayName': 'Contract Bluesky Artist',
+              },
+              'record': {
+                'text': '#fixture',
+                'createdAt': '2026-01-01T00:00:00.000Z',
+                'tags': ['fixture'],
+              },
+              'embed': {
+                r'$type': 'app.bsky.embed.images#view',
+                'images': [
+                  {
+                    'fullsize': 'https://cdn.example.test/contract.jpg',
+                    'thumb': 'https://cdn.example.test/contract-thumb.jpg',
+                    'aspectRatio': {'width': 1000, 'height': 1400},
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      });
+
   runFeedSourceContract(FeedSourceContractCase(
     name: 'Bluesky',
     idPrefix: 'bluesky:',
@@ -293,35 +325,20 @@ void main() {
       handles: const ['artist.example.test'],
       client: client,
     ),
-    successResponder: (_) => jsonResponse({
-      'feed': [
-        {
-          'post': {
-            'uri': 'at://did:plc:fixture/app.bsky.feed.post/contract1',
-            'author': {
-              'handle': 'artist.example.test',
-              'displayName': 'Contract Bluesky Artist',
-            },
-            'record': {
-              'text': '#fixture',
-              'createdAt': '2026-01-01T00:00:00.000Z',
-              'tags': ['fixture'],
-            },
-            'embed': {
-              r'$type': 'app.bsky.embed.images#view',
-              'images': [
-                {
-                  'fullsize': 'https://cdn.example.test/contract.jpg',
-                  'thumb': 'https://cdn.example.test/contract-thumb.jpg',
-                  'aspectRatio': {'width': 1000, 'height': 1400},
-                },
-              ],
-            },
-          },
-        },
-      ],
-    }),
+    successResponder: blueskyResponse,
     paginates: false,
+  ));
+
+  runFeedSourceContract(FeedSourceContractCase(
+    name: 'Bluesky 单作者',
+    idPrefix: 'bluesky:',
+    build: (client) => BlueskyFeedSource.forAuthor(
+      did: 'did:plc:fixture',
+      client: client,
+    ),
+    successResponder: blueskyResponse,
+    paginates: true,
+    isSecondPageRequest: (uri) => uri.queryParameters['cursor'] == 'next',
   ));
 
   runFeedSourceContract(FeedSourceContractCase(
@@ -501,15 +518,16 @@ void main() {
       if (request.url.path.endsWith('/profile/all')) {
         return jsonResponse({
           'body': {
-            'illusts': {'9204': <String, Object?>{}},
+            'illusts': {'9204': null, '9203': null},
           },
         });
       }
+      final id = request.url.queryParameters['ids[]']!;
       return jsonResponse({
         'body': {
           'works': {
-            '9204': {
-              'id': '9204',
+            id: {
+              'id': id,
               'title': 'Contract Artist Work',
               'url':
                   'https://i.pximg.net/c/360x360_70/img-master/9204-square1200.jpg',
@@ -523,6 +541,10 @@ void main() {
         },
       });
     },
-    paginates: false,
+    paginates: true,
+    isListRequest: (uri) => uri.path.endsWith('/profile/illusts'),
+    isSecondPageRequest: (uri) =>
+        uri.queryParameters['ids[]'] == '9203' &&
+        uri.queryParameters['is_first_page'] == '0',
   ));
 }

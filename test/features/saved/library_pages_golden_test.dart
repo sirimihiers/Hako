@@ -121,6 +121,13 @@ void main() {
     try {
       await tester.pumpWidget(_app(SavedPage(repository: repository)));
       await _waitForSample(tester);
+      await tester.runAsync(
+        () => precacheImage(
+          const AssetImage('assets/images/source_emblem.png'),
+          tester.element(find.byKey(_viewport)),
+        ),
+      );
+      await tester.pumpAndSettle();
       await _expectFrame('saved_offline');
       await tester.tap(find.text(_sampleAuthor));
       await tester.pumpAndSettle();

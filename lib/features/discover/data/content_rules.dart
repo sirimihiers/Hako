@@ -70,7 +70,7 @@ enum NsfwFilter {
 /// - 标签黑名单：命中任一标签就整条不显示、不保存。涉及未成年人和真人的标签都放在这里。
 /// - 分级：默认隐藏成人内容，可通过顶栏 NSFW 快捷开关切换。
 ///
-/// 黑名单是基础版本，后续可继续补充。匹配是完整匹配，不做子串匹配，避免误伤普通标签。
+/// 黑名单只是起步版本，需要 yuu 审阅并补充。匹配是完整匹配，不做子串匹配，避免误伤普通标签。
 class ContentRules {
   const ContentRules({this.customBlockedTags = const <String>{}});
 

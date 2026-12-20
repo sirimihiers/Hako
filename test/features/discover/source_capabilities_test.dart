@@ -233,7 +233,7 @@ void main() {
     // 10. PixivArtist
     expect(pixivArtistSource.displayName, 'Pixiv 画师动态');
     expect(
-        pixivArtistSource.capabilities.paginationMode, SourcePaginationMode.none);
+        pixivArtistSource.capabilities.paginationMode, SourcePaginationMode.offset);
     expect(pixivArtistSource.capabilities.authKind,
         SourceAuthKind.inAppCookieSession);
     expect(pixivArtistSource.capabilities.supportsInAppLoginRecovery, isTrue);

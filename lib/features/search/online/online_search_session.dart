@@ -10,6 +10,7 @@ import '../../discover/feed_controller.dart';
 import '../../discover/feed_item_access_guard.dart';
 import '../../discover/model/feed_item.dart';
 import '../../discover/source_filter.dart' show trustsRemoteTagSearch;
+import '../../discover/source_request_queue.dart';
 import 'facets/online_source_facet.dart';
 
 /// 在线多源搜索会话：控制器生命周期、分页、序位冻结与远端标签信任。
@@ -20,11 +21,13 @@ class OnlineSearchSession {
   OnlineSearchSession({
     required CustomBlockedTagsStore? customBlockedTagsStore,
     required NsfwFilter Function() diagnosticFilter,
+    this.requestQueue,
   })  : _customBlockedTagsStore = customBlockedTagsStore,
         _diagnosticFilter = diagnosticFilter {
     _reference = FeedControllerReference(_create(const []));
   }
 
+  final SourceRequestQueue? requestQueue;
   final CustomBlockedTagsStore? _customBlockedTagsStore;
   final NsfwFilter Function() _diagnosticFilter;
   late final FeedControllerReference _reference;
@@ -45,6 +48,7 @@ class OnlineSearchSession {
   }) {
     return FeedController(
       sources: sources,
+      requestQueue: requestQueue,
       diagnosticLog: FeedDiagnosticLog.shared,
       diagnosticContext: FeedDiagnosticContext.search,
       diagnosticFilter: _diagnosticFilter,

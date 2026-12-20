@@ -80,48 +80,9 @@ app.*.map.json
 # Windows
 **/windows/flutter/ephemeral/
 
-# Secrets and signing material
+# Secrets
 .env
 *.env
-.env.*
-*.p8
-*.p12
-*.mobileprovision
-*.provisionprofile
-*.pem
-*.key
-*.cer
-*.crt
-*.der
-*.jks
-*.keystore
-android/key.properties
-ios/Runner/ExportOptions.plist
-google-services.json
-GoogleService-Info.plist
-
-# Local user data, backups and captures
-*.hakobak
-*.har
-*.sqlite
-*.sqlite3
-*.sqlite-wal
-*.sqlite-shm
-*.db
-*.db-wal
-*.db-shm
-*.bak
-*.backup
-*.dump
-*.hprof
-saved.sqlite*
-sources_prefs.json
-sources_session_revocations.json
-network_proxy.json
-custom_blocked_tags.json
-sensitive_blur_prefs.json
-video_playback_progress.json
-source_sessions.v1
 
 # Android Gradle reports and generated artifacts
 /android/build/

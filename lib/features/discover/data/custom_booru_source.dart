@@ -196,6 +196,11 @@ class CustomBooruFeedSource extends FeedSource {
   String get key => 'custom:${config.id}';
 
   @override
+  String get requestSiteKey =>
+      Uri.tryParse('https://${config.host}')?.host.replaceFirst(RegExp(r'^www\.'), '') ??
+      super.requestSiteKey;
+
+  @override
   String get displayName =>
       config.name.trim().isNotEmpty ? config.name.trim() : id.label;
 
@@ -302,32 +307,9 @@ class CustomBooruFeedSource extends FeedSource {
     }
   }
 
-  Uri _buildRequestUri({required String host, String? cursor}) {
-    final normalizedTags = tags.trim();
-    return switch (config.type) {
-      CustomSourceType.moebooru => Uri.https(host, '/post.json', {
-          'api_version': '2',
-          'include_tags': '1',
-          'limit': '$limit',
-          'page': '${int.tryParse(cursor ?? '') ?? 1}',
-          if (normalizedTags.isNotEmpty) 'tags': normalizedTags,
-        }),
-      CustomSourceType.danbooru => Uri.https(host, '/posts.json', {
-          'limit': '$limit',
-          'page': '${int.tryParse(cursor ?? '') ?? 1}',
-          if (normalizedTags.isNotEmpty) 'tags': normalizedTags,
-        }),
-      CustomSourceType.gelbooru => Uri.https(host, '/index.php', {
-          'page': 'dapi',
-          's': 'post',
-          'q': 'index',
-          'json': '1',
-          'limit': '$limit',
-          'pid': '${int.tryParse(cursor ?? '') ?? 0}',
-          if (normalizedTags.isNotEmpty) 'tags': normalizedTags,
-        }),
-    };
-  }
+  Uri _buildRequestUri({required String host, String? cursor}) =>
+      buildCustomBooruRequest(
+          host: host, type: config.type, limit: limit, tags: tags, cursor: cursor);
 
   List<dynamic>? _extractPostList(Object? decoded) {
     if (decoded is List) return decoded;
@@ -350,6 +332,40 @@ class CustomBooruFeedSource extends FeedSource {
     return '${page + 1}';
   }
 }
+
+Uri buildCustomBooruRequest({
+  required String host,
+  required CustomSourceType type,
+  required int limit,
+  String tags = '',
+  String? cursor,
+}) {
+  final normalizedTags = tags.trim();
+  return switch (type) {
+    CustomSourceType.moebooru => Uri.https(host, '/post.json', {
+        'api_version': '2',
+        'include_tags': '1',
+        'limit': '$limit',
+        'page': '${int.tryParse(cursor ?? '') ?? 1}',
+        if (normalizedTags.isNotEmpty) 'tags': normalizedTags,
+      }),
+    CustomSourceType.danbooru => Uri.https(host, '/posts.json', {
+        'limit': '$limit',
+        'page': '${int.tryParse(cursor ?? '') ?? 1}',
+        if (normalizedTags.isNotEmpty) 'tags': normalizedTags,
+      }),
+    CustomSourceType.gelbooru => Uri.https(host, '/index.php', {
+        'page': 'dapi',
+        's': 'post',
+        'q': 'index',
+        'json': '1',
+        'limit': '$limit',
+        'pid': '${int.tryParse(cursor ?? '') ?? 0}',
+        if (normalizedTags.isNotEmpty) 'tags': normalizedTags,
+      }),
+};
+  }
+
 
 /// 解析 Moebooru `/post.json`（Yande.re / Konachan / Sakugabooru 等）。
 List<FeedItem> parseCustomMoebooruPosts(
@@ -394,6 +410,7 @@ List<FeedItem> parseCustomMoebooruPosts(
     );
 
     final rating = _parseMoebooruRating(raw['rating']);
+    final published = parseFlexiblePublishedDate(raw['created_at']);
 
     items.add(
       FeedItem(
@@ -411,9 +428,13 @@ List<FeedItem> parseCustomMoebooruPosts(
         authorRole: metadata.authorRole,
         title: metadata.title,
         tags: tags,
-        publishedAt: _parseTimestampOrIso(raw['created_at']),
+        publishedAt: published.date ?? DateTime.now().toUtc(),
+        hasVerifiedPublishedAt: published.date != null,
+        publishedAtDateOnly: published.dateOnly,
         width: _positiveInt(raw['width']),
         height: _positiveInt(raw['height']),
+        durationSeconds:
+            kind == MediaKind.video ? _parseVideoDuration(raw) : null,
       ),
     );
   }
@@ -446,6 +467,7 @@ List<FeedItem> parseCustomDanbooruPosts(
     );
 
     final rating = _parseDanbooruRating(raw['rating']);
+    final published = parseFlexiblePublishedDate(raw['created_at']);
 
     items.add(
       FeedItem(
@@ -463,9 +485,13 @@ List<FeedItem> parseCustomDanbooruPosts(
         authorRole: metadata.authorRole,
         title: metadata.title,
         tags: tags,
-        publishedAt: _parseTimestampOrIso(raw['created_at']),
+        publishedAt: published.date ?? DateTime.now().toUtc(),
+        hasVerifiedPublishedAt: published.date != null,
+        publishedAtDateOnly: published.dateOnly,
         width: _positiveInt(raw['image_width'] ?? raw['width']),
         height: _positiveInt(raw['image_height'] ?? raw['height']),
+        durationSeconds:
+            kind == MediaKind.video ? _parseVideoDuration(raw) : null,
       ),
     );
   }
@@ -518,6 +544,7 @@ List<FeedItem> parseCustomGelbooruPosts(
     );
 
     final rating = _parseGelbooruRating(raw['rating']);
+    final published = parseFlexiblePublishedDate(raw['created_at']);
 
     items.add(
       FeedItem(
@@ -535,9 +562,15 @@ List<FeedItem> parseCustomGelbooruPosts(
         authorRole: metadata.authorRole,
         title: metadata.title,
         tags: tags,
-        publishedAt: _parseTimestampOrIso(raw['change'] ?? raw['created_at']),
+        publishedAt: published.date ??
+            parseFlexiblePublishedDate(raw['change']).date ??
+            DateTime.now().toUtc(),
+        hasVerifiedPublishedAt: published.date != null,
+        publishedAtDateOnly: published.dateOnly,
         width: _positiveInt(raw['width']),
         height: _positiveInt(raw['height']),
+        durationSeconds:
+            kind == MediaKind.video ? _parseVideoDuration(raw) : null,
       ),
     );
   }
@@ -616,31 +649,9 @@ ContentRating _parseGelbooruRating(Object? raw) =>
       _ => ContentRating.sensitive,
     };
 
-DateTime _parseTimestampOrIso(Object? raw) {
-  if (raw is num && raw > 0) {
-    return DateTime.fromMillisecondsSinceEpoch(
-      raw.toInt() * 1000,
-      isUtc: true,
-    );
-  }
-  if (raw is String) {
-    final trimmed = raw.trim();
-    final asInt = int.tryParse(trimmed);
-    if (asInt != null && asInt > 0) {
-      return DateTime.fromMillisecondsSinceEpoch(asInt * 1000, isUtc: true);
-    }
-    return DateTime.tryParse(trimmed)?.toUtc() ?? DateTime.now().toUtc();
-  }
-  return DateTime.now().toUtc();
-}
-
 List<String> _splitTags(Object? raw) {
   if (raw is! String || raw.trim().isEmpty) return const [];
-  return raw
-      .trim()
-      .split(RegExp(r'\s+'))
-      .where((t) => t.isNotEmpty)
-      .toList();
+  return raw.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
 }
 
 String? _normalizeUrl(Object? raw) {
@@ -675,4 +686,12 @@ int? _positiveInt(Object? value) {
     if (parsed != null && parsed > 0) return parsed;
   }
   return null;
+}
+
+int? _parseVideoDuration(Map<String, dynamic> raw) {
+  final mediaAsset = raw['media_asset'];
+  return parseDurationSecondsText(raw['duration']) ??
+      (mediaAsset is Map
+          ? parseDurationSecondsText(mediaAsset['duration'])
+          : null);
 }

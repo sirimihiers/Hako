@@ -177,6 +177,7 @@ List<FeedItem> parseDanbooruPosts(
     );
 
     final rating = _parseRating(raw['rating']);
+    final published = parseFlexiblePublishedDate(raw['created_at']);
 
     items.add(
       FeedItem(
@@ -193,7 +194,9 @@ List<FeedItem> parseDanbooruPosts(
         authorRole: metadata.authorRole,
         title: metadata.title,
         tags: tags,
-        publishedAt: _parseDate(raw['created_at']),
+        publishedAt: published.date ?? DateTime.now().toUtc(),
+        hasVerifiedPublishedAt: published.date != null,
+        publishedAtDateOnly: published.dateOnly,
         width: _positiveInt(raw['image_width']),
         height: _positiveInt(raw['image_height']),
         durationSeconds:
@@ -264,13 +267,6 @@ ContentRating _parseRating(Object? raw) => switch (raw?.toString()) {
       _ => ContentRating.sensitive,
     };
 
-DateTime _parseDate(Object? raw) {
-  if (raw is String) {
-    return DateTime.tryParse(raw)?.toUtc() ?? DateTime.now().toUtc();
-  }
-  return DateTime.now().toUtc();
-}
-
 List<String> _splitTags(Object? raw) {
   if (raw is! String || raw.trim().isEmpty) return const [];
   return raw.trim().split(RegExp(r'\s+')).where((t) => t.isNotEmpty).toList();
@@ -290,11 +286,7 @@ int? _positiveInt(Object? value) {
 
 int? _parseDurationSeconds(Map<String, dynamic> raw) {
   final mediaAsset = raw['media_asset'];
-  final value =
-      mediaAsset is Map<String, dynamic> ? mediaAsset['duration'] : null;
-  if (value is num && value.isFinite && value > 0) {
-    final rounded = value.round();
-    return rounded > 0 ? rounded : 1;
-  }
-  return null;
+  return mediaAsset is Map
+      ? parseDurationSecondsText(mediaAsset['duration'])
+      : null;
 }

@@ -18,6 +18,7 @@ import '../../shared/filters/source_picker.dart';
 import '../../shared/filters/tag_chip.dart';
 import '../../shared/glass_top_bar.dart';
 import '../../shared/media/channel_media_detail.dart';
+import '../../shared/media/translation_scope.dart';
 
 enum LabPreviewState {
   ready('就绪'),
@@ -55,6 +56,18 @@ class _LabFailingSource extends FeedSource {
   }
 }
 
+class _LabTranslation extends DetailTranslationController {
+  @override
+  bool get enabled => true;
+
+  @override
+  int get revision => 0;
+
+  @override
+  Future<List<String>> translate(List<String> texts, String target) async =>
+      [for (final text in texts) '[$target] $text'];
+}
+
 /// A standalone preview. Nothing here instantiates the production shell,
 /// feed controllers, database or account adapters.
 class HakoComponentLab extends StatefulWidget {
@@ -65,6 +78,7 @@ class HakoComponentLab extends StatefulWidget {
 }
 
 class _HakoComponentLabState extends State<HakoComponentLab> {
+  final _translation = _LabTranslation();
   bool _dark = false;
   double _width = 390;
   double _textScale = 1;
@@ -90,6 +104,7 @@ class _HakoComponentLabState extends State<HakoComponentLab> {
 
   @override
   void dispose() {
+    _translation.dispose();
     _labTagController.dispose();
     _failureController.dispose();
     super.dispose();
@@ -103,6 +118,10 @@ class _HakoComponentLabState extends State<HakoComponentLab> {
       theme: HakoTheme.build(Brightness.light),
       darkTheme: HakoTheme.build(Brightness.dark),
       themeMode: _dark ? ThemeMode.dark : ThemeMode.light,
+      builder: (_, child) => DetailTranslationHost(
+        controller: _translation,
+        child: child!,
+      ),
       home: Builder(builder: _buildLab),
     );
   }
@@ -535,6 +554,7 @@ class _HakoComponentLabState extends State<HakoComponentLab> {
         sourceLabel: 'Fixture',
         pageUrl: 'https://fixture.invalid/lab/detail',
         title: '详情动作布局样例',
+        publishedAtText: '2026-03-14',
         tags: const ['sample', 'offline'],
         preview: const ColoredBox(
           color: Color(0xFF49626C),

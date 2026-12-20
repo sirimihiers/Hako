@@ -1,4 +1,4 @@
-/// 保存视频失败。[message] 是直接显示给用户的原因。
+/// 保存视频失败。[message] 是直接显示给 yuu 看的原因。
 class VideoDownloadException implements Exception {
   const VideoDownloadException(this.message);
 

@@ -215,7 +215,10 @@ List<FeedItem> parseBrowseResults(
         ? null
         : (thumbs.first as Map<String, dynamic>)['src'] as String?;
     final author = raw['author'] as Map<String, dynamic>?;
-    final publishedSeconds = int.tryParse('${raw['published_time'] ?? ''}');
+    final published = parseFlexiblePublishedDate(raw['published_time']);
+    final rawTitle = (raw['title'] as String?)?.trim();
+    final title =
+        (rawTitle == null || rawTitle.isEmpty) ? null : rawTitle;
 
     items.add(
       FeedItem(
@@ -232,13 +235,12 @@ List<FeedItem> parseBrowseResults(
         authorName: author?['username'] as String? ?? '',
         authorAvatarUrl: AvatarSource.deviantArt.read(author?['usericon']),
         tags: [tag],
-        publishedAt: publishedSeconds == null
-            ? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true)
-            : DateTime.fromMillisecondsSinceEpoch(
-                publishedSeconds * 1000,
-                isUtc: true,
-              ),
-        title: raw['title'] as String?,
+        publishedAt: published.date ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+        hasVerifiedPublishedAt: published.date != null,
+        publishedAtDateOnly: published.dateOnly,
+        title: title,
+        rawTitle: title,
         width: (content?['width'] as num?)?.toInt(),
         height: (content?['height'] as num?)?.toInt(),
       ),

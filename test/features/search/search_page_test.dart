@@ -905,7 +905,7 @@ void main() {
       'genre': '3DCG',
     });
 
-    expect(find.text('Hanime1 在当前搜索或分类下未返回作品。'), findsOneWidget);
+    expect(find.text('当前分类暂无结果。'), findsOneWidget);
     expect(find.byTooltip(NsfwFilter.sfwOnly.tooltip), findsOneWidget);
 
     await tap(filter);

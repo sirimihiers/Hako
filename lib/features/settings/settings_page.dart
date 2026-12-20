@@ -12,6 +12,7 @@ import '../../shared/glass_top_bar.dart';
 import '../../shared/incognito_preference.dart';
 import '../../shared/network_proxy.dart';
 import '../../shared/theme_mode_preference.dart';
+import '../../shared/title_display_preference.dart';
 import '../browser/browser_page.dart';
 import '../browser/browser_privacy_actions.dart';
 import '../browser/browser_start_preference.dart';
@@ -22,6 +23,8 @@ import '../discover/sources_store.dart';
 import '../saved/data/browse_history_store.dart';
 import '../saved/data/saved_database.dart';
 import '../saved/data/saved_repository.dart';
+import '../translation/translation_service.dart';
+import '../translation/translation_settings_page.dart';
 import '../video/hanime_video_stream.dart';
 import 'about_page.dart';
 import 'app_lock_settings_page.dart';
@@ -48,6 +51,8 @@ class SettingsPage extends StatefulWidget {
     this.privacyPreference,
     this.browseHistoryStore,
     this.themeModePreference,
+    this.titleDisplayPreference,
+    this.translationSettings,
     this.browserStartPreference,
     this.appLockPreference,
     this.incognitoPreference,
@@ -82,6 +87,10 @@ class SettingsPage extends StatefulWidget {
 
   /// 默认与 HakoApp 共用一份设备偏好。
   final ThemeModePreference? themeModePreference;
+
+  /// 作品标题显示模板偏好；默认与全局共享实例共用。
+  final TitleDisplayPreference? titleDisplayPreference;
+  final TranslationSettings? translationSettings;
   final BrowserStartPreference? browserStartPreference;
 
   /// 测试可注入独立应用锁偏好；不传则使用全局共享实例。
@@ -108,6 +117,8 @@ class _SettingsPageState extends State<SettingsPage> {
   late final BrowseHistoryStore _browseHistory;
   ThemeModePreference get _themeMode =>
       widget.themeModePreference ?? ThemeModePreference.shared;
+  TitleDisplayPreference get _titleDisplay =>
+      widget.titleDisplayPreference ?? TitleDisplayPreference.shared;
   late final AppLockPreference _appLock =
       widget.appLockPreference ?? AppLockPreference.shared;
   late final IncognitoPreference _incognito =
@@ -648,6 +659,59 @@ class _SettingsPageState extends State<SettingsPage> {
         },
       );
 
+  Future<void> _chooseTitleTemplate() async {
+    final choice = await showDialog<TitleDisplayTemplate>(
+      context: context,
+      builder: (dialogContext) {
+        final isCupertino = isCupertinoPlatform(dialogContext);
+        final current = _titleDisplay.template;
+        return AlertDialog.adaptive(
+          surfaceTintColor: Colors.transparent,
+          scrollable: true,
+          title: const Text('Hanime1 标题模板'),
+          content: Padding(
+            padding: EdgeInsets.only(top: isCupertino ? 8 : 0),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (var i = 0;
+                    i < TitleDisplayTemplate.values.length;
+                    i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  _TitleTemplateOption(
+                    template: TitleDisplayTemplate.values[i],
+                    selected: TitleDisplayTemplate.values[i] == current,
+                    onTap: () => Navigator.of(dialogContext)
+                        .pop(TitleDisplayTemplate.values[i]),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            buildAdaptiveDialogAction(
+              dialogContext,
+              label: '取消',
+              onPressed: () => Navigator.of(dialogContext).pop(),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || choice == null) return;
+    try {
+      await _titleDisplay.setTemplate(choice);
+    } on Exception {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('标题模板未保存，请重试。')),
+        );
+    }
+  }
+
   Widget _sourcesCard() => SettingsCard(
         code: 'Sources.',
         title: '内容来源',
@@ -666,6 +730,21 @@ class _SettingsPageState extends State<SettingsPage> {
               subtitle: '已启用 ${_sourcesStore.prefs.enabledCount} 项',
               trailing: const Icon(Icons.chevron_right),
               onTap: _openSources,
+            ),
+          ),
+          SettingsRow(
+            icon: Icons.translate,
+            title: '作品显示与翻译',
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => TranslationSettingsPage(
+                  settings:
+                      widget.translationSettings ?? TranslationSettings.shared,
+                  titles: _titleDisplay,
+                  chooseTitle: _chooseTitleTemplate,
+                ),
+              ),
             ),
           ),
           SettingsRow(
@@ -774,7 +853,6 @@ class _SettingsPageState extends State<SettingsPage> {
             builder: (context, _) => SettingsSwitchRow(
               icon: Icons.visibility_off_outlined,
               title: '多任务预览遮罩',
-              subtitle: '后台切换时隐藏画面',
               value: privacy.enabled,
               onChanged: (value) => _setTaskPreviewCover(privacy, value),
             ),
@@ -1020,14 +1098,6 @@ class _SafetySettingsPageState extends State<SafetySettingsPage> {
                           fontWeight: FontWeight.w600,
                         ),
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '默认隐藏成人内容，点击顶栏眼睛按钮切换模式。',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          height: 1.35,
-                        ),
-                      ),
                       const SizedBox(height: 8),
                       Wrap(
                         spacing: 8,
@@ -1048,7 +1118,6 @@ class _SafetySettingsPageState extends State<SafetySettingsPage> {
                         ? Icons.blur_on_outlined
                         : Icons.blur_off_outlined,
                     title: '敏感 / NSFW 缩略图模糊',
-                    subtitle: blurEnabled ? '点按后揭开' : '已关闭，直接显示',
                     value: blurEnabled,
                     onChanged: _setBlurEnabled,
                   ),
@@ -1097,14 +1166,6 @@ class _SafetySettingsPageState extends State<SafetySettingsPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        '添加个人屏蔽标签（忽略大小写与前导 #），仅本地生效。',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                          height: 1.35,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
                       Row(
                         children: [
                           Expanded(
@@ -1120,7 +1181,7 @@ class _SafetySettingsPageState extends State<SafetySettingsPage> {
                               onTapOutside: (_) =>
                                   FocusManager.instance.primaryFocus?.unfocus(),
                               decoration: InputDecoration(
-                                hintText: '输入个人屏蔽标签，如 gore / spoiler',
+                                hintText: '输入要屏蔽的标签',
                                 hintStyle: channelMono(context, size: 12),
                                 filled: true,
                                 fillColor: isDark
@@ -1251,7 +1312,7 @@ class _SafetySettingsPageState extends State<SafetySettingsPage> {
                 ),
               ],
             ),
-            const SettingsNote('不记录历史、观看进度与近期搜索标签，已有数据保留。'),
+            const SettingsNote('不记录历史与观看进度；已有数据保留。'),
           ],
         ),
       ],
@@ -1506,7 +1567,6 @@ class _ContentBlockSection extends StatelessWidget {
                 SettingsSwitchRow(
                   icon: iconFor(group),
                   title: group.title,
-                  subtitle: group.description,
                   value: store.isGroupBlocked(group),
                   onChanged: (value) => store.setGroupBlocked(group, value),
                 ),
@@ -1595,6 +1655,102 @@ class _CustomTagChip extends StatelessWidget {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// 标题显示模板选择弹窗中的单个选项卡片。
+class _TitleTemplateOption extends StatelessWidget {
+  const _TitleTemplateOption({
+    required this.template,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final TitleDisplayTemplate template;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final isDark = theme.brightness == Brightness.dark;
+    final isCupertino = isCupertinoPlatform(context);
+    final activeColor =
+        isDark ? HakoColors.accentLight : HakoColors.accentTextOnLight;
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected
+            ? channelAccent.withValues(alpha: isDark ? 0.16 : 0.10)
+            : (isDark
+                ? Colors.white.withValues(alpha: 0.04)
+                : const Color(0xFFF6F7F8)),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(HakoRadius.control),
+          side: BorderSide(
+            color: selected
+                ? channelAccent.withValues(alpha: isDark ? 0.45 : 0.35)
+                : channelCardBorder(theme.brightness),
+            width: HakoSpacing.hairline,
+          ),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          splashFactory: isCupertino ? NoSplash.splashFactory : null,
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: HakoInteraction.minTapTarget,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 10,
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          template.label,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight:
+                                selected ? FontWeight.w700 : FontWeight.w600,
+                            color: selected ? activeColor : null,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          template.description,
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Icon(
+                    selected
+                        ? Icons.check_circle_rounded
+                        : Icons.radio_button_unchecked,
+                    size: HakoInteraction.actionIcon,
+                    color: selected
+                        ? activeColor
+                        : theme.colorScheme.onSurfaceVariant,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }

@@ -236,6 +236,38 @@ void main() {
     expect(result, isNot(contains('private')));
     expect(result, isNot(contains('credential')));
     expect(result, isNot(contains('HTTP 799')));
+
+    final hanimeVerifyExport = formatFeedDiagnosticExport([
+      FeedDiagnosticEntry(
+        time: DateTime.utc(2026),
+        sourceLabel: 'Hanime1',
+        operation: '发现 · 第一页',
+        statusLabel: '站点要求手动验证',
+        elapsedMs: 88,
+        httpStatus: 403,
+        isFailure: true,
+      ),
+      FeedDiagnosticEntry(
+        time: DateTime.utc(2026),
+        sourceLabel: 'Hanime1 · 在线书签',
+        operation: '搜索 · 重试',
+        statusLabel: '站点要求手动验证',
+        elapsedMs: 99,
+        httpStatus: 503,
+        isFailure: true,
+      ),
+    ]);
+    expect(
+      hanimeVerifyExport,
+      contains('ERROR | Hanime1 | 发现 · 第一页 | 站点要求手动验证 | 88 ms | HTTP 403'),
+    );
+    expect(
+      hanimeVerifyExport,
+      contains(
+          'ERROR | Hanime1 · 在线书签 | 搜索 · 重试 | 站点要求手动验证 | 99 ms | HTTP 503'),
+    );
+    expect(hanimeVerifyExport, isNot(contains('未知结果')));
+    expect(hanimeVerifyExport, isNot(contains('未知来源')));
   });
 
   testWidgets('passes UTF-8 as a bounded typed byte payload to native save',

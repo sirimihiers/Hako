@@ -48,6 +48,7 @@ class DiscoverFeedCoordinator extends ChangeNotifier {
     FeedController? controller,
     this.sourcesStore,
     this.customBlockedTagsStore,
+    NsfwFilter? initialNsfwFilter,
     ValueNotifier<DiscoverFilterCriteria>? filterCriteria,
     this.onResetScroll,
     FeedController Function(DiscoverBrowseState state, String? tagOverride)?
@@ -56,6 +57,9 @@ class DiscoverFeedCoordinator extends ChangeNotifier {
   })  : ownsController = controller == null,
         _filterCriteria = filterCriteria,
         _controllerFactory = controllerFactory {
+    if (initialNsfwFilter != null) {
+      _browseState = _browseState.copyWith(nsfwFilter: initialNsfwFilter);
+    }
     final initialCriteria = _filterCriteria?.value;
     if (initialCriteria != null && initialCriteria.isNotEmpty) {
       _browseState = _browseState.withCriteria(initialCriteria);
@@ -793,6 +797,7 @@ class DiscoverFeedCoordinator extends ChangeNotifier {
     // FeedController.dispose 会统一调用各来源的 source.dispose() 取消在途请求。
     return FeedController(
       sources: configured,
+      requestQueue: store?.requestQueue,
       diagnosticLog: FeedDiagnosticLog.shared,
       diagnosticContext: FeedDiagnosticContext.discover,
       diagnosticFilter: () => _browseState.nsfwFilter,

@@ -8,6 +8,7 @@ import 'data/feed_diagnostic_log.dart';
 import 'data/online_feed_nsfw.dart';
 import 'model/feed_item.dart';
 import 'model/source_capabilities.dart';
+import 'source_request_queue.dart';
 
 /// 合并多个频道的结果，并独立跟踪各频道的请求、分页和错误。
 class FeedController extends ChangeNotifier {
@@ -20,10 +21,12 @@ class FeedController extends ChangeNotifier {
     this.diagnosticContext = FeedDiagnosticContext.discover,
     this.diagnosticFilter,
     CustomBlockedTagsStore? customBlockedTagsStore,
+    SourceRequestQueue? requestQueue,
   })  : preserveSingleSourceOrder = preserveSingleSourceOrder ||
             (sources.length == 1 &&
                 sources.single.capabilities.requiresSourceOrder),
         sources = List.unmodifiable(sources),
+        _requestQueue = requestQueue ?? SourceRequestQueue(),
         _customBlockedTagsStore = customBlockedTagsStore {
     for (final source in sources) {
       _feeds.putIfAbsent(source.key, () => _SourceFeed(source));
@@ -33,6 +36,7 @@ class FeedController extends ChangeNotifier {
     unawaited(_customBlockedTagsStore?.load());
   }
 
+  final SourceRequestQueue _requestQueue;
   final List<FeedSource> sources;
   final ContentRules rules;
   final bool preserveSingleSourceOrder;
@@ -336,7 +340,7 @@ class FeedController extends ChangeNotifier {
     if (_disposed || batch == null || !batch.finished) return;
     _stagedRefresh = null;
     for (final entry in batch.pages.entries) {
-      _acceptPage(entry.key, entry.value, replace: true);
+      _acceptPage(entry.key, entry.value, cursor: null);
     }
     for (final entry in batch.failures.entries) {
       entry.key.failure = entry.value;
@@ -350,7 +354,11 @@ class FeedController extends ChangeNotifier {
     if (_disposed || batch == null) return;
     _stagedRefresh = null;
     for (final feed in batch.started) {
-      if (feed.active?.batch == batch) feed.active = null;
+      if (feed.active?.batch == batch) {
+        final active = feed.active;
+        feed.active = null;
+        active?.scheduled?.cancel();
+      }
       // A canceled replacement may have changed opaque source cursor state.
       // The existing cards remain valid; another first-page fetch gets a fresh cursor.
       feed.nextCursor = null;
@@ -462,6 +470,7 @@ class FeedController extends ChangeNotifier {
         pending.add(active.completion.future);
         continue;
       }
+      active?.scheduled?.cancel();
       final request = _PageRequest(cursor, batch);
       batch?.started.add(feed);
       feed.active = request;
@@ -497,7 +506,12 @@ class FeedController extends ChangeNotifier {
     }
     try {
       if (_disposed || feed.active != request) return;
-      final page = await feed.source.fetchPage(cursor: request.cursor);
+      final scheduled = request.scheduled = _requestQueue.schedule(
+        feed.source.requestSiteKey,
+        () => feed.source.fetchPage(cursor: request.cursor),
+        abort: feed.source.cancelActiveRequests,
+      );
+      final page = await scheduled.result;
       if (_disposed || feed.active != request) return;
       final batch = request.batch;
       if (batch != null) {
@@ -505,10 +519,13 @@ class FeedController extends ChangeNotifier {
         batch.pages[feed] = page;
         _recordStagedReview(feed, page);
       } else {
-        _acceptPage(feed, page, replace: request.cursor == null);
+        _acceptPage(feed, page, cursor: request.cursor);
         _rebuildMergedItems();
       }
-      if (diagnosticLog != null) {
+      if (page.partialFailure case final failure?) {
+        record(FeedDiagnosticLog.failureLabel(failure),
+            code: failure.httpStatus, count: page.items.length, failure: true);
+      } else if (diagnosticLog != null) {
         final filter = diagnosticFilter?.call() ?? NsfwFilter.sfwOnly;
         final status = switch (page.availability) {
           FeedAvailability.incomplete => '仅获得部分结果',
@@ -526,6 +543,8 @@ class FeedController extends ChangeNotifier {
             count: page.items.length,
             level: warning ? FeedDiagnosticLevel.warning : null);
       }
+    } on SourceRequestCancelled {
+      // Cancelation is not a site failure.
     } catch (error) {
       if (_disposed || feed.active != request) return;
       final failure = _SourceFailure(
@@ -563,8 +582,9 @@ class FeedController extends ChangeNotifier {
     }
   }
 
-  void _acceptPage(_SourceFeed feed, FeedPage page, {required bool replace}) {
-    if (replace) {
+  void _acceptPage(_SourceFeed feed, FeedPage page, {required String? cursor}) {
+    final failure = page.partialFailure;
+    if (cursor == null && failure == null) {
       feed.items.clear();
       feed.detached.clear();
       feed.pending.clear();
@@ -590,7 +610,7 @@ class FeedController extends ChangeNotifier {
       }
     }
     feed.nextCursor = page.nextCursor;
-    feed.failure = null;
+    feed.failure = failure == null ? null : _SourceFailure(cursor, failure);
     feed.hasLoaded = true;
   }
 
@@ -664,6 +684,9 @@ class FeedController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final feed in _feeds.values) {
+      feed.active?.scheduled?.cancel(abort: false);
+    }
     for (final source in sources) {
       source.dispose();
     }
@@ -749,6 +772,7 @@ class _PageRequest {
   final String? cursor;
   final _StagedRefresh? batch;
   final Completer<void> completion = Completer<void>();
+  SourceRequest<FeedPage>? scheduled;
 }
 
 class _SourceFailure {

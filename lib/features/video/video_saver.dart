@@ -35,6 +35,10 @@ class VideoSaver {
     void Function(VideoDownloadProgress progress)? onProgress,
     VideoDownloadCancelToken? cancelToken,
     bool Function()? canAccess,
+    Uri? transferUrl,
+    bool Function(Uri uri)? allowedDownloadUri,
+    bool? expectHls,
+    Future<FeedItem> Function()? revalidate,
   }) async {
     if (item.kind != MediaKind.video) {
       throw ArgumentError.value(item.kind, 'item.kind', '只能保存视频条目');
@@ -53,8 +57,10 @@ class VideoSaver {
     final downloaded = await VideoDownloader(
       client: _client,
       tempDirectory: repository.tempDirectory,
+      allowedDownloadUri: allowedDownloadUri,
+      expectHls: expectHls,
     ).download(
-      Uri.parse(item.mediaUrl),
+      transferUrl ?? Uri.parse(item.mediaUrl),
       headers: headers,
       onProgress: onProgress,
       cancelToken: cancelToken,
@@ -63,6 +69,17 @@ class VideoSaver {
       _checkAccess(item, canAccess);
       final thumbnail = await _fetchThumbnail(item.thumbnailUrl, headers);
       _checkAccess(item, canAccess);
+      if (revalidate != null) {
+        final fresh = await revalidate();
+        if (fresh.mediaUrl != item.mediaUrl ||
+            fresh.id != item.id ||
+            fresh.source != item.source ||
+            fresh.pageUrl != item.pageUrl) {
+          throw const VideoDownloadException('作品已变化，请重新选择。');
+        }
+        item = fresh;
+        _checkAccess(item, canAccess);
+      }
       return await repository.saveFile(
         item: item,
         file: downloaded.file,

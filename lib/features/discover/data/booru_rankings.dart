@@ -113,6 +113,11 @@ class BooruRankingFeedSource extends FeedSource {
   SourceId get id => ranking.sourceId;
   @override
   String get key => ranking.key;
+
+  @override
+  String get requestSiteKey =>
+      Uri.tryParse('https://${ranking.host}')?.host.replaceFirst(RegExp(r'^www\.'), '') ??
+      super.requestSiteKey;
   @override
   String get displayName => ranking.label;
 

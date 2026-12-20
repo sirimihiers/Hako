@@ -15,8 +15,10 @@ import '../../discover/discover_tag_query.dart';
 import '../../discover/feed_channel_card.dart';
 import '../../discover/feed_controller.dart';
 import '../../discover/feed_source_failures.dart';
+import '../../discover/hanime_verification_page.dart';
 import '../../discover/model/feed_item.dart';
 import '../widgets/search_chrome.dart';
+import 'facets/hanime_facet.dart';
 import 'facets/online_source_facet.dart';
 import 'online_item_actions.dart';
 import 'online_search_session.dart';
@@ -35,6 +37,7 @@ class OnlineSearchView extends StatefulWidget {
     required this.onOpenPixivLogin,
     required this.onOpenBrowser,
     required this.onOpenSources,
+    this.onVerifyHanime,
   });
 
   final OnlineFacetHost host;
@@ -47,6 +50,7 @@ class OnlineSearchView extends StatefulWidget {
   final VoidCallback? onOpenPixivLogin;
   final VoidCallback? onOpenBrowser;
   final VoidCallback? onOpenSources;
+  final HanimeVerificationRunner? onVerifyHanime;
 
   @override
   State<OnlineSearchView> createState() => _OnlineSearchViewState();
@@ -54,6 +58,48 @@ class OnlineSearchView extends StatefulWidget {
 
 class _OnlineSearchViewState extends State<OnlineSearchView> {
   final GlobalKey _filterBarKey = GlobalKey();
+  final HanimeVerificationTracker _hanimeVerification =
+      HanimeVerificationTracker();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.session.reference.addListener(_onSessionReferenceChanged);
+  }
+
+  @override
+  void didUpdateWidget(OnlineSearchView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.session.reference != widget.session.reference) {
+      oldWidget.session.reference.removeListener(_onSessionReferenceChanged);
+      widget.session.reference.addListener(_onSessionReferenceChanged);
+    }
+    _hanimeVerification.prune(widget.session.controller);
+  }
+
+  @override
+  void dispose() {
+    widget.session.reference.removeListener(_onSessionReferenceChanged);
+    super.dispose();
+  }
+
+  void _onSessionReferenceChanged() {
+    _hanimeVerification.prune(widget.session.controller);
+  }
+
+  Future<void> _verifyHanime(
+    FeedController controller, {
+    Set<String>? sourceKeys,
+  }) =>
+      _hanimeVerification.verify(
+        context: context,
+        controller: controller,
+        currentController: () => widget.session.controller,
+        isMounted: () => mounted,
+        onStateChanged: () => setState(() {}),
+        runner: widget.onVerifyHanime,
+        sourceKeys: sourceKeys,
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -179,6 +225,12 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
             ? _buildSynonymMappingHint(controller.sources, onlineQuery)
             : null;
         final showFilterBar = hasSearchSession && hasSources;
+        final failedWithoutResults = controller.errors.isNotEmpty &&
+            filtered.isEmpty &&
+            controller.sources
+                .every((s) => controller.errors.containsKey(s.key));
+        final postVerificationFailedKeys =
+            _hanimeVerification.activeFailedKeys(controller);
         final scrollView = CustomScrollView(
           key: const PageStorageKey('search-online'),
           controller: scroll,
@@ -210,6 +262,8 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
                   controller: controller,
                   prefs: host.sourcesStore?.prefs,
                   onOpenPixivLogin: onOpenPixivLogin ?? onOpenBrowser,
+                  onVerifyHanime: () => _verifyHanime(controller),
+                  postVerificationFailedKeys: postVerificationFailedKeys,
                 ),
               ),
             if (!hasSearchSession)
@@ -224,16 +278,34 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
               SliverToBoxAdapter(
                 child: _buildNoSourcesCard(context),
               )
-            else if (controller.isLoading && filtered.isEmpty)
+            else if (controller.isLoading &&
+                filtered.isEmpty &&
+                !failedWithoutResults)
               const SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(child: CircularProgressIndicator.adaptive()),
+              )
+            else if (emptyOwner case final HanimeFacet hanimeOwner)
+              SliverToBoxAdapter(
+                child: hanimeOwner.buildEmptyState(
+                  host,
+                  onVerify: () {
+                    final key = hanimeOwner.emptySourceKey(host);
+                    _verifyHanime(
+                      controller,
+                      sourceKeys: key == null ? null : {key},
+                    );
+                  },
+                  postVerificationFailed: postVerificationFailedKeys.contains(
+                    hanimeOwner.emptySourceKey(host),
+                  ),
+                ),
               )
             else if (emptyOwner != null)
               SliverToBoxAdapter(
                 child: emptyOwner.buildEmptyState(host),
               )
-            else if (filtered.isEmpty)
+            else if (filtered.isEmpty && !failedWithoutResults)
               SliverToBoxAdapter(
                 child: _buildNoMatchCard(context, controller),
               )
@@ -393,27 +465,61 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
     required bool hasVisibleItems,
     Set<String>? sourceKeys,
   }) {
-    if (controller.isLoading) {
-      return hasVisibleItems
-          ? const Padding(
-              padding: EdgeInsets.all(16),
-              child: Center(child: CircularProgressIndicator.adaptive()),
-            )
-          : const SizedBox(height: 16);
+    final scopedErrors = [
+      for (final entry in controller.errors.entries)
+        if (sourceKeys == null || sourceKeys.contains(entry.key)) entry.key,
+    ];
+    final retrying = scopedErrors.any(controller.isSourceLoading);
+    final hasPaginationErrors = hasVisibleItems && scopedErrors.isNotEmpty;
+    final failureBar = hasPaginationErrors
+        ? FeedPaginationFailureBar(
+            controller: controller,
+            prefs: widget.host.sourcesStore?.prefs,
+            sourceKeys: sourceKeys,
+            onVerifyHanime: () =>
+                _verifyHanime(controller, sourceKeys: sourceKeys),
+            postVerificationFailedKeys:
+                _hanimeVerification.activeFailedKeys(controller),
+          )
+        : null;
+    if (controller.isLoading && !retrying) {
+      if (!hasVisibleItems) return const SizedBox(height: 16);
+      const spinner = Padding(
+        padding: EdgeInsets.all(16),
+        child: Center(child: CircularProgressIndicator.adaptive()),
+      );
+      return failureBar == null
+          ? spinner
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [failureBar, spinner],
+            );
     }
     if (!controller.hasMoreForSources(sourceKeys)) {
-      return const SizedBox(height: 16);
+      return failureBar ?? const SizedBox(height: 16);
     }
-    return Padding(
+    final loadMoreButton = Padding(
       padding: const EdgeInsets.all(16),
       child: Center(
-        child: OutlinedButton(
-          style: channelSecondaryButtonStyle(context, accent: true),
-          onPressed: () => controller.loadMoreForSources(sourceKeys),
-          child: const Text('加载更多'),
+        child: Visibility(
+          visible: !retrying,
+          maintainSize: true,
+          maintainState: true,
+          maintainAnimation: true,
+          child: OutlinedButton(
+            style: channelSecondaryButtonStyle(context, accent: true),
+            onPressed: () => controller.loadMoreForSources(sourceKeys),
+            child: const Text('加载更多'),
+          ),
         ),
       ),
     );
+    return failureBar == null
+        ? loadMoreButton
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [failureBar, loadMoreButton],
+          );
   }
 
   static String? _buildSynonymMappingHint(

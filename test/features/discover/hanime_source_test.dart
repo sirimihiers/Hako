@@ -42,6 +42,7 @@ String _watchPage(
   String id,
   List<String> tags, {
   bool hasAnimationCategory = true,
+  String genre = '2D動畫',
 }) {
   final tagLinks = tags.map((tag) => '''
     <div class="single-video-tag">
@@ -50,7 +51,7 @@ String _watchPage(
     ''').join();
   final category = hasAnimationCategory
       ? '''<div class="video-description-panel">
-             <a href="/search?genre=2D動畫">2D動畫</a>
+             <a href="/search?genre=${Uri.encodeQueryComponent(genre)}">$genre</a>
            </div>'''
       : '';
   return '''
@@ -162,8 +163,8 @@ void main() {
     expect(withAuxiliary?.item.rating, ContentRating.adult);
     expect(withAuxiliary?.item.tags, ['animation', '3DCG']);
 
-    final hybrid25dAdult = parseHanimeDetailWithQualities(
-        html([hybrid], ['騎乘位', '巨乳']), '123');
+    final hybrid25dAdult =
+        parseHanimeDetailWithQualities(html([hybrid], ['騎乘位', '巨乳']), '123');
     expect(hybrid25dAdult?.item.rating, ContentRating.adult);
     expect(hybrid25dAdult?.item.hasExplicitAdultRating, isFalse);
     expect(hybrid25dAdult?.item.tags, ['騎乘位', '巨乳', '2.5D']);
@@ -226,7 +227,10 @@ void main() {
       'hasEmbeddedContent': false,
       'tags': [
         {'href': '/search?tags%5B%5D=%E5%B7%A8%E4%B9%B3', 'text': '巨乳'},
-        {'href': '/search?tags%5B%5D=%E9%A8%8E%E4%B9%98%E4%BD%8D', 'text': '#騎乘位 (8)'},
+        {
+          'href': '/search?tags%5B%5D=%E9%A8%8E%E4%B9%98%E4%BD%8D',
+          'text': '#騎乘位 (8)'
+        },
         for (final text in iconNoise) {'href': '#', 'text': text},
         {'href': '/search?tags%5B%5D=remove', 'text': 'remove'},
       ],
@@ -552,11 +556,11 @@ void main() {
       ((_) => throw TimeoutException(sentinel), HanimeFeedFailureKind.timeout),
       (
         (_) => throw http.ClientException(sentinel),
-        HanimeFeedFailureKind.connection
+        HanimeFeedFailureKind.transport
       ),
       (
         (_) => _html('<title>Just a Moment</title><p>$sentinel</p>'),
-        HanimeFeedFailureKind.accessDenied
+        HanimeFeedFailureKind.verificationRequired
       ),
       (
         (_) => _html('<main>$sentinel</main>'),
@@ -575,6 +579,42 @@ void main() {
             .having((e) => e.message, 'message', isNot(contains(sentinel)))
             .having(
                 (e) => e.displayMessage, 'display', isNot(contains(sentinel)))),
+      );
+    }
+  });
+
+  test('设备离线与 TLS 传输失败保持独立分类且不泄露异常正文', () async {
+    const sentinel = 'PRIVATE_TRANSPORT_TOKEN';
+    final cases = <(
+      FutureOr<http.Response> Function(http.Request),
+      HanimeFeedFailureKind,
+      String,
+    )>[
+      (
+        (_) => throw SocketException(sentinel),
+        HanimeFeedFailureKind.offline,
+        '设备当前离线',
+      ),
+      (
+        (_) => throw HandshakeException(sentinel),
+        HanimeFeedFailureKind.transport,
+        'TLS/代理/传输失败',
+      ),
+      (
+        (_) => throw TlsException(sentinel),
+        HanimeFeedFailureKind.transport,
+        'TLS/代理/传输失败',
+      ),
+    ];
+    for (final (respond, expected, displayText) in cases) {
+      final client = MockClient((request) async => respond(request));
+      addTearDown(client.close);
+      await expectLater(
+        HanimeFeedSource(client: client).fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expected)
+            .having((e) => e.displayMessage, 'display', contains(displayText))
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))),
       );
     }
   });
@@ -783,7 +823,8 @@ void main() {
         HanimeFeedCache(resolveFile: () async => file, maxEntries: 2);
     await reopened.load();
     expect(reopened.read('hanime:2', genre: HanimeGenre.mmd), isNotNull);
-    expect(reopened.read('hanime:3', genre: HanimeGenre.animation2d), isNotNull);
+    expect(
+        reopened.read('hanime:3', genre: HanimeGenre.animation2d), isNotNull);
   });
 
   test('HanimeFeedSource 分类命中缓存复用且对在途详情去重', () async {
@@ -812,8 +853,8 @@ void main() {
     final sourceB = HanimeFeedSource(
       client: client,
       cache: cache,
-      browseOptions:
-          HanimeBrowseOptions(sort: HanimeSort.daily, genres: [HanimeGenre.animation2d]),
+      browseOptions: HanimeBrowseOptions(
+          sort: HanimeSort.daily, genres: [HanimeGenre.animation2d]),
     );
     final pending = sourceA.fetchPage();
     await Future<void>.delayed(Duration.zero);
@@ -844,7 +885,8 @@ void main() {
       if (request.url.queryParameters['v'] == '802') {
         await gate.future;
       }
-      return _html(_watchPage(request.url.queryParameters['v']!, ['animation']));
+      return _html(
+          _watchPage(request.url.queryParameters['v']!, ['animation']));
     });
     addTearDown(client.close);
     final dir = await Directory.systemTemp.createTemp('hanime_inflight_test_');
@@ -867,5 +909,546 @@ void main() {
     final second = await secondFuture;
     expect(second.items.single.id, 'hanime:802');
     expect(watchHits, 2);
+  });
+
+  test('正常目录和详情附带 Cloudflare 脚本时仍可解析，明确验证优先', () {
+    const script =
+        '<script src="/cdn-cgi/challenge-platform/scripts/jsd/main.js"></script>';
+    const listing = '<div class="content-padding-new">'
+        '<div class="horizontal-card"><a href="/watch?v=123">作品</a></div>'
+        '</div>$script';
+    expect(parseHanimeCards(listing, 1).cards.single.id, '123');
+    final detail = _watchPage('123', ['animation', '2D動畫']);
+    expect(parseHanimeDetailWithQualities('$detail$script', '123'), isNotNull);
+    expect(
+        isHanimeChallengePage(
+            '$listing<script src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>'),
+        isFalse);
+    expect(isHanimeChallengePage('$listing<form id="challenge-form"></form>'),
+        isTrue);
+    expect(isHanimeChallengePage('<title>Just a moment...</title>$listing'),
+        isTrue);
+  });
+
+  test('isHanimeChallengePage 精确识别 Cloudflare 验证标记且不误判普通页面', () {
+    expect(isHanimeChallengePage(''), isFalse);
+    expect(
+        isHanimeChallengePage('<main>PRIVATE_RESPONSE_TOKEN</main>'), isFalse);
+    expect(
+        isHanimeChallengePage(
+            '<html><body>Unexpected watch markup</body></html>'),
+        isFalse);
+    expect(isHanimeChallengePage(_watchPage('123', ['animation', '2D動畫'])),
+        isFalse);
+
+    expect(isHanimeChallengePage('<form id="challenge-form"></form>'), isTrue);
+    expect(
+        isHanimeChallengePage('<div id="cf-challenge-running"></div>'), isTrue);
+    expect(isHanimeChallengePage('<div class="cf-turnstile"></div>'), isTrue);
+    expect(isHanimeChallengePage('<title>Just a moment...</title>'), isTrue);
+    expect(
+        isHanimeChallengePage(
+            '<script src="/cdn-cgi/challenge-platform/h/g/orchestrate"></script>'),
+        isTrue);
+    expect(isHanimeChallengePage('<div class="cf-challenge">checking</div>'),
+        isTrue);
+  });
+
+  test('列表与详情响应按验证头、验证页和普通 403/503 精确分类，不泄露正文', () async {
+    const sentinel = 'PRIVATE_CHALLENGE_SECRET';
+    final cases = <(
+      FutureOr<http.Response> Function(http.Request),
+      HanimeFeedFailureKind,
+      int?,
+    )>[
+      (
+        (_) => http.Response(sentinel, 403,
+            headers: {'cf-mitigated': 'challenge'}),
+        HanimeFeedFailureKind.verificationRequired,
+        403,
+      ),
+      (
+        (_) => http.Response(sentinel, 503,
+            headers: {'CF-Mitigated': 'challenge'}),
+        HanimeFeedFailureKind.verificationRequired,
+        503,
+      ),
+      (
+        (_) => http.Response(
+              '<div class="cf-turnstile">$sentinel</div>',
+              403,
+              headers: {'content-type': 'text/html; charset=utf-8'},
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        403,
+      ),
+      (
+        (_) => http.Response(
+              '<script src="/cdn-cgi/challenge-platform/foo"></script>$sentinel',
+              503,
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        503,
+      ),
+      (
+        (_) => _html('<div id="cf-challenge-running">$sentinel</div>'),
+        HanimeFeedFailureKind.verificationRequired,
+        null,
+      ),
+      (
+        (_) => http.Response(sentinel, 403,
+            headers: {'content-type': 'application/json'}),
+        HanimeFeedFailureKind.accessDenied,
+        403,
+      ),
+      (
+        (_) => http.Response('<html><body>$sentinel</body></html>', 403,
+            headers: {'content-type': 'text/html'}),
+        HanimeFeedFailureKind.accessDenied,
+        403,
+      ),
+      (
+        (_) => http.Response('<html><body>$sentinel</body></html>', 503,
+            headers: {'content-type': 'text/html'}),
+        HanimeFeedFailureKind.pageUnavailable,
+        503,
+      ),
+    ];
+    for (final (respond, expectedKind, expectedStatus) in cases) {
+      final client = MockClient((request) async => respond(request));
+      addTearDown(client.close);
+      final source = HanimeFeedSource(client: client);
+      await expectLater(
+        source.fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expectedKind)
+            .having((e) => e.httpStatus, 'httpStatus', expectedStatus)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.listing)
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))
+            .having(
+                (e) => e.displayMessage, 'display', isNot(contains(sentinel)))),
+      );
+    }
+
+    // 403 读取错误正文流异常时降级回原 403 accessDenied，不误报也不泄露。
+    final brokenStreamClient =
+        MockClient.streaming((request, bodyStream) async {
+      return http.StreamedResponse(
+        Stream<List<int>>.error(StateError('stream broken $sentinel')),
+        403,
+        headers: {'content-type': 'text/html'},
+      );
+    });
+    addTearDown(brokenStreamClient.close);
+    await expectLater(
+      HanimeFeedSource(client: brokenStreamClient).fetchPage(),
+      throwsA(isA<HanimeFeedFailure>()
+          .having((e) => e.hanimeKind, 'hanimeKind',
+              HanimeFeedFailureKind.accessDenied)
+          .having((e) => e.httpStatus, 'httpStatus', 403)
+          .having((e) => e.message, 'message', isNot(contains(sentinel)))),
+    );
+  });
+
+  test('详情全为 verificationRequired 时合并保留验证分类并区分同/异状态码', () async {
+    const index = '<div class="content-padding">'
+        '<div class="horizontal-card"><a href="/watch?v=123">A</a></div>'
+        '<div class="horizontal-card"><a href="/watch?v=124">B</a></div></div>';
+    for (final sameStatus in [true, false]) {
+      final client = MockClient((request) async {
+        if (request.url.path == '/search') return _html(index);
+        final isB = request.url.queryParameters['v'] == '124';
+        return http.Response(
+          '<form id="challenge-form">PRIVATE_PAYLOAD</form>',
+          sameStatus || !isB ? 403 : 503,
+          headers: {'content-type': 'text/html'},
+        );
+      });
+      addTearDown(client.close);
+      await expectLater(
+        HanimeFeedSource(client: client).fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind',
+                HanimeFeedFailureKind.verificationRequired)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.details)
+            .having(
+                (e) => e.httpStatus, 'httpStatus', sameStatus ? 403 : null)),
+      );
+    }
+  });
+
+  test('在线书签模式跳过单条 404/410，但保留 403/验证页/429/超时/网络失败并标记部分结果', () async {
+    const sentinel = 'BOOKMARK_PRIVATE_PAYLOAD';
+    // 1. 404 + 正常作品 -> 跳过 404，返回正常条目，不标 incomplete。
+    final partial404 = MockClient((request) async {
+      final id = request.url.queryParameters['v'];
+      if (id == '123') return http.Response('Gone', 404);
+      return _html(_watchPage('124', ['animation', '2D動畫']));
+    });
+    addTearDown(partial404.close);
+    final okPage = await HanimeFeedSource(
+      client: partial404,
+      bookmarks: const ['123', '124'],
+    ).fetchPage();
+    expect(okPage.items.map((e) => e.id), ['hanime:124']);
+    expect(okPage.availability, isNull);
+
+    // 2. 部分成功 + 真实失败 -> 保留成功条目且标记 incomplete。
+    final partialFail = MockClient((request) async {
+      final id = request.url.queryParameters['v'];
+      if (id == '123') {
+        return http.Response(
+          '<div class="cf-turnstile">$sentinel</div>',
+          403,
+          headers: {'content-type': 'text/html'},
+        );
+      }
+      return _html(_watchPage('124', ['animation', '2D動畫']));
+    });
+    addTearDown(partialFail.close);
+    final incompletePage = await HanimeFeedSource(
+      client: partialFail,
+      bookmarks: const ['123', '124'],
+    ).fetchPage();
+    expect(incompletePage.items.map((e) => e.id), ['hanime:124']);
+    expect(incompletePage.availability, FeedAvailability.incomplete);
+
+    // 3. 全失败 -> 不再吞掉非 403 失败，准确向上抛出对应分类与脱敏文案。
+    final fullFailureCases = <(
+      FutureOr<http.Response> Function(http.Request),
+      HanimeFeedFailureKind,
+      int?,
+    )>[
+      (
+        (_) => http.Response(sentinel, 403,
+            headers: {'content-type': 'text/plain'}),
+        HanimeFeedFailureKind.accessDenied,
+        403,
+      ),
+      (
+        (_) => http.Response(
+              '<title>Just a moment...</title>$sentinel',
+              503,
+              headers: {'content-type': 'text/html'},
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        503,
+      ),
+      (
+        (_) => http.Response(sentinel, 429),
+        HanimeFeedFailureKind.rateLimited,
+        429,
+      ),
+      (
+        (_) => throw TimeoutException(sentinel),
+        HanimeFeedFailureKind.timeout,
+        null,
+      ),
+      (
+        (_) => throw http.ClientException(sentinel),
+        HanimeFeedFailureKind.transport,
+        null,
+      ),
+      (
+        (_) => _html('<html><body>$sentinel</body></html>'),
+        HanimeFeedFailureKind.pageFormat,
+        null,
+      ),
+    ];
+    for (final (respond, expectedKind, expectedStatus) in fullFailureCases) {
+      final client = MockClient((request) async => respond(request));
+      addTearDown(client.close);
+      await expectLater(
+        HanimeFeedSource(client: client, bookmarks: const ['123']).fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expectedKind)
+            .having((e) => e.httpStatus, 'httpStatus', expectedStatus)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.details)
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))),
+      );
+    }
+  });
+
+  test('fetchPage 首批详情全因阻塞性错误失败时立即停止拉取后续批次并抛出对应错误', () async {
+    const sentinel = 'BLOCKING_DETAIL_SECRET';
+    const index = '''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=101">A</a></div>
+  <div class="horizontal-card"><a href="/watch?v=102">B</a></div>
+  <div class="horizontal-card"><a href="/watch?v=103">C</a></div>
+  <div class="horizontal-card"><a href="/watch?v=104">D</a></div>
+</div>
+''';
+    final cases = <(
+      FutureOr<http.Response> Function(http.Request),
+      HanimeFeedFailureKind,
+      int?,
+      List<String>,
+    )>[
+      (
+        (_) => http.Response(
+              '<div class="cf-turnstile">$sentinel</div>',
+              403,
+              headers: {'content-type': 'text/html; charset=utf-8'},
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        403,
+        ['101', '102'],
+      ),
+      (
+        (_) => http.Response(
+              sentinel,
+              503,
+              headers: {'cf-mitigated': 'challenge'},
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        503,
+        ['101', '102'],
+      ),
+      (
+        (_) => http.Response(
+              sentinel,
+              403,
+              headers: {'content-type': 'text/plain'},
+            ),
+        HanimeFeedFailureKind.accessDenied,
+        403,
+        ['101', '102'],
+      ),
+      (
+        (_) => http.Response(sentinel, 429),
+        HanimeFeedFailureKind.rateLimited,
+        429,
+        ['101', '102'],
+      ),
+      // 对照组：普通 503 非阻塞错误会继续尝试第二批候选。
+      (
+        (_) => http.Response(
+              sentinel,
+              503,
+              headers: {'content-type': 'text/plain'},
+            ),
+        HanimeFeedFailureKind.pageUnavailable,
+        503,
+        ['101', '102', '103', '104'],
+      ),
+    ];
+
+    for (final (respond, expectedKind, expectedStatus, expectedWatched)
+        in cases) {
+      final watchedIds = <String>[];
+      final client = MockClient((request) async {
+        if (request.url.path == '/search') return _html(index);
+        expect(request.url.path, '/watch');
+        watchedIds.add(request.url.queryParameters['v']!);
+        return respond(request);
+      });
+      addTearDown(client.close);
+      final source = HanimeFeedSource(
+        client: client,
+        pageSize: 2,
+        detailConcurrency: 2,
+      );
+
+      await expectLater(
+        source.fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expectedKind)
+            .having((e) => e.httpStatus, 'httpStatus', expectedStatus)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.details)
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))
+            .having(
+                (e) => e.displayMessage, 'display', isNot(contains(sentinel)))),
+      );
+      expect(watchedIds, unorderedEquals(expectedWatched));
+    }
+  });
+
+  test('部分核验成功后限流或验证立即停派，原游标仅手动重试', () async {
+    for (final verification in [true, false]) {
+      var blocked = true;
+      final seen = <String>[];
+      final client = MockClient((request) async {
+        final id = request.url.queryParameters['v']!;
+        seen.add(id);
+        if (id == '102' && blocked) {
+          return verification
+              ? http.Response('<form id="challenge-form"></form>', 403,
+                  headers: {'content-type': 'text/html'})
+              : http.Response('', 429);
+        }
+        return _html(_watchPage(id, ['animation', 'music']));
+      });
+      final source = HanimeFeedSource(
+          client: client,
+          bookmarks: const ['101', '102', '103', '104'],
+          detailConcurrency: 1);
+      final controller = FeedController(sources: [source]);
+      addTearDown(client.close);
+      addTearDown(controller.dispose);
+      await controller.refresh();
+      expect(controller.allAllowedItems.map((e) => e.id), ['hanime:101']);
+      expect(
+          (controller.errors[source.key] as HanimeFeedFailure).hanimeKind,
+          verification
+              ? HanimeFeedFailureKind.verificationRequired
+              : HanimeFeedFailureKind.rateLimited);
+      await controller.loadMore();
+      expect(seen, ['101', '102']);
+      blocked = false;
+      await controller.retrySource(source.key);
+      expect(seen, ['101', '102', '101', '102', '103', '104']);
+      expect(controller.errors, isEmpty);
+      expect(controller.allAllowedItems, hasLength(4));
+    }
+  });
+
+  test('多分类 _fetchUnion 在全部失败且命中限流/手动验证时立即抛出，普通 403 仍可触达后续分类', () async {
+    const sentinel = 'UNION_BLOCKING_SECRET';
+    final options = HanimeBrowseOptions(
+      sort: HanimeSort.latest,
+      genres: const [
+        HanimeGenre.cg3d,
+        HanimeGenre.animation2d,
+        HanimeGenre.mmd,
+      ],
+    );
+    expect(options.isUnion, isTrue);
+
+    final listingCases = <(
+      FutureOr<http.Response> Function(),
+      HanimeFeedFailureKind,
+      int?,
+    )>[
+      (
+        () => http.Response(sentinel, 429),
+        HanimeFeedFailureKind.rateLimited,
+        429,
+      ),
+      (
+        () => http.Response(
+              '<title>Just a moment...</title>$sentinel',
+              403,
+              headers: {'content-type': 'text/html'},
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        403,
+      ),
+    ];
+
+    for (final (respondBlocking, expectedKind, expectedStatus)
+        in listingCases) {
+      final requestedGenres = <String?>[];
+      final client = MockClient((request) async {
+        expect(request.url.path, '/search');
+        final genre = request.url.queryParameters['genre'];
+        requestedGenres.add(genre);
+        if (genre == '3DCG') return respondBlocking();
+        if (genre == '2D動畫') return http.Response(sentinel, 503);
+        throw StateError('Should not request remaining genre $genre');
+      });
+      addTearDown(client.close);
+      final source = HanimeFeedSource(client: client, browseOptions: options);
+
+      await expectLater(
+        source.fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expectedKind)
+            .having((e) => e.httpStatus, 'httpStatus', expectedStatus)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.listing)
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))
+            .having(
+                (e) => e.displayMessage, 'display', isNot(contains(sentinel)))),
+      );
+      expect(requestedGenres, ['3DCG']);
+    }
+
+    // 详情阶段命中阻塞错误同样立即抛出，不会因第三个分类 hasMore 而返回空页。
+    const detailIndex = '''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=301">A</a></div>
+  <div class="horizontal-card"><a href="/watch?v=302">B</a></div>
+  <div class="horizontal-card"><a href="/watch?v=303">C</a></div>
+</div>
+''';
+    final detailCases = <(
+      FutureOr<http.Response> Function(),
+      HanimeFeedFailureKind,
+      int?,
+    )>[
+      (
+        () => http.Response(
+              '<div class="cf-turnstile">$sentinel</div>',
+              403,
+              headers: {'content-type': 'text/html'},
+            ),
+        HanimeFeedFailureKind.verificationRequired,
+        403,
+      ),
+      (
+        () => http.Response(sentinel, 429),
+        HanimeFeedFailureKind.rateLimited,
+        429,
+      ),
+    ];
+
+    for (final (respondDetail, expectedKind, expectedStatus) in detailCases) {
+      final requestedGenres = <String?>[];
+      final watchedIds = <String>[];
+      final client = MockClient((request) async {
+        if (request.url.path == '/search') {
+          final genre = request.url.queryParameters['genre'];
+          requestedGenres.add(genre);
+          if (genre == '3DCG') return _html(detailIndex);
+          if (genre == '2D動畫') return http.Response(sentinel, 503);
+          throw StateError('Should not request remaining genre $genre');
+        }
+        expect(request.url.path, '/watch');
+        watchedIds.add(request.url.queryParameters['v']!);
+        return respondDetail();
+      });
+      addTearDown(client.close);
+      final source = HanimeFeedSource(client: client, browseOptions: options);
+
+      await expectLater(
+        source.fetchPage(),
+        throwsA(isA<HanimeFeedFailure>()
+            .having((e) => e.hanimeKind, 'hanimeKind', expectedKind)
+            .having((e) => e.httpStatus, 'httpStatus', expectedStatus)
+            .having((e) => e.stage, 'stage', HanimeFeedStage.details)
+            .having((e) => e.message, 'message', isNot(contains(sentinel)))
+            .having(
+                (e) => e.displayMessage, 'display', isNot(contains(sentinel)))),
+      );
+      expect(requestedGenres, ['3DCG']);
+      // union 子源 pageSize 上限为 2，且因阻塞早停不再请求 303。
+      expect(watchedIds, unorderedEquals(['301', '302']));
+    }
+
+    // 对照：列表遇到普通 403（非手动验证/限流）时继续保留 incomplete 游标触达后续 MMD。
+    final fallbackGenres = <String?>[];
+    final fallbackClient = MockClient((request) async {
+      if (request.url.path == '/search') {
+        final genre = request.url.queryParameters['genre'];
+        fallbackGenres.add(genre);
+        if (genre == 'MMD') {
+          return _html(
+              '<div class="content-padding"><div class="horizontal-card"><a href="/watch?v=399">M</a></div></div>');
+        }
+        return http.Response(sentinel, 403);
+      }
+      return _html(_watchPage('399', ['animation', 'music'], genre: 'MMD'));
+    });
+    addTearDown(fallbackClient.close);
+    final fallbackSource =
+        HanimeFeedSource(client: fallbackClient, browseOptions: options);
+    final first = await fallbackSource.fetchPage();
+    expect(first.items, isEmpty);
+    expect(first.availability, FeedAvailability.incomplete);
+    expect(first.nextCursor, isNotNull);
+    expect(fallbackGenres, ['3DCG', '2D動畫']);
+    final second = await fallbackSource.fetchPage(cursor: first.nextCursor);
+    expect(second.items.map((i) => i.id), ['hanime:399']);
+    expect(fallbackGenres, ['3DCG', '2D動畫', 'MMD']);
   });
 }

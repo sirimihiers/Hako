@@ -10,14 +10,7 @@ import 'content_rules.dart';
 import 'feed_source.dart';
 import 'metadata_url.dart';
 import 'pixiv_feed_sources.dart'
-    show
-        pixivAuthorAvatarUrl,
-        pixivContentRating,
-        pixivHasConfirmedR18,
-        pixivMasterUrl,
-        pixivProvidedOriginal,
-        pixivWorkPageCount,
-        pixivWorkRestriction;
+    show parsePixivIllustMap, pixivResponseFailure, pixivUserId;
 import 'pixiv_http_bridge.dart';
 import 'pixiv_webview_fetcher.dart';
 
@@ -317,11 +310,12 @@ List<FeedItem> parseXSessionTimelineJson(
     if (tweetId.isEmpty) continue;
 
     final text = ((raw['full_text'] ?? raw['text']) as String? ?? '').trim();
+    final title = text.isEmpty ? null : text;
     final user = raw['user'] is Map ? raw['user'] as Map : const {};
     final screenName =
         (user['screen_name'] as String?)?.trim().isNotEmpty == true
-        ? (user['screen_name'] as String).trim()
-        : artist.identifier;
+            ? (user['screen_name'] as String).trim()
+            : artist.identifier;
     final authorName = (user['name'] as String?)?.trim().isNotEmpty == true
         ? (user['name'] as String).trim()
         : '@$screenName';
@@ -337,7 +331,9 @@ List<FeedItem> parseXSessionTimelineJson(
       screenName,
     }.toList();
     final sensitive = raw['possibly_sensitive'] == true;
-    final publishedAt = _parseDate(raw['created_at'] as String?);
+    final published = parseFlexiblePublishedDate(raw['created_at']);
+    final publishedAt =
+        published.date ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
     final pageUrl = 'https://x.com/$screenName/status/$tweetId';
 
     for (var i = 0; i < mediaList.length; i++) {
@@ -347,9 +343,11 @@ List<FeedItem> parseXSessionTimelineJson(
       final thumb = (m['media_url_https'] as String? ?? '').trim();
       String? mediaUrl;
       var kind = MediaKind.image;
+      int? durationSeconds;
       if (type == 'video' || type == 'animated_gif') {
         kind = MediaKind.video;
         mediaUrl = _bestXVideoUrl(m['video_info']);
+        durationSeconds = _parseXVideoDurationSeconds(m['video_info']);
       } else if (thumb.isNotEmpty) {
         mediaUrl = thumb;
       }
@@ -358,8 +356,8 @@ List<FeedItem> parseXSessionTimelineJson(
       final sizes = m['original_info'] is Map
           ? m['original_info'] as Map
           : (m['sizes'] is Map && (m['sizes'] as Map)['large'] is Map
-                ? (m['sizes'] as Map)['large'] as Map
-                : const {});
+              ? (m['sizes'] as Map)['large'] as Map
+              : const {});
       final width = _asPositiveInt(sizes['width'] ?? sizes['w']);
       final height = _asPositiveInt(sizes['height'] ?? sizes['h']);
 
@@ -374,12 +372,16 @@ List<FeedItem> parseXSessionTimelineJson(
           pageUrl: pageUrl,
           authorName: authorName,
           authorAvatarUrl: AvatarSource.x.read(user['profile_image_url_https']),
-          title: text.isEmpty ? null : text,
+          title: title,
+          rawTitle: title,
           tags: tags,
           rating: sensitive ? ContentRating.sensitive : ContentRating.general,
           publishedAt: publishedAt,
+          hasVerifiedPublishedAt: published.date != null,
+          publishedAtDateOnly: published.dateOnly,
           width: width,
           height: height,
+          durationSeconds: durationSeconds,
         ),
       );
     }
@@ -411,6 +413,27 @@ String? _bestXVideoUrl(Object? videoInfo) {
   return bestUrl;
 }
 
+int? _parseXVideoDurationSeconds(Object? videoInfo) {
+  if (videoInfo is! Map) return null;
+  final millis = _asFiniteDouble(videoInfo['duration_millis']);
+  if (millis != null && millis > 0) {
+    return parseDurationSecondsText(millis / 1000.0);
+  }
+  return parseDurationSecondsText(videoInfo['duration']);
+}
+
+double? _asFiniteDouble(Object? raw) {
+  if (raw is num) {
+    final value = raw.toDouble();
+    return value.isFinite ? value : null;
+  }
+  if (raw is String) {
+    final value = double.tryParse(raw.trim());
+    return value != null && value.isFinite ? value : null;
+  }
+  return null;
+}
+
 /// 解析 RSSHub / Nitter 输出的 RSS 2.0 / Atom XML 中的图片与视频动态。
 List<FeedItem> parseXRssFeed(String xml, {required FollowedArtist artist}) {
   final itemPattern = RegExp(
@@ -434,16 +457,20 @@ List<FeedItem> parseXRssFeed(String xml, {required FollowedArtist artist}) {
   var index = 0;
   for (final match in itemPattern.allMatches(xml)) {
     final block = match.group(1) ?? '';
-    final rawTitle = _xmlTagText(block, 'title');
+    final rawXmlTitle = _xmlTagText(block, 'title');
     final rawLink = _xmlTagText(block, 'link').isNotEmpty
         ? _xmlTagText(block, 'link')
         : _xmlAttr(block, 'link', 'href');
     final rawDesc = _xmlTagText(block, 'description').isNotEmpty
         ? _xmlTagText(block, 'description')
         : _xmlTagText(block, 'content');
-    final rawDate = _xmlTagText(block, 'pubDate').isNotEmpty
-        ? _xmlTagText(block, 'pubDate')
-        : _xmlTagText(block, 'updated');
+    final pubDate = _xmlTagText(block, 'pubDate');
+    final publishedText = _xmlTagText(block, 'published');
+    final rawDate = pubDate.isNotEmpty
+        ? pubDate
+        : (publishedText.isNotEmpty
+            ? publishedText
+            : _xmlTagText(block, 'updated'));
     final rawGuid = _xmlTagText(block, 'guid').isNotEmpty
         ? _xmlTagText(block, 'guid')
         : _xmlTagText(block, 'id');
@@ -470,23 +497,25 @@ List<FeedItem> parseXRssFeed(String xml, {required FollowedArtist artist}) {
     }
     for (final m in enclosurePattern.allMatches(block)) {
       final url = m.group(1) ?? '';
-      final isVid =
-          url.toLowerCase().contains('.mp4') ||
+      final isVid = url.toLowerCase().contains('.mp4') ||
           url.toLowerCase().contains('.m3u8');
       addMedia(url, isVid ? MediaKind.video : MediaKind.image);
     }
 
     if (mediaCandidates.isEmpty) continue;
 
-    final title = _stripHtml(_unescapeXml(rawTitle)).trim();
+    final titleText = _stripHtml(_unescapeXml(rawXmlTitle)).trim();
+    final title = titleText.isNotEmpty ? titleText : null;
     final plainDesc = _stripHtml(decodedDesc).trim();
     final tags = <String>{
-      ...ContentRules.hashtagsIn('$title $plainDesc'),
+      ...ContentRules.hashtagsIn('$titleText $plainDesc'),
       artist.identifier,
     }.toList();
     final pageUrl = rawLink.startsWith('http') ? rawLink : artist.profileUrl;
     final idSeed = rawGuid.isNotEmpty ? rawGuid : '$pageUrl#$index';
-    final publishedAt = _parseDate(rawDate);
+    final published = parseFlexiblePublishedDate(rawDate);
+    final publishedAt =
+        published.date ?? DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
 
     for (var i = 0; i < mediaCandidates.length; i++) {
       final (mediaUrl, kind) = mediaCandidates[i];
@@ -500,10 +529,15 @@ List<FeedItem> parseXRssFeed(String xml, {required FollowedArtist artist}) {
           thumbnailUrl: kind == MediaKind.image ? mediaUrl : null,
           pageUrl: pageUrl,
           authorName: artist.name,
-          title: title.isNotEmpty ? title : null,
+          description:
+              plainDesc.isEmpty || plainDesc == title ? null : plainDesc,
+          title: title,
+          rawTitle: title,
           tags: tags,
           rating: ContentRating.general,
           publishedAt: publishedAt,
+          hasVerifiedPublishedAt: published.date != null,
+          publishedAtDateOnly: published.dateOnly,
         ),
       );
     }
@@ -520,17 +554,22 @@ class PixivArtistFeedSource extends FeedSource {
     this.limit = 20,
     http.Client? client,
     PixivHttpBridge? bridge,
-  }) : _bridge =
-           bridge ??
-           PixivHttpBridge(
-             client: client,
-             defaultWebViewFetch: defaultPixivWebFetch,
-           );
+  })  : assert(limit > 0),
+        _ownsBridge = bridge == null,
+        _bridge = bridge ??
+            PixivHttpBridge(
+              client: client,
+              defaultWebViewFetch: defaultPixivWebFetch,
+            );
 
   final FollowedArtist artist;
   final String pixivCookie;
   final int limit;
   final PixivHttpBridge _bridge;
+  final bool _ownsBridge;
+  List<String>? _workIds;
+  int _generation = 0;
+  bool _disposed = false;
 
   @override
   SourceId get id => SourceId.custom;
@@ -544,212 +583,162 @@ class PixivArtistFeedSource extends FeedSource {
   @override
   SourceCapabilities get capabilities => const SourceCapabilities(
         presentation: SourcePresentation.social,
-        paginationMode: SourcePaginationMode.none,
+        paginationMode: SourcePaginationMode.offset,
         authKind: SourceAuthKind.inAppCookieSession,
         supportsInAppLoginRecovery: true,
         supportsLazyOriginalResolution: true,
         requiresMediaReferer: true,
       );
 
-  bool get _hasSession => extractCookieValue(pixivCookie, 'phpsessid') != null;
+  static const _invalid = FeedSourceException(
+    'Pixiv 返回格式异常',
+    failureKind: FeedFailureKind.parseError,
+  );
+
+  @override
+  void invalidateCache() {
+    _generation++;
+    _workIds = null;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    invalidateCache();
+    if (_ownsBridge) _bridge.close();
+  }
+
+  Future<Map> _get(String suffix) async {
+    final PixivHttpResponse response;
+    try {
+      response = await _bridge.get(
+        '/ajax/user/${artist.identifier}/profile/$suffix',
+        cookie: pixivCookie,
+        referer: artist.profileUrl,
+      );
+    } on TimeoutException {
+      throw const FeedSourceException(
+        'Pixiv 画师作品读取超时，请重试。',
+        failureKind: FeedFailureKind.timeout,
+      );
+    } catch (_) {
+      throw const FeedSourceException(
+        '无法连接 Pixiv，请检查网络。',
+        failureKind: FeedFailureKind.network,
+      );
+    }
+    if (!response.isOk) {
+      throw pixivResponseFailure(response, label: 'Pixiv 画师作品');
+    }
+    final decoded = jsonDecode(response.body);
+    if (decoded is! Map) throw _invalid;
+    if (decoded['error'] == true) {
+      final message = decoded['message'];
+      if (message is String &&
+          RegExp(r'登录|登入|ログイン|log\s*in|sign\s*in', caseSensitive: false)
+              .hasMatch(message)) {
+        throw const FeedSourceException(
+          'Pixiv 登录态已失效，请在内置网页重新登录并同步。',
+          failureKind: FeedFailureKind.authExpired,
+        );
+      }
+      throw const FeedSourceException('Pixiv 暂时无法读取该画师作品。');
+    }
+    if (decoded['body'] is! Map) throw _invalid;
+    return decoded;
+  }
+
+  /// 第一次请求固定作品 ID 快照，后续仅取相应切片。新增作品不会挤动旧游标。
+  List<String> _readIds(Map profile) {
+    final body = profile['body'] as Map;
+    final ids = <String>{};
+    if (!body.containsKey('illusts') && !body.containsKey('manga')) {
+      throw _invalid;
+    }
+    for (final key in ['illusts', 'manga']) {
+      if (!body.containsKey(key)) continue;
+      final works = body[key];
+      if (works is List && works.isEmpty) continue;
+      if (works is! Map) throw _invalid;
+      for (final id in works.keys) {
+        if (id is! String || (int.tryParse(id) ?? 0) <= 0) throw _invalid;
+        ids.add(id);
+      }
+    }
+    return ids.toList()..sort((a, b) => int.parse(b).compareTo(int.parse(a)));
+  }
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
-    if (cursor != null && cursor.isNotEmpty) {
-      return const FeedPage(items: []);
-    }
-    if (!_hasSession) {
-      throw FeedSourceException(
-        'Pixiv 画师 #${artist.identifier} 需先在内置网页登录 Pixiv 并同步登录态。',
+    if (_disposed) return const FeedPage(items: []);
+    if (extractCookieValue(pixivCookie, 'phpsessid') == null) {
+      throw const FeedSourceException(
+        '需先在内置网页登录 Pixiv 并同步登录态。',
         notConfigured: true,
       );
     }
-
-    final PixivHttpResponse profileRes;
+    if (pixivUserId(artist.identifier) == null || limit <= 0) throw _invalid;
+    final first = cursor == null || cursor.isEmpty;
+    final generation = first ? ++_generation : _generation;
     try {
-      profileRes = await _bridge.get(
-        '/ajax/user/${artist.identifier}/profile/all',
-        cookie: pixivCookie,
-        referer: artist.profileUrl,
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        '连接 Pixiv 失败：$e',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } catch (e) {
-      throw FeedSourceException(
-        '连接 Pixiv 失败：$e',
-        failureKind: FeedFailureKind.network,
-      );
-    }
-
-    if (profileRes.isAuthFailure) {
-      throw FeedSourceException(
-        'Pixiv 登录态已失效，请在内置网页重新登录。',
-        httpStatus: profileRes.statusCode,
-        failureKind: profileRes.isUnauthorized
-            ? FeedFailureKind.authExpired
-            : FeedFailureKind.accessDenied,
-      );
-    }
-    if (!profileRes.isOk) {
-      throw FeedSourceException(
-        'Pixiv 返回 HTTP ${profileRes.statusCode}',
-        httpStatus: profileRes.statusCode,
-      );
-    }
-
-    final Map<dynamic, dynamic> profileJson;
-    try {
-      final decoded = jsonDecode(profileRes.body);
-      if (decoded is! Map) {
+      if (first) {
+        final profile = await _get('all');
+        if (generation != _generation) return const FeedPage(items: []);
+        _workIds = _readIds(profile);
+      }
+      final ids = _workIds;
+      final offset = first ? 0 : int.tryParse(cursor);
+      if (ids == null || offset == null || offset < 0 || offset > ids.length) {
         throw const FeedSourceException(
-          'Pixiv 返回格式异常',
-          failureKind: FeedFailureKind.parseError,
+          '画师作品列表已更新，请刷新。',
+          failureKind: FeedFailureKind.cursorExpired,
         );
       }
-      profileJson = decoded;
-    } on FeedSourceException {
-      rethrow;
+      if (offset == ids.length) return const FeedPage(items: []);
+      final batch = ids.skip(offset).take(limit).toSet();
+      final query = [
+        for (final id in batch) 'ids[]=${Uri.encodeQueryComponent(id)}',
+        'work_category=illustManga',
+        'is_first_page=${first ? 1 : 0}',
+      ].join('&');
+      final works = await _get('illusts?$query');
+      if (generation != _generation) return const FeedPage(items: []);
+      final values = works['body']['works'];
+      if (values is! Map && !(values is List && values.isEmpty)) throw _invalid;
+      final items =
+          parsePixivUserIllustsJson(works, artist: artist, requestedIds: batch);
+      final next = offset + batch.length;
+      return FeedPage(
+          items: items, nextCursor: next < ids.length ? '$next' : null);
     } on FormatException {
-      throw const FeedSourceException(
-        'Pixiv 返回格式异常',
-        failureKind: FeedFailureKind.parseError,
-      );
+      throw _invalid;
     } on TypeError {
-      throw const FeedSourceException(
-        'Pixiv 返回格式异常',
-        failureKind: FeedFailureKind.parseError,
-      );
-    }
-    final body = profileJson['body'];
-    final illustsMap = body is Map ? body['illusts'] : null;
-    if (illustsMap is! Map || illustsMap.isEmpty) {
-      return const FeedPage(items: []);
-    }
-
-    final ids = illustsMap.keys.map((k) => k.toString()).toList()
-      ..sort((a, b) => (int.tryParse(b) ?? 0).compareTo(int.tryParse(a) ?? 0));
-    final topIds = ids.take(limit).toList();
-
-    final queryPairs = [
-      for (final id in topIds) 'ids[]=${Uri.encodeQueryComponent(id)}',
-      'work_category=illustManga',
-      'is_first_page=1',
-    ].join('&');
-
-    final PixivHttpResponse illustsRes;
-    try {
-      illustsRes = await _bridge.get(
-        '/ajax/user/${artist.identifier}/profile/illusts?$queryPairs',
-        cookie: pixivCookie,
-        referer: artist.profileUrl,
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        '读取 Pixiv 作品列表失败：$e',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } catch (e) {
-      throw FeedSourceException(
-        '读取 Pixiv 作品列表失败：$e',
-        failureKind: FeedFailureKind.network,
-      );
-    }
-    if (illustsRes.isAuthFailure) {
-      throw FeedSourceException(
-        'Pixiv 登录态已失效，请在内置网页重新登录。',
-        httpStatus: illustsRes.statusCode,
-        failureKind: illustsRes.isUnauthorized
-            ? FeedFailureKind.authExpired
-            : FeedFailureKind.accessDenied,
-      );
-    }
-    if (!illustsRes.isOk) {
-      throw FeedSourceException(
-        'Pixiv 作品接口返回 HTTP ${illustsRes.statusCode}',
-        httpStatus: illustsRes.statusCode,
-      );
-    }
-
-    try {
-      final illustsJson = jsonDecode(illustsRes.body);
-      if (illustsJson is! Map) {
-        throw const FeedSourceException(
-          'Pixiv 返回格式异常',
-          failureKind: FeedFailureKind.parseError,
-        );
-      }
-      final items = parsePixivUserIllustsJson(illustsJson, artist: artist);
-      return FeedPage(items: items);
-    } on FeedSourceException {
-      rethrow;
-    } on FormatException {
-      throw const FeedSourceException(
-        'Pixiv 返回格式异常',
-        failureKind: FeedFailureKind.parseError,
-      );
-    } on TypeError {
-      throw const FeedSourceException(
-        'Pixiv 返回格式异常',
-        failureKind: FeedFailureKind.parseError,
-      );
+      throw _invalid;
     }
   }
 }
 
-/// 解析 Pixiv `/ajax/user/<id>/profile/illusts` 响应为 [FeedItem] 列表。
+/// 只接收画师作品清单中请求过的条目，不把其他作者或额外推荐归到当前画师。
 List<FeedItem> parsePixivUserIllustsJson(
   Object? decoded, {
   required FollowedArtist artist,
+  Set<String>? requestedIds,
 }) {
   final body = decoded is Map ? decoded['body'] : null;
   final works = body is Map ? body['works'] : null;
   if (works is! Map) return const [];
 
   final items = <FeedItem>[];
-  for (final raw in works.values) {
+  for (final entry in works.entries) {
+    if (requestedIds != null && !requestedIds.contains(entry.key)) continue;
+    final raw = entry.value;
     if (raw is! Map) continue;
-    final id = (raw['id'] ?? '').toString().trim();
-    final url = (raw['url'] as String? ?? '').trim();
-    final original = pixivProvidedOriginal(raw);
-    if (id.isEmpty || (url.isEmpty && original == null)) continue;
-
-    final title = (raw['title'] as String? ?? '').trim();
-    final userName = (raw['userName'] as String? ?? '').trim();
-    final rawTags = raw['tags'];
-    final tags = rawTags is List
-        ? rawTags
-              .whereType<String>()
-              .map((t) => t.trim())
-              .where((t) => t.isNotEmpty)
-              .toList()
-        : const <String>[];
-    final rating = pixivContentRating(raw, tags: tags);
-
-    items.add(
-      FeedItem(
-        id: 'pixiv:$id',
-        source: SourceId.custom,
-        sourceLabelOverride: 'Pixiv',
-        pixivXRestrict: pixivWorkRestriction(raw),
-        pixivPageCount: pixivWorkPageCount(raw),
-        hasExplicitAdultRating: pixivHasConfirmedR18(raw, tags: tags),
-        kind: MediaKind.image,
-        mediaUrl: original ?? pixivMasterUrl(url),
-        thumbnailUrl: url.isNotEmpty ? url : null,
-        pageUrl: 'https://www.pixiv.net/artworks/$id',
-        authorName: userName.isNotEmpty ? userName : artist.name,
-        authorAvatarUrl: pixivAuthorAvatarUrl(raw),
-        title: title.isNotEmpty ? title : null,
-        tags: tags,
-        rating: rating,
-        publishedAt: _parseDate(raw['createDate'] as String?),
-        width: _asPositiveInt(raw['width']),
-        height: _asPositiveInt(raw['height']),
-      ),
+    final parsed = parsePixivIllustMap(
+      raw,
+      fallbackAuthor: artist.name,
+      profileUserId: pixivUserId(artist.identifier),
     );
+    if (parsed != null && parsed.id == 'pixiv:${entry.key}') items.add(parsed);
   }
   items.sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
   return items;
@@ -789,15 +778,6 @@ String _stripHtml(String raw) => raw
     .replaceAll(RegExp(r'<[^>]+>'), ' ')
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
-
-DateTime _parseDate(String? raw) {
-  if (raw == null || raw.trim().isEmpty) {
-    return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
-  }
-  final iso = DateTime.tryParse(raw.trim());
-  if (iso != null) return iso.toUtc();
-  return DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
-}
 
 int? _asPositiveInt(Object? raw) {
   if (raw is int && raw > 0) return raw;

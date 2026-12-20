@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
@@ -46,7 +47,10 @@ LocalAuthor? localAuthorFor({
   return (host: host, name: name);
 }
 
-class LocalAuthorFollows {
+/// 与历史 host + name 分开存储，绝不按同名推测旧标记的账号归属。
+LocalAuthor stableLocalAuthor(String key) => (host: '#author-id', name: key);
+
+class LocalAuthorFollows extends ChangeNotifier {
   LocalAuthorFollows({required Future<File> Function() resolveFile})
       : _resolveFile = resolveFile;
 
@@ -106,6 +110,6 @@ class LocalAuthorFollows {
       await temporary.rename(file.path);
     });
     _pending = operation.catchError((Object _) {});
-    return operation;
+    return operation.then((_) => notifyListeners());
   }
 }

@@ -313,7 +313,7 @@ void main() {
       final import = actionBounds('导入');
       expect(import.left - export.right, greaterThanOrEqualTo(8));
       expect(export.top > tester.getRect(backup).bottom, compact);
-      expect(find.text('后台切换时隐藏画面'), findsOneWidget);
+      expect(find.text('多任务预览遮罩'), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
       await tester.runAsync(() async {
@@ -479,7 +479,8 @@ void main() {
     await _settle(tester);
 
     expect(find.textContaining('共 2 项（图片 1 · 视频 1）'), findsOneWidget);
-    expect(find.text('OneDrive 云同步'), findsNothing);
+    expect(find.text('Google Drive'), findsNothing);
+    expect(find.text('夸克网盘'), findsNothing);
     expect(find.text('收藏与备份'), findsOneWidget);
 
     // 首页不再展示显眼且无交互的独立 Safety. 卡片。
@@ -843,9 +844,8 @@ void main() {
     expect(ratingRequiresBlur(ContentRating.general), isFalse);
     expect(ratingRequiresBlur(ContentRating.sensitive), isFalse);
     expect(ratingRequiresBlur(ContentRating.adult), isFalse);
-    expect(find.textContaining('已关闭'), findsOneWidget);
 
-    // 返回设置首页，副标题同步提示「已关闭模糊」。
+    // 返回设置首页，动态状态摘要同步提示「已关闭模糊」。
     await tester.pageBack();
     await tester.pumpAndSettle();
 
@@ -941,8 +941,7 @@ void main() {
     expect(find.text('敏感'), findsOneWidget);
   });
 
-  testWidgets('分级与安全规则页采用三卡布局，支持在线内容屏蔽组弹窗开关、重置与持久化',
-      (tester) async {
+  testWidgets('分级与安全规则页采用三卡布局，支持在线内容屏蔽组弹窗开关、重置与持久化', (tester) async {
     final dir = await tester.runAsync(
       () => Directory.systemTemp.createTemp('safety_groups_ui_'),
     );

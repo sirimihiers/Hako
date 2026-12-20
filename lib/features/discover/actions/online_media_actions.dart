@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/channel_style.dart'
@@ -8,10 +9,14 @@ import '../../../shared/image_viewer_page.dart';
 import '../../../shared/local_media_exporter.dart';
 import '../../../shared/media/channel_detail_sheet.dart';
 import '../../../shared/media/channel_media_detail.dart';
+import '../../../shared/title_display_preference.dart';
+import '../../author/author_page.dart';
+import '../../author/author_source.dart';
 import '../../saved/data/browse_history_store.dart';
 import '../../saved/data/saved_repository.dart';
 import '../../video/inline_video_preview.dart';
 import '../../video/online_video.dart';
+import '../../video/playback_diagnostics.dart';
 import '../../video/video_progress_store.dart';
 import '../data/content_rules.dart';
 import '../data/hanime_parser.dart';
@@ -20,6 +25,7 @@ import '../feed_channel_card.dart' show FeedAttribution;
 import '../feed_controller.dart';
 import '../feed_image_preview.dart';
 import '../feed_item_access_guard.dart';
+import '../hanime_verification_page.dart';
 import '../image_saver.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
@@ -29,20 +35,82 @@ import '../sources_store.dart';
 
 /// 一次在线详情会话：统一详情模型，以及弹窗关闭后必须释放的原图焦点。
 class OnlineMediaDetail {
-  const OnlineMediaDetail({required this.detail, this.focus, this.bookmark});
+  const OnlineMediaDetail({
+    required this.detail,
+    this.detailListenable,
+    this.focus,
+    this.bookmark,
+    VoidCallback? onRelease,
+  }) : _onRelease = onRelease;
 
   final ImageBookmark? bookmark;
 
   final ChannelMediaDetail detail;
 
+  /// 详情页打开后由延迟解析更新的详情通知器；静态详情时为 `null`。
+  final ValueListenable<ChannelMediaDetail>? detailListenable;
+
   /// 图片详情期间占用的原图请求焦点；视频详情为 `null`。
   final OriginalImageFocus? focus;
+
+  final VoidCallback? _onRelease;
 
   /// 释放详情期间占用的原图焦点；可重复调用。
   void release() {
     bookmark?.dispose();
     focus?.close();
+    _onRelease?.call();
   }
+}
+
+/// 用最新 [item] 元数据刷新已有 [ChannelMediaDetail] 的标题与核验发布日期。
+ChannelMediaDetail withFormattedDetailMetadata(
+  ChannelMediaDetail current,
+  FeedItem item,
+) {
+  final nextTitle = formatFeedItemTitle(
+    item,
+    template: TitleDisplayPreference.shared.template,
+  );
+  final nextPublishedAt = formatVerifiedPublishedDate(item);
+  if (nextTitle == current.title &&
+      nextPublishedAt == current.publishedAtText &&
+      item.rawTitle == current.rawTitle &&
+      item.description == current.description) {
+    return current;
+  }
+  return ChannelMediaDetail(
+    isVideo: current.isVideo,
+    authorName: current.authorName,
+    isCircle: current.isCircle,
+    authorAvatarUrl: current.authorAvatarUrl,
+    sourceLabel: current.sourceLabel,
+    pageUrl: current.pageUrl,
+    originSourceUrl: current.originSourceUrl,
+    title: nextTitle,
+    rawTitle: item.rawTitle,
+    description: item.description,
+    authorKey: current.authorKey,
+    onOpenAuthor: current.onOpenAuthor,
+    authorStatus: current.authorStatus,
+    publishedAtText: nextPublishedAt,
+    savedAtText: current.savedAtText,
+    tags: current.tags,
+    sensitive: current.sensitive,
+    ratingBadge: current.ratingBadge,
+    preview: current.preview,
+    previewIsPlayer: current.previewIsPlayer,
+    motion: current.motion,
+    useMotionSheet: current.useMotionSheet,
+    footerHint: current.footerHint,
+    onOpenFullImage: current.onOpenFullImage,
+    onPlayVideo: current.onPlayVideo,
+    onTapTag: current.onTapTag,
+    actions: current.actions,
+    customActionsWidget: current.customActionsWidget,
+    wrapContent: current.wrapContent,
+    localFollows: current.localFollows,
+  );
 }
 
 /// 在线 `FeedItem` 的详情、大图、播放、收藏与导出动作。
@@ -56,6 +124,8 @@ class OnlineMediaActions {
     this.sourcesStore,
     this.customBlockedTagsStore,
     this.videoProgressStore,
+    this.onVerify,
+    this.onVerifyHanime,
     this.onPlayVideo,
     this.onSaveImage,
     this.onExportToLocal,
@@ -69,6 +139,8 @@ class OnlineMediaActions {
   final SourcesStore? sourcesStore;
   final CustomBlockedTagsStore? customBlockedTagsStore;
   final VideoProgressStore? videoProgressStore;
+  final Future<bool> Function()? onVerify;
+  final HanimeVerificationRunner? onVerifyHanime;
 
   /// 测试可注入独立历史；不传则写入全局共享实例。
   final BrowseHistoryStore? browseHistoryStore;
@@ -124,6 +196,7 @@ class OnlineMediaActions {
       resumeWithoutPrompt: fromHistory || initialDetail != null,
       initialDetail: initialDetail,
       onPlaybackStarted: () => _recordHistory(item),
+      verifyHanime: onVerifyHanime ?? openHanimeVerification,
     );
   }
 
@@ -315,6 +388,8 @@ class OnlineMediaActions {
         (identical(controller, sourceController) || allows(controller));
     if (!canAccess()) return null;
 
+    var released = false;
+    late final ValueNotifier<ChannelMediaDetail> detailNotifier;
     final isVideo = item.kind == MediaKind.video;
     final messenger = ScaffoldMessenger.maybeOf(context);
     final focus = isVideo ? null : OriginalImageFocus();
@@ -324,6 +399,7 @@ class OnlineMediaActions {
     var videoPlaybackStarted = false;
     String? drawnDetailUrl;
     HanimeDetailWithQualities? resolvedHanimeDetail;
+    var playbackAttempt = 0;
     final imageMotionTag = motionTag;
     var currentPageIndex = 0;
     List<String?>? resolvedPageUrls;
@@ -395,11 +471,23 @@ class OnlineMediaActions {
     var previewIsPlayer = false;
     if (isVideo) {
       final progressKey = VideoProgressKey.forWork(item);
+      final previewAccessChanges = Listenable.merge(
+        [controllerRef, customBlockedTagsStore, contentBlockPreferences],
+      );
+      final verifyInline = onVerify ??
+          (onVerifyHanime == null
+              ? null
+              : () => context.mounted
+                  ? onVerifyHanime!(context)
+                  : Future.value(false));
       if (item.source.usesHanimePlayer) {
         preview = InlineVideoPreview(
+          source: item.source,
           pageUrl: item.pageUrl,
           poster: poster,
           canAccess: canAccess,
+          accessChanges: previewAccessChanges,
+          onVerify: verifyInline,
           progressKey: progressKey,
           progressStore: videoProgressStore,
           onPlaybackStarted: () {
@@ -407,27 +495,41 @@ class OnlineMediaActions {
             _recordHistory(item);
           },
           resolveStreams: () async {
+            final attempt = ++playbackAttempt;
+            resolvedHanimeDetail = null;
             final detail = await resolveHanimeVideoWithQualities(item);
-            if (!context.mounted ||
-                detail == null ||
-                !canAccess() ||
+            if (attempt != playbackAttempt) return const [];
+            if (!context.mounted || detail == null) return const [];
+            if (!canAccess() ||
                 !controller.canDisplayItem(
                   detail.item,
                   nsfwFilter(),
                   additionalTags: detail.item.tags,
                 )) {
-              return const [];
+              throw const PlaybackAccessRevokedException();
             }
             resolvedHanimeDetail = detail;
+            if (!released) {
+              final enriched = detail.item.fillMissingMetadata(item);
+              final next =
+                  withFormattedDetailMetadata(detailNotifier.value, enriched);
+              if (!identical(next, detailNotifier.value)) {
+                detailNotifier.value = next;
+              }
+            }
             return detail.streams;
           },
         );
         previewIsPlayer = true;
       } else if (item.mediaUrl.isNotEmpty) {
         preview = InlineVideoPreview(
+          source: item.source,
           pageUrl: item.pageUrl,
           url: item.mediaUrl,
           poster: poster,
+          canAccess: canAccess,
+          accessChanges: previewAccessChanges,
+          onVerify: verifyInline,
           progressKey: progressKey,
           progressStore: videoProgressStore,
           onPlaybackStarted: () {
@@ -461,17 +563,43 @@ class OnlineMediaActions {
             onSaveImage: onSaveImage,
           );
     final focusOwner = focus;
-    return OnlineMediaDetail(
-      bookmark: bookmark,
-      detail: ChannelMediaDetail(
+    final author = authorIdentityFor(item);
+    final access = author == null
+        ? null
+        : AuthorAccess(
+            author,
+            sourcesStore,
+            controllerRef,
+            () => !released && canAccess(),
+          );
+    detailNotifier = ValueNotifier(
+      ChannelMediaDetail(
+        authorKey: author?.key,
+        authorStatus: access?.status,
+        onOpenAuthor: access == null
+            ? null
+            : () => access.open(
+                  context,
+                  filter: nsfwFilter(),
+                  blockedTags: customBlockedTagsStore,
+                  repository: repository,
+                  progress: videoProgressStore,
+                  history: browseHistoryStore,
+                ),
+        description: item.description,
+        rawTitle: item.rawTitle,
         isVideo: isVideo,
-        authorName: item.displayAuthorName,
+        authorName: author?.name ?? item.displayAuthorName,
         isCircle: item.authorRole == FeedAuthorRole.circle,
         originSourceUrl: item.displayOrigin,
         authorAvatarUrl: item.displayAvatar,
         sourceLabel: item.sourceCaption,
         pageUrl: item.displayPage,
-        title: item.title,
+        title: formatFeedItemTitle(
+          item,
+          template: TitleDisplayPreference.shared.template,
+        ),
+        publishedAtText: formatVerifiedPublishedDate(item),
         tags: item.tags,
         sensitive: ratingRequiresBlur(item.rating),
         ratingBadge: item.rating == ContentRating.adult
@@ -528,7 +656,7 @@ class OnlineMediaActions {
             : null,
         onTapTag: onTapTag,
         customActionsWidget: isVideo
-            ? onlineBookmarkButton(
+            ? onlineVideoAction(
                 item,
                 sourcesStore,
                 customBlockedTagsStore: customBlockedTagsStore,
@@ -560,7 +688,17 @@ class OnlineMediaActions {
               : OriginalImageFocusOwner(focus: focusOwner, child: guarded);
         },
       ),
+    );
+    return OnlineMediaDetail(
+      bookmark: bookmark,
+      detail: detailNotifier.value,
+      detailListenable: detailNotifier,
       focus: focus,
+      onRelease: () {
+        if (released) return;
+        released = true;
+        detailNotifier.dispose();
+      },
     );
   }
 
@@ -582,7 +720,11 @@ class OnlineMediaActions {
     if (session == null) return;
     if (item.kind == MediaKind.image) _recordHistory(item);
     try {
-      await showChannelMediaDetail(context, session.detail);
+      await showChannelMediaDetail(
+        context,
+        session.detail,
+        detailListenable: session.detailListenable,
+      );
     } finally {
       session.release();
     }
@@ -603,6 +745,12 @@ FeedItem _itemWithMediaUrl(FeedItem item, String mediaUrl) => FeedItem(
       publishedAt: item.publishedAt,
       authorAvatarUrl: item.authorAvatarUrl,
       title: item.title,
+      authorId: item.authorId,
+      description: item.description,
+      rawTitle: item.rawTitle,
+      localizedTitle: item.localizedTitle,
+      publishedAtDateOnly: item.publishedAtDateOnly,
+      hasVerifiedPublishedAt: item.hasVerifiedPublishedAt,
       thumbnailUrl: item.thumbnailUrl,
       width: item.width,
       height: item.height,

@@ -119,7 +119,14 @@ class FeedDiagnosticLog extends ChangeNotifier {
 
   static String failureLabel(Object error, {String? fallback}) {
     if (error is FeedSourceException && error.notConfigured) return '未配置来源';
+    if (error is HanimeFeedFailure &&
+        error.hanimeKind == HanimeFeedFailureKind.verificationRequired) {
+      return '站点要求手动验证';
+    }
     final http = error is FeedSourceException ? error.httpStatus : null;
+    if (http == 403 && error is HanimeFeedFailure) {
+      return '${error.phase}访问被拒';
+    }
     if (http == 401) return '需要登录或授权已失效';
     if (http == 403) return '站点拒绝访问';
     if (http == 429) return '请求过于频繁';
@@ -127,9 +134,12 @@ class FeedDiagnosticLog extends ChangeNotifier {
     if (http != null) return '站点返回错误';
     if (error is HanimeFeedFailure) {
       return switch (error.hanimeKind) {
+        HanimeFeedFailureKind.verificationRequired => '站点要求手动验证',
         HanimeFeedFailureKind.accessDenied => '站点拒绝访问或要求验证',
         HanimeFeedFailureKind.rateLimited => '请求过于频繁',
         HanimeFeedFailureKind.timeout => '连接超时',
+        HanimeFeedFailureKind.offline => '设备离线',
+        HanimeFeedFailureKind.transport => 'TLS/代理/传输失败',
         HanimeFeedFailureKind.connection => '网络连接失败',
         HanimeFeedFailureKind.pageFormat => '响应格式异常',
         HanimeFeedFailureKind.pageUnavailable => '站点暂时无响应',

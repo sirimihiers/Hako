@@ -46,9 +46,17 @@ const _statuses = {
   '未配置来源',
   '需要登录或授权已失效',
   '站点拒绝访问',
+  '列表访问被拒',
+  '作品详情访问被拒',
+  '媒体流访问被拒',
+  '暂未起播',
+  '未取得可播放地址',
+  '播放失败',
+  '等待首帧超时',
   '请求过于频繁',
   '站点返回重定向',
   '站点返回错误',
+  '站点要求手动验证',
   '站点拒绝访问或要求验证',
   '连接超时',
   '网络连接失败',
@@ -60,6 +68,9 @@ const _statuses = {
 };
 
 final _operations = <String>{
+  '播放 · 作品详情',
+  '播放 · 媒体流',
+  '播放 · 首帧',
   for (final context in FeedDiagnosticContext.values)
     for (final request in ['第一页', '下一页', '重试', '解析原图'])
       '${context.label} · $request',
