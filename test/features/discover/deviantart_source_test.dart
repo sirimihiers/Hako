@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -7,6 +8,7 @@ import 'package:http/testing.dart';
 import 'package:hako/features/discover/data/deviantart_source.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/source_capabilities.dart';
 
 /// 样例数据按 DeviantArt browse 接口的结构手写，尚未对照真实接口。
 final _browseBody = jsonEncode({
@@ -173,5 +175,38 @@ void main() {
         ),
       ),
     );
+  });
+
+  test('授权或列表请求超时/连接异常时使用固定脱敏文案', () async {
+    const injected = '127.0.0.1:7890 private-contract-token';
+    final cases = <(Object, FeedFailureKind, bool)>[
+      (TimeoutException(injected), FeedFailureKind.timeout, true),
+      (http.ClientException(injected), FeedFailureKind.network, true),
+      (TimeoutException(injected), FeedFailureKind.timeout, false),
+      (http.ClientException(injected), FeedFailureKind.network, false),
+    ];
+    for (final (error, kind, failToken) in cases) {
+      final client = MockClient((request) async {
+        if (request.url.path == '/oauth2/token') {
+          if (failToken) throw error;
+          return http.Response(
+            jsonEncode({'access_token': 'token-1', 'expires_in': 3600}),
+            200,
+          );
+        }
+        throw error;
+      });
+      addTearDown(client.close);
+      await expectLater(
+        _source(client).fetchPage(),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((e) => e.kind, 'kind', kind)
+              .having((e) => e.message, 'message', isNot(contains('127.0.0.1')))
+              .having((e) => e.message, 'message',
+                  isNot(contains('private-contract-token'))),
+        ),
+      );
+    }
   });
 }

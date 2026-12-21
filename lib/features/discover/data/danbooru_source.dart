@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../../../shared/media_headers.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
@@ -105,15 +106,15 @@ class DanbooruFeedSource extends FeedSource {
           'Accept': 'application/json',
           'User-Agent': hakoUserAgent,
         },
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        'Danbooru 连接失败：$e',
+      ).timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        'Danbooru 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (e) {
-      throw FeedSourceException(
-        'Danbooru 连接失败：$e',
+    } catch (_) {
+      throw const FeedSourceException(
+        'Danbooru 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }

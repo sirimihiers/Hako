@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -5,6 +6,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import '../../shared/bounded_http.dart';
 import '../../shared/local_media_exporter.dart';
 import '../../shared/media_headers.dart';
 import '../saved/data/saved_repository.dart';
@@ -185,24 +187,32 @@ class FeedImageSaver {
       throw const ImageDownloadException('图片地址无效。');
     }
 
-    final http.Response response;
+    final http.StreamedResponse response;
     try {
-      response = await _client
-          .get(
-            uri,
-            headers: networkMediaHeaders(
-              mediaUrl: item.mediaUrl,
-              pageUrl: item.pageUrl,
-            ),
-          )
-          .timeout(const Duration(seconds: 30));
-    } on http.ClientException catch (e) {
-      throw ImageDownloadException('连接失败：${e.message}');
-    } on SocketException catch (e) {
-      throw ImageDownloadException('连接失败：${e.message}');
+      final request = http.Request('GET', uri)
+        ..headers.addAll(
+          networkMediaHeaders(
+            mediaUrl: item.mediaUrl,
+            pageUrl: item.pageUrl,
+          ),
+        );
+      response = await sendWithTimeout(
+        _client,
+        request,
+        timeout: const Duration(seconds: 30),
+      );
+    } on TimeoutException {
+      throw const ImageDownloadException('连接超时，请稍后重试。');
+    } on http.ClientException {
+      throw const ImageDownloadException('连接失败，请检查网络后重试。');
+    } on SocketException {
+      throw const ImageDownloadException('连接失败，请检查网络后重试。');
+    } catch (_) {
+      throw const ImageDownloadException('连接失败，请检查网络后重试。');
     }
 
     if (response.statusCode != 200) {
+      discardHttpResponse(response);
       throw ImageDownloadException('下载失败（HTTP ${response.statusCode}）');
     }
 
@@ -211,16 +221,25 @@ class FeedImageSaver {
     final isOctetImage = contentType.startsWith('application/octet-stream') &&
         _imageExts.any(lowerPath.endsWith);
     if (!contentType.startsWith('image/') && !isOctetImage) {
-      throw ImageDownloadException(
-        '返回的不是图片（${contentType.isEmpty ? '未知类型' : contentType}）',
-      );
+      discardHttpResponse(response);
+      throw const ImageDownloadException('返回的不是图片。');
     }
 
-    final bytes = response.bodyBytes;
-    if (bytes.isEmpty) throw const ImageDownloadException('图片文件是空的。');
-    if (bytes.length > maxBytes) {
+    final Uint8List bytes;
+    try {
+      bytes = await readBoundedHttpBytes(
+        response,
+        maxBytes: maxBytes,
+        chunkTimeout: const Duration(seconds: 30),
+      );
+    } on HttpBodyTooLargeException {
       throw const ImageDownloadException('图片超过 40 MB，已跳过。');
+    } on TimeoutException {
+      throw const ImageDownloadException('下载超时，请稍后重试。');
+    } catch (_) {
+      throw const ImageDownloadException('下载失败，请稍后重试。');
     }
+    if (bytes.isEmpty) throw const ImageDownloadException('图片文件是空的。');
 
     checkAccess();
     return repository.save(item: item, bytes: bytes);

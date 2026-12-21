@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -258,6 +259,62 @@ void main() {
 
     final row = (await database.watchActive().first).single;
     expect(File(repository.thumbnailPathOf(row)).existsSync(), isFalse);
+  });
+
+  test('缩略图声明的体积超过上限时不保存缩略图，视频照常保存', () async {
+    final client = MockClient.streaming((request, bodyStream) async {
+      if (request.url.path == '/v/thumb.jpg') {
+        return http.StreamedResponse(
+          const Stream.empty(),
+          200,
+          contentLength: 5 * 1024 * 1024 + 1,
+          headers: {'content-type': 'image/jpeg'},
+        );
+      }
+      final response = routes[request.url.path];
+      if (response == null) {
+        return http.StreamedResponse(const Stream.empty(), 404);
+      }
+      return http.StreamedResponse(
+        Stream.value(response.bodyBytes),
+        response.statusCode,
+        contentLength: response.bodyBytes.length,
+        headers: response.headers,
+      );
+    });
+    addTearDown(client.close);
+
+    final outcome =
+        await VideoSaver(repository: repository, client: client).save(_video());
+
+    expect(outcome, SaveOutcome.saved);
+    final row = (await database.watchActive().first).single;
+    expect(File(repository.filePathOf(row)).existsSync(), isTrue);
+    expect(File(repository.thumbnailPathOf(row)).existsSync(), isFalse);
+  });
+
+  test('缩略图请求超时或异常时静默跳过，不泄露原始异常', () async {
+    final client = MockClient.streaming((request, bodyStream) async {
+      if (request.url.path == '/v/thumb.jpg') {
+        throw TimeoutException('127.0.0.1:7890 private-contract-token');
+      }
+      final response = routes[request.url.path]!;
+      return http.StreamedResponse(
+        Stream.value(response.bodyBytes),
+        response.statusCode,
+        contentLength: response.bodyBytes.length,
+        headers: response.headers,
+      );
+    });
+    addTearDown(client.close);
+
+    final outcome =
+        await VideoSaver(repository: repository, client: client).save(_video());
+
+    expect(outcome, SaveOutcome.saved);
+    final row = (await database.watchActive().first).single;
+    expect(File(repository.thumbnailPathOf(row)).existsSync(), isFalse);
+    expect(row.mediaUrl, _playlistUrl);
   });
 
   test('条目没有缩略图地址时不请求缩略图', () async {

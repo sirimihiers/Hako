@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
+import '../../shared/bounded_http.dart';
 import 'hls_playlist.dart';
 import 'video_download_exception.dart';
 import 'video_link.dart';
@@ -19,6 +20,9 @@ const _maxPlaylistBytes = 2 * 1024 * 1024;
 
 /// MPEG-TS 每个包的第一个字节。HLS 分片是 TS，开头对不上说明拿到的不是视频。
 const _tsSyncByte = 0x47;
+
+/// 连接、响应头与单个数据分片的等待上限。
+const _ioTimeout = Duration(seconds: 30);
 
 class VideoDownloadProgress {
   const VideoDownloadProgress({
@@ -146,10 +150,14 @@ class VideoDownloader {
       final request = http.Request('GET', url);
       if (allowedDownloadUri != null) request.followRedirects = false;
       if (headers.isNotEmpty) request.headers.addAll(headers);
-      response = await client.send(request);
+      response = await sendWithTimeout(client, request, timeout: _ioTimeout);
+    } on TimeoutException {
+      throw const VideoDownloadException('连接超时，请稍后重试。');
     } on http.ClientException {
       throw const VideoDownloadException('连接失败，请检查网络后重试。');
     } on SocketException {
+      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+    } catch (_) {
       throw const VideoDownloadException('连接失败，请检查网络后重试。');
     }
     if (response.statusCode != 200) {
@@ -183,10 +191,14 @@ class VideoDownloader {
         if (currentHeaders.isNotEmpty) {
           request.headers.addAll(currentHeaders);
         }
-        response = await client.send(request);
+        response = await sendWithTimeout(client, request, timeout: _ioTimeout);
+      } on TimeoutException {
+        throw const VideoDownloadException('连接超时，请稍后重试。');
       } on http.ClientException {
         throw const VideoDownloadException('连接失败，请检查网络后重试。');
       } on SocketException {
+        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      } catch (_) {
         throw const VideoDownloadException('连接失败，请检查网络后重试。');
       }
       final location = _headerValue(response.headers, 'location');
@@ -220,11 +232,23 @@ class VideoDownloader {
 
   Future<String> _readText(http.StreamedResponse response) async {
     final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
-      bytes.add(chunk);
-      if (bytes.length > _maxPlaylistBytes) {
-        throw const VideoDownloadException('HLS 播放列表太大，不像是播放列表。');
+    try {
+      await for (final chunk in response.stream.timeout(_ioTimeout)) {
+        bytes.add(chunk);
+        if (bytes.length > _maxPlaylistBytes) {
+          throw const VideoDownloadException('HLS 播放列表太大，不像是播放列表。');
+        }
       }
+    } on TimeoutException {
+      throw const VideoDownloadException('下载超时，请稍后重试。');
+    } on http.ClientException {
+      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+    } on SocketException {
+      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+    } on VideoDownloadException {
+      rethrow;
+    } catch (_) {
+      throw const VideoDownloadException('下载失败，请稍后重试。');
     }
     return utf8.decode(bytes.takeBytes(), allowMalformed: true);
   }
@@ -251,15 +275,29 @@ class VideoDownloader {
     if (total != null && total > maxBytes) {
       throw const VideoDownloadException('视频超过 500 MB，不保存。');
     }
-    await for (final chunk in response.stream) {
-      _throwIfCancelled(cancelToken);
-      await writer.add(chunk);
-      onProgress?.call(
-        VideoDownloadProgress(
-          receivedBytes: writer.size,
-          totalBytes: total,
-        ),
-      );
+    try {
+      await for (final chunk in response.stream.timeout(_ioTimeout)) {
+        _throwIfCancelled(cancelToken);
+        await writer.add(chunk);
+        onProgress?.call(
+          VideoDownloadProgress(
+            receivedBytes: writer.size,
+            totalBytes: total,
+          ),
+        );
+      }
+    } on TimeoutException {
+      throw const VideoDownloadException('下载超时，请稍后重试。');
+    } on http.ClientException {
+      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+    } on SocketException {
+      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+    } on VideoDownloadException {
+      rethrow;
+    } on VideoDownloadCancelled {
+      rethrow;
+    } catch (_) {
+      throw const VideoDownloadException('下载失败，请稍后重试。');
     }
     _throwIfCancelled(cancelToken);
     if (writer.size == 0) {
@@ -294,15 +332,29 @@ class VideoDownloader {
       _throwIfCancelled(cancelToken);
       final response = await _open(segments[i], headers);
       var first = true;
-      await for (final chunk in response.stream) {
-        _throwIfCancelled(cancelToken);
-        if (first && chunk.isNotEmpty) {
-          if (chunk.first != _tsSyncByte) {
-            throw VideoDownloadException('第 ${i + 1} 个分片不是视频数据。');
+      try {
+        await for (final chunk in response.stream.timeout(_ioTimeout)) {
+          _throwIfCancelled(cancelToken);
+          if (first && chunk.isNotEmpty) {
+            if (chunk.first != _tsSyncByte) {
+              throw VideoDownloadException('第 ${i + 1} 个分片不是视频数据。');
+            }
+            first = false;
           }
-          first = false;
+          await writer.add(chunk);
         }
-        await writer.add(chunk);
+      } on TimeoutException {
+        throw const VideoDownloadException('下载超时，请稍后重试。');
+      } on http.ClientException {
+        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      } on SocketException {
+        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      } on VideoDownloadException {
+        rethrow;
+      } on VideoDownloadCancelled {
+        rethrow;
+      } catch (_) {
+        throw const VideoDownloadException('下载失败，请稍后重试。');
       }
       onProgress?.call(
         VideoDownloadProgress(

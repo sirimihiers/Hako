@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'artist_profile_parser.dart';
@@ -139,8 +140,8 @@ class XArtistFeedSource extends FeedSource {
         return FeedPage(items: items);
       } on FeedSourceException catch (e) {
         sessionError = e;
-      } catch (e) {
-        sessionError = FeedSourceException('X 会话拉取失败：$e');
+      } catch (_) {
+        sessionError = const FeedSourceException('X 会话拉取失败，请稍后重试。');
       }
     }
 
@@ -175,15 +176,15 @@ class XArtistFeedSource extends FeedSource {
           'Referer': artist.profileUrl,
           'User-Agent': _userAgent,
         },
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        '连接 X 会话接口失败：$e',
+      ).timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        '连接 X 会话接口超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (e) {
-      throw FeedSourceException(
-        '连接 X 会话接口失败：$e',
+    } catch (_) {
+      throw const FeedSourceException(
+        '连接 X 会话接口失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
@@ -237,22 +238,22 @@ class XArtistFeedSource extends FeedSource {
           'Accept': 'application/rss+xml, application/xml, text/xml',
           'User-Agent': _userAgent,
         },
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        '连接 X 镜像（${mirrorUri.host}）失败：$e',
+      ).timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        '连接 X 镜像超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (e) {
-      throw FeedSourceException(
-        '连接 X 镜像（${mirrorUri.host}）失败：$e',
+    } catch (_) {
+      throw const FeedSourceException(
+        '连接 X 镜像失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
 
     if (response.statusCode != 200) {
       throw FeedSourceException(
-        'X 镜像（${mirrorUri.host}）返回 HTTP ${response.statusCode}',
+        'X 镜像返回 HTTP ${response.statusCode}',
         httpStatus: response.statusCode,
       );
     }
@@ -611,11 +612,13 @@ class PixivArtistFeedSource extends FeedSource {
   Future<Map> _get(String suffix) async {
     final PixivHttpResponse response;
     try {
-      response = await _bridge.get(
-        '/ajax/user/${artist.identifier}/profile/$suffix',
-        cookie: pixivCookie,
-        referer: artist.profileUrl,
-      );
+      response = await _bridge
+          .get(
+            '/ajax/user/${artist.identifier}/profile/$suffix',
+            cookie: pixivCookie,
+            referer: artist.profileUrl,
+          )
+          .timeout(boundedHttpTimeout);
     } on TimeoutException {
       throw const FeedSourceException(
         'Pixiv 画师作品读取超时，请重试。',

@@ -188,6 +188,20 @@ void main() {
     expect(exports, hasLength(3));
   });
 
+  test('plugin diagnostic label is exported with fixed whitelist name', () {
+    final result = formatFeedDiagnosticExport([
+      FeedDiagnosticEntry(
+        time: DateTime.utc(2026),
+        sourceLabel: '本地来源插件',
+        operation: '发现 · 第一页',
+        statusLabel: '已取得结果',
+        elapsedMs: 12,
+      ),
+    ]);
+    expect(result, contains('本地来源插件 | 发现 · 第一页 | 已取得结果'));
+    expect(result, isNot(contains('未知来源')));
+  });
+
   test('export uses local time with an explicit UTC offset', () {
     final time = DateTime(2026, 12, 13, 20, 31, 7);
     final offset = time.timeZoneOffset;

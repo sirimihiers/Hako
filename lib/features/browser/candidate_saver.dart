@@ -9,6 +9,7 @@ import '../saved/data/saved_repository.dart';
 import '../video/video_download_exception.dart';
 import '../video/video_link.dart';
 import '../video/video_saver.dart';
+import '../../shared/bounded_http.dart';
 import '../../shared/media_headers.dart';
 import 'page_scan.dart';
 import 'save_rules.dart';
@@ -195,27 +196,42 @@ class CandidateSaver {
   }
 
   Future<Uint8List> _download(Uri url, {required Uri pageUrl}) async {
-    final response =
-        await _get(url, pageUrl: pageUrl).timeout(const Duration(seconds: 30));
+    final response = await _open(url, pageUrl: pageUrl);
     if (response.statusCode == 403) {
+      discardHttpResponse(response);
       throw const DownloadException('站点拒绝下载（可能需要登录或受防盗链限制）');
     }
     if (response.statusCode != 200) {
+      discardHttpResponse(response);
       throw DownloadException('下载失败（HTTP ${response.statusCode}）');
     }
     final contentType = _contentTypeOf(response.headers);
     if (!contentType.toLowerCase().startsWith('image/')) {
+      discardHttpResponse(response);
       throw const DownloadException('返回的不是图片');
     }
-    final bytes = response.bodyBytes;
-    if (bytes.isEmpty) throw const DownloadException('文件是空的');
-    if (bytes.length > maxBytes) {
+    final Uint8List bytes;
+    try {
+      bytes = await readBoundedHttpBytes(
+        response,
+        maxBytes: maxBytes,
+        chunkTimeout: const Duration(seconds: 30),
+      );
+    } on HttpBodyTooLargeException {
       throw const DownloadException('文件超过 40 MB，已跳过');
+    } on TimeoutException {
+      throw const DownloadException('下载超时，请重试');
+    } catch (_) {
+      throw const DownloadException('连接失败，请检查网络后重试');
     }
+    if (bytes.isEmpty) throw const DownloadException('文件是空的');
     return bytes;
   }
 
-  Future<http.Response> _get(Uri url, {required Uri pageUrl}) async {
+  Future<http.StreamedResponse> _open(
+    Uri url, {
+    required Uri pageUrl,
+  }) async {
     var current = url;
     var redirects = 0;
     while (true) {
@@ -227,12 +243,23 @@ class CandidateSaver {
             pageUrl: pageUrl.toString(),
           ),
         );
-      final streamed = await client.send(request);
+      final http.StreamedResponse streamed;
+      try {
+        streamed = await sendWithTimeout(
+          client,
+          request,
+          timeout: const Duration(seconds: 30),
+        );
+      } on TimeoutException {
+        throw const DownloadException('下载超时，请重试');
+      } catch (_) {
+        throw const DownloadException('连接失败，请检查网络后重试');
+      }
       final location = _headerValue(streamed.headers, 'location');
       if (_isRedirect(streamed.statusCode) &&
           location != null &&
           location.isNotEmpty) {
-        unawaited(streamed.stream.drain<void>().catchError((_) {}));
+        discardHttpResponse(streamed);
         if (++redirects > 5) {
           throw const DownloadException('下载失败（重定向次数过多）');
         }
@@ -243,7 +270,7 @@ class CandidateSaver {
         current = next;
         continue;
       }
-      return http.Response.fromStream(streamed);
+      return streamed;
     }
   }
 

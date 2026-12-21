@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:hako/features/discover/data/custom_booru_source.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/data/pixiv_http_bridge.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/source_capabilities.dart';
 import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/settings/sources_settings_page.dart';
 import 'package:http/http.dart' as http;
@@ -159,7 +161,8 @@ void main() {
           'user': {
             'name': 'Alice',
             'screen_name': 'alice_art',
-            'profile_image_url_https': 'https://pbs.twimg.com/profile_images/42/avatar.png',
+            'profile_image_url_https':
+                'https://pbs.twimg.com/profile_images/42/avatar.png',
           },
           'extended_entities': {
             'media': [
@@ -388,6 +391,105 @@ void main() {
       await tester.pumpAndSettle();
       expect(store.prefs.followedArtists, isEmpty);
       await tester.pump(const Duration(seconds: 5));
+    });
+  });
+
+  group('画师来源错误脱敏', () {
+    const injected = '127.0.0.1:7890 private-contract-token';
+
+    test('X 会话与镜像失败不泄露原始异常或私网镜像地址', () async {
+      final artist = parseArtistProfileUrl('https://x.com/alice_art')!;
+      final cases = <(Object, FeedFailureKind)>[
+        (TimeoutException(injected), FeedFailureKind.timeout),
+        (http.ClientException(injected), FeedFailureKind.network),
+      ];
+      for (final (error, kind) in cases) {
+        final sessionClient = MockClient((_) => throw error);
+        addTearDown(sessionClient.close);
+        final sessionSource = XArtistFeedSource(
+          artist: artist,
+          xCookie: 'auth_token=abc; ct0=token123',
+          client: sessionClient,
+        );
+        await expectLater(
+          sessionSource.fetchPage(),
+          throwsA(
+            isA<FeedSourceException>()
+                .having((e) => e.kind, 'kind', kind)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+
+        final mirrorClient = MockClient((_) => throw error);
+        addTearDown(mirrorClient.close);
+        final mirrorSource = XArtistFeedSource(
+          artist: artist,
+          mirrorHost: '127.0.0.1:7890',
+          client: mirrorClient,
+        );
+        await expectLater(
+          mirrorSource.fetchPage(),
+          throwsA(
+            isA<FeedSourceException>()
+                .having((e) => e.kind, 'kind', kind)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+
+        final statusClient =
+            MockClient((_) async => http.Response(injected, 503));
+        addTearDown(statusClient.close);
+        final statusSource = XArtistFeedSource(
+          artist: artist,
+          mirrorHost: '127.0.0.1:7890',
+          client: statusClient,
+        );
+        await expectLater(
+          statusSource.fetchPage(),
+          throwsA(
+            isA<FeedSourceException>()
+                .having((e) => e.httpStatus, 'httpStatus', 503)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+      }
+    });
+
+    test('Pixiv 画师作品读取失败不泄露原始异常', () async {
+      final artist = parseArtistProfileUrl('https://www.pixiv.net/users/42')!;
+      final cases = <(Object, FeedFailureKind)>[
+        (TimeoutException(injected), FeedFailureKind.timeout),
+        (http.ClientException(injected), FeedFailureKind.network),
+      ];
+      for (final (error, kind) in cases) {
+        final client = MockClient((_) => throw error);
+        addTearDown(client.close);
+        final source = PixivArtistFeedSource(
+          artist: artist,
+          pixivCookie: 'PHPSESSID=sess_xyz',
+          client: client,
+        );
+        await expectLater(
+          source.fetchPage(),
+          throwsA(
+            isA<FeedSourceException>()
+                .having((e) => e.kind, 'kind', kind)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+      }
     });
   });
 }

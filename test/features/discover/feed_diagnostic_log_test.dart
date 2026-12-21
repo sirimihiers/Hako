@@ -20,6 +20,18 @@ class _Source extends FeedSource {
   Future<FeedPage> fetchPage({String? cursor}) => read();
 }
 
+class _PluginNamedSource extends FeedSource {
+  @override
+  SourceId get id => SourceId.custom;
+  @override
+  String get key => 'plugin:subscription:pixiv-ranking';
+  @override
+  String get displayName => 'Pixiv 排行榜';
+  @override
+  Future<FeedPage> fetchPage({String? cursor}) async =>
+      const FeedPage(items: []);
+}
+
 void main() {
   test('records safe categories, counts and actual HTTP statuses, bounded',
       () async {
@@ -115,6 +127,23 @@ void main() {
       ),
       '响应格式异常',
     );
+  });
+
+  test('插件来源即使伪装成白名单名称也固定归为本地来源插件', () async {
+    final source = _PluginNamedSource();
+    expect(source.displayName, 'Pixiv 排行榜');
+    expect(FeedDiagnosticLog.sourceName(source), '本地来源插件');
+
+    final log = FeedDiagnosticLog();
+    addTearDown(log.dispose);
+    final controller = FeedController(
+      diagnosticLog: log,
+      diagnosticContext: FeedDiagnosticContext.discover,
+      sources: [source],
+    );
+    addTearDown(controller.dispose);
+    await controller.refresh();
+    expect(log.entries.single.sourceLabel, '本地来源插件');
   });
 
   test('records Hanime verificationRequired with safe label and no leakage',

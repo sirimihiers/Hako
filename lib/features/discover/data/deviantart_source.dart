@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'feed_source.dart';
@@ -72,15 +73,15 @@ class DeviantArtFeedSource extends FeedSource {
       response = await _client.get(
         uri,
         headers: {'Authorization': 'Bearer $token'},
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        'DeviantArt 连接失败：$e',
+      ).timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        'DeviantArt 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (e) {
-      throw FeedSourceException(
-        'DeviantArt 连接失败：$e',
+    } catch (_) {
+      throw const FeedSourceException(
+        'DeviantArt 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
@@ -140,15 +141,15 @@ class DeviantArtFeedSource extends FeedSource {
           'client_id': clientId,
           'client_secret': clientSecret,
         },
-      );
-    } on TimeoutException catch (e) {
-      throw FeedSourceException(
-        'DeviantArt 连接失败：$e',
+      ).timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        'DeviantArt 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (e) {
-      throw FeedSourceException(
-        'DeviantArt 连接失败：$e',
+    } catch (_) {
+      throw const FeedSourceException(
+        'DeviantArt 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }

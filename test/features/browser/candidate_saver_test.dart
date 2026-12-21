@@ -314,6 +314,51 @@ void main() {
     expect(joined, isNot(contains('connection reset')));
   });
 
+  test('声明的文件大小超过 40 MB 时跳过并记录固定原因', () async {
+    final client = MockClient.streaming((request, bodyStream) async {
+      return http.StreamedResponse(
+        const Stream.empty(),
+        200,
+        contentLength: CandidateSaver.maxBytes + 1,
+        headers: {'content-type': 'image/png'},
+      );
+    });
+    addTearDown(client.close);
+    final saver = CandidateSaver(repository: repository, client: client);
+
+    final report = await saver.saveAll(
+      scan: _scan(),
+      selected: [_image('/huge.png')],
+    );
+
+    expect(report.saved, 0);
+    expect(report.failures.single, contains('文件超过 40 MB，已跳过'));
+    expect(await database.watchActive().first, isEmpty);
+  });
+
+  test('下载异常与超时只输出固定脱敏文案，不泄露私网标识', () async {
+    const injected = '127.0.0.1:7890 private-contract-token';
+    final cases = <(Object, String)>[
+      (TimeoutException(injected), '下载超时，请重试'),
+      (http.ClientException(injected), '连接失败，请检查网络后重试'),
+      (StateError(injected), '连接失败，请检查网络后重试'),
+    ];
+    for (final (error, expected) in cases) {
+      final client = MockClient((_) => throw error);
+      addTearDown(client.close);
+      final saver = CandidateSaver(repository: repository, client: client);
+      final report = await saver.saveAll(
+        scan: _scan(),
+        selected: [_image('/a.png')],
+      );
+      expect(report.saved, 0);
+      expect(report.failures.single, contains(expected));
+      expect(report.failures.single, isNot(contains('127.0.0.1')));
+      expect(report.failures.single, isNot(contains('private-contract-token')));
+    }
+    expect(await database.watchActive().first, isEmpty);
+  });
+
   test('Pixiv 图片改用主站 Referer 下载', () async {
     http.Request? captured;
     final client = MockClient((request) async {

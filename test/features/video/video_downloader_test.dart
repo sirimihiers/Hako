@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -454,6 +455,69 @@ void main() {
 
       expect(requested.any((url) => url.contains('seg1.ts')), isFalse);
       expectNoLeftovers();
+    });
+  });
+
+  group('超时与异常脱敏', () {
+    const injected = '127.0.0.1:7890 private-contract-token';
+
+    test('连接阶段超时或异常时使用固定脱敏文案', () async {
+      final cases = <(Object, String)>[
+        (TimeoutException(injected), '连接超时，请稍后重试。'),
+        (http.ClientException(injected), '连接失败，请检查网络后重试。'),
+        (StateError(injected), '连接失败，请检查网络后重试。'),
+      ];
+      for (final (error, expected) in cases) {
+        final client = MockClient.streaming((request, bodyStream) {
+          return Future<http.StreamedResponse>.error(error);
+        });
+        final downloader = downloaderOf(client);
+        await expectLater(
+          downloader.download(Uri.parse('https://cdn.example.test/a.mp4')),
+          throwsA(
+            isA<VideoDownloadException>()
+                .having((e) => e.message, 'message', expected)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+        expectNoLeftovers();
+      }
+    });
+
+    test('读取响应流超时或中断时使用固定脱敏文案', () async {
+      final cases = <(Object, String)>[
+        (TimeoutException(injected), '下载超时，请稍后重试。'),
+        (http.ClientException(injected), '连接失败，请检查网络后重试。'),
+      ];
+      for (final (error, expected) in cases) {
+        final client = MockClient.streaming((request, bodyStream) async {
+          final controller = StreamController<List<int>>();
+          controller.add(const [1, 2, 3]);
+          controller.addError(error);
+          unawaited(controller.close());
+          return http.StreamedResponse(
+            controller.stream,
+            200,
+            headers: {'content-type': 'video/mp4'},
+          );
+        });
+        final downloader = downloaderOf(client);
+        await expectLater(
+          downloader.download(Uri.parse('https://cdn.example.test/a.mp4')),
+          throwsA(
+            isA<VideoDownloadException>()
+                .having((e) => e.message, 'message', expected)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+        expectNoLeftovers();
+      }
     });
   });
 }

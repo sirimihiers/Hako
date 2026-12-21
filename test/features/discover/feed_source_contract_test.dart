@@ -1,4 +1,8 @@
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import 'package:hako/features/discover/data/artist_feed_sources.dart';
 import 'package:hako/features/discover/data/artist_profile_parser.dart';
@@ -7,9 +11,11 @@ import 'package:hako/features/discover/data/booru_rankings.dart';
 import 'package:hako/features/discover/data/custom_booru_source.dart';
 import 'package:hako/features/discover/data/danbooru_source.dart';
 import 'package:hako/features/discover/data/deviantart_source.dart';
+import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/data/hanime_source.dart';
 import 'package:hako/features/discover/data/pixiv_feed_sources.dart';
 import 'package:hako/features/discover/data/sakugabooru_source.dart';
+import 'package:hako/features/discover/model/source_capabilities.dart';
 
 import '../../support/feed_source_contract.dart';
 
@@ -547,4 +553,48 @@ void main() {
         uri.queryParameters['ids[]'] == '9203' &&
         uri.queryParameters['is_first_page'] == '0',
   ));
+
+  test('X 镜像错误文案不泄露私网镜像地址或原始异常', () async {
+    const markers = ['127.0.0.1:7890', 'private-contract-token'];
+    final cases = <(http.Client, FeedFailureKind)>[
+      (
+        MockClient(
+          (_) => throw TimeoutException(markers.join(' ')),
+        ),
+        FeedFailureKind.timeout,
+      ),
+      (
+        MockClient(
+          (_) => throw http.ClientException(markers.join(' ')),
+        ),
+        FeedFailureKind.network,
+      ),
+      (
+        MockClient(
+          (_) async => http.Response(markers.join(' '), 503),
+        ),
+        FeedFailureKind.serverError,
+      ),
+    ];
+    for (final (client, kind) in cases) {
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: _xArtist,
+        mirrorHost: '127.0.0.1:7890',
+        client: client,
+      );
+      await expectLater(
+        source.fetchPage(),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((error) => error.kind, 'kind', kind)
+              .having(
+                (error) => error.message,
+                'message',
+                isNot(anyOf([for (final marker in markers) contains(marker)])),
+              ),
+        ),
+      );
+    }
+  });
 }

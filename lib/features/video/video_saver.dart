@@ -8,6 +8,7 @@ import '../discover/data/feed_source.dart';
 import '../discover/model/feed_item.dart';
 import '../discover/model/source_capabilities.dart';
 import '../saved/data/saved_repository.dart';
+import '../../shared/bounded_http.dart';
 import '../../shared/media_headers.dart';
 import 'video_download_catalog.dart';
 import 'video_download_exception.dart';
@@ -181,22 +182,33 @@ class VideoSaver {
     final headers = item.source == SourceId.browser
         ? browserMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl)
         : networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl);
+    final http.StreamedResponse response;
     try {
-      final response = await _client.get(
-        uri,
-        headers: headers.isEmpty ? null : headers,
+      final request = http.Request('GET', uri);
+      if (headers.isNotEmpty) request.headers.addAll(headers);
+      response = await sendWithTimeout(
+        _client,
+        request,
+        timeout: const Duration(seconds: 30),
       );
-      final isImage = (response.headers['content-type'] ?? '')
-          .toLowerCase()
-          .startsWith('image/');
-      if (response.statusCode != 200 ||
-          !isImage ||
-          response.bodyBytes.isEmpty ||
-          response.bodyBytes.length > _maxThumbnailBytes) {
-        return null;
-      }
-      return response.bodyBytes;
-    } on http.ClientException {
+    } catch (_) {
+      return null;
+    }
+    final isImage = (response.headers['content-type'] ?? '')
+        .toLowerCase()
+        .startsWith('image/');
+    if (response.statusCode != 200 || !isImage) {
+      discardHttpResponse(response);
+      return null;
+    }
+    try {
+      final bytes = await readBoundedHttpBytes(
+        response,
+        maxBytes: _maxThumbnailBytes,
+        chunkTimeout: const Duration(seconds: 30),
+      );
+      return bytes.isEmpty ? null : bytes;
+    } catch (_) {
       return null;
     }
   }

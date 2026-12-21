@@ -554,7 +554,13 @@ class FeedController extends ChangeNotifier {
         request.cursor,
         error is FeedSourceException
             ? error
-            : FeedSourceException('${feed.source.id.label} 读取失败：$error'),
+            : FeedSourceException(
+                error is TimeoutException
+                    ? '${feed.source.id.label} 连接超时，请稍后重试。'
+                    : '${feed.source.id.label} 读取失败，请稍后重试。',
+                failureKind:
+                    error is TimeoutException ? FeedFailureKind.timeout : null,
+              ),
       );
       final batch = request.batch;
       if (batch != null) {

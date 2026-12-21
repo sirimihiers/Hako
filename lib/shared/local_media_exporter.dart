@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -5,6 +6,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import 'bounded_http.dart';
 import 'media_headers.dart';
 
 /// 本地相册/下载目录导出失败异常，文案可直接展示给用户。
@@ -112,21 +114,23 @@ class LocalMediaExporter {
     final effectiveClient = client ?? http.Client();
     final ownsClient = client == null;
     try {
-      final http.Response response;
+      final request = http.Request('GET', uri)
+        ..headers.addAll(networkMediaHeaders(mediaUrl: url, pageUrl: referer));
+      final http.StreamedResponse response;
       try {
-        response = await effectiveClient
-            .get(
-              uri,
-              headers: networkMediaHeaders(mediaUrl: url, pageUrl: referer),
-            )
-            .timeout(const Duration(seconds: 30));
-      } on http.ClientException catch (error) {
-        throw LocalMediaExportException('下载失败：${error.message}');
-      } on SocketException catch (error) {
-        throw LocalMediaExportException('网络连接失败：${error.message}');
+        response = await sendWithTimeout(
+          effectiveClient,
+          request,
+          timeout: const Duration(seconds: 30),
+        );
+      } on TimeoutException {
+        throw const LocalMediaExportException('下载超时，请稍后重试。');
+      } catch (_) {
+        throw const LocalMediaExportException('下载失败，请检查网络后重试。');
       }
 
       if (response.statusCode != 200) {
+        discardHttpResponse(response);
         throw LocalMediaExportException('下载失败（HTTP ${response.statusCode}）');
       }
 
@@ -137,11 +141,26 @@ class LocalMediaExporter {
       if (contentType.isNotEmpty &&
           !contentType.startsWith('image/') &&
           !isOctetImage) {
-        throw LocalMediaExportException('返回的不是图片文件（$contentType）');
+        discardHttpResponse(response);
+        throw const LocalMediaExportException('返回的不是图片文件。');
       }
 
-      return await _exportBytes(
-          response.bodyBytes, _deriveFileName(uri, contentType));
+      final Uint8List bytes;
+      try {
+        bytes = await readBoundedHttpBytes(
+          response,
+          maxBytes: maxImageBytes,
+          chunkTimeout: const Duration(seconds: 30),
+        );
+      } on HttpBodyTooLargeException {
+        throw const LocalMediaExportException('图片超过 40 MB，已取消导出。');
+      } on TimeoutException {
+        throw const LocalMediaExportException('下载超时，请稍后重试。');
+      } catch (_) {
+        throw const LocalMediaExportException('下载失败，请稍后重试。');
+      }
+
+      return await _exportBytes(bytes, _deriveFileName(uri, contentType));
     } finally {
       if (ownsClient) effectiveClient.close();
     }
@@ -245,9 +264,12 @@ class LocalMediaExporter {
         message: isVideo ? '已保存视频到手机相册。' : '已保存图片到手机相册。',
       );
     } on PlatformException catch (error) {
-      final msg = error.message?.trim();
       throw LocalMediaExportException(
-        (msg != null && msg.isNotEmpty) ? msg : '保存到相册失败（${error.code}）。',
+        switch (error.code) {
+          'PERMISSION_DENIED' => '没有相册写入权限',
+          'FILE_NOT_FOUND' => '本地文件不存在，无法导出。',
+          _ => '保存到相册失败，请稍后重试。',
+        },
       );
     } on MissingPluginException {
       throw const LocalMediaExportException('当前平台暂不支持相册导出。');

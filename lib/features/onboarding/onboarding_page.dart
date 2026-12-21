@@ -40,11 +40,11 @@ class _OnboardingPageState extends State<OnboardingPage> {
         hideAdult: _hideAdult,
         maskSensitive: _maskSensitive,
       );
-    } on Exception catch (error) {
+    } on Exception {
       if (!mounted) return;
       setState(() => _saving = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('保存设置失败：$error')),
+        const SnackBar(content: Text('保存设置失败，请稍后重试。')),
       );
     }
   }

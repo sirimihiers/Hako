@@ -5,6 +5,7 @@ import '../model/source_capabilities.dart';
 import 'custom_booru_source.dart';
 import 'feed_source.dart';
 import 'hanime_feed_failure.dart';
+import 'plugins/plugin_feed_source.dart';
 
 enum FeedDiagnosticContext {
   discover('发现'),
@@ -74,6 +75,7 @@ class FeedDiagnosticLog extends ChangeNotifier {
     'Konachan',
     'Safebooru',
     '自定义 Booru',
+    '本地来源插件',
   };
 
   List<FeedDiagnosticEntry> get entries => List.unmodifiable(_entries.reversed);
@@ -91,6 +93,9 @@ class FeedDiagnosticLog extends ChangeNotifier {
   }
 
   static String sourceName(FeedSource source) {
+    if (source is PluginFeedSource || source.key.startsWith('plugin:')) {
+      return '本地来源插件';
+    }
     if (source is CustomBooruFeedSource) {
       return switch (source.config.host) {
         'yande.re' => 'Yande.re',

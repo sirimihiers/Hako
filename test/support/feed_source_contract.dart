@@ -29,6 +29,7 @@ class FeedSourceContractCase {
     this.privateMarkers = const [
       'private-contract-token',
       'contract-secret',
+      '127.0.0.1:7890',
     ],
     this.failureStatusCodes = const [401, 403, 429, 500, 503],
   });
@@ -121,7 +122,7 @@ void runFeedSourceContract(FeedSourceContractCase contractCase) {
     for (final status in contractCase.failureStatusCodes) {
       test('HTTP $status 归类为可诊断失败且不泄露响应正文', () async {
         final client = MockClient((_) async => http.Response(
-              contractCase.privateMarkers.first,
+              contractCase.privateMarkers.join(' '),
               status,
               headers: {'content-type': 'text/plain'},
             ));
@@ -137,7 +138,7 @@ void runFeedSourceContract(FeedSourceContractCase contractCase) {
                 .having(
                   (error) => error.message,
                   'message',
-                  isNot(contains(contractCase.privateMarkers.first)),
+                  _withoutPrivateMarkers(contractCase.privateMarkers),
                 ),
           ),
         );
@@ -148,23 +149,39 @@ void runFeedSourceContract(FeedSourceContractCase contractCase) {
       });
     }
 
-    test('超时归类为 timeout，连接异常归类为 network', () async {
+    test('超时归类为 timeout，连接异常归类为 network 且不泄露原始异常与私网标识', () async {
+      const injected = '127.0.0.1:7890 private-contract-token';
+      final markers = {...contractCase.privateMarkers, '127.0.0.1:7890'};
       final timeoutSource = contractCase.build(
-        MockClient((_) => throw TimeoutException('contract timeout')),
+        MockClient((_) => throw TimeoutException(injected)),
       );
       await expectLater(
         timeoutSource.fetchPage(),
-        throwsA(isA<FeedSourceException>()
-            .having((error) => error.kind, 'kind', FeedFailureKind.timeout)),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((error) => error.kind, 'kind', FeedFailureKind.timeout)
+              .having(
+                (error) => error.message,
+                'message',
+                _withoutPrivateMarkers(markers),
+              ),
+        ),
       );
 
       final connectionSource = contractCase.build(
-        MockClient((_) => throw http.ClientException('connection refused')),
+        MockClient((_) => throw http.ClientException(injected)),
       );
       await expectLater(
         connectionSource.fetchPage(),
-        throwsA(isA<FeedSourceException>()
-            .having((error) => error.kind, 'kind', FeedFailureKind.network)),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((error) => error.kind, 'kind', FeedFailureKind.network)
+              .having(
+                (error) => error.message,
+                'message',
+                _withoutPrivateMarkers(markers),
+              ),
+        ),
       );
     });
 
@@ -185,7 +202,7 @@ void runFeedSourceContract(FeedSourceContractCase contractCase) {
               .having(
                 (error) => error.message,
                 'message',
-                isNot(contains(contractCase.privateMarkers.first)),
+                _withoutPrivateMarkers(contractCase.privateMarkers),
               ),
         ),
       );
@@ -280,6 +297,12 @@ FeedFailureKind _kindFor(int status) => switch (status) {
       429 => FeedFailureKind.rateLimited,
       _ => FeedFailureKind.serverError,
     };
+
+Matcher _withoutPrivateMarkers(Iterable<String> markers) => allOf([
+      for (final marker in markers) isNot(contains(marker)),
+      isNot(contains('127.0.0.1')),
+      isNot(contains('private-contract-token')),
+    ]);
 
 /// 用例夹具统一使用 `example.test` 合成域名。
 http.Response jsonResponse(Object body, {int status = 200}) => http.Response(

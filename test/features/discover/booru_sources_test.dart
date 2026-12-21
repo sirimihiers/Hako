@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,8 +8,10 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:hako/features/discover/data/danbooru_source.dart';
+import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/data/sakugabooru_source.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/source_capabilities.dart';
 import 'package:hako/features/discover/sources_store.dart';
 
 void main() {
@@ -203,6 +206,34 @@ void main() {
     expect(page.items[2].rating, ContentRating.adult);
     expect(page.items[2].authorName, isEmpty);
     expect(page.items[2].authorRole, FeedAuthorRole.unknown);
+  });
+
+  test('Danbooru 与 Sakugabooru 超时或连接异常时输出固定脱敏文案', () async {
+    const injected = '127.0.0.1:7890 private-contract-token';
+    final builders = <FeedSource Function(http.Client)>[
+      (client) => DanbooruFeedSource(tags: 'fixture', client: client),
+      (client) => SakugabooruFeedSource(tags: 'fixture', client: client),
+    ];
+    for (final build in builders) {
+      for (final (error, kind) in <(Object, FeedFailureKind)>[
+        (TimeoutException(injected), FeedFailureKind.timeout),
+        (http.ClientException(injected), FeedFailureKind.network),
+      ]) {
+        final client = MockClient((_) => throw error);
+        addTearDown(client.close);
+        await expectLater(
+          build(client).fetchPage(),
+          throwsA(
+            isA<FeedSourceException>()
+                .having((e) => e.kind, 'kind', kind)
+                .having(
+                    (e) => e.message, 'message', isNot(contains('127.0.0.1')))
+                .having((e) => e.message, 'message',
+                    isNot(contains('private-contract-token'))),
+          ),
+        );
+      }
+    }
   });
 
   test('SourcesStore 持久化读写并构建启用的来源', () async {

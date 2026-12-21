@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,7 +9,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:hako/features/discover/data/custom_booru_source.dart';
+import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/source_capabilities.dart';
 import 'package:hako/features/discover/source_filter.dart';
 import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/settings/sources_settings_page.dart';
@@ -449,5 +452,42 @@ void main() {
     await tester.tap(find.text('删除'));
     await tester.pumpAndSettle();
     expect(store.prefs.customSources, isEmpty);
+  });
+
+  test('自定义来源超时或连接异常时使用固定脱敏文案', () async {
+    const injected = '127.0.0.1:7890 private-contract-token';
+    const config = CustomSourceConfig(
+      id: 'contract_custom',
+      name: 'Contract Source',
+      type: CustomSourceType.moebooru,
+      host: 'booru.example.test',
+    );
+    for (final (error, kind, expected) in <(Object, FeedFailureKind, String)>[
+      (
+        TimeoutException(injected),
+        FeedFailureKind.timeout,
+        'Contract Source 连接超时，请稍后重试。',
+      ),
+      (
+        http.ClientException(injected),
+        FeedFailureKind.network,
+        'Contract Source 连接失败，请检查网络后重试。',
+      ),
+    ]) {
+      final client = MockClient((_) => throw error);
+      addTearDown(client.close);
+      await expectLater(
+        CustomBooruFeedSource(config: config, tags: 'fixture', client: client)
+            .fetchPage(),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((e) => e.kind, 'kind', kind)
+              .having((e) => e.message, 'message', expected)
+              .having((e) => e.message, 'message', isNot(contains('127.0.0.1')))
+              .having((e) => e.message, 'message',
+                  isNot(contains('private-contract-token'))),
+        ),
+      );
+    }
   });
 }

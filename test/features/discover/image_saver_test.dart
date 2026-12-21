@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -188,5 +189,79 @@ void main() {
     expect(row.mediaUrl, 'https://image.example/original.png');
     expect(File(repo.filePathOf(row)).readAsBytesSync(), samplePluginImage);
     expect(fixture.requests.map((uri) => uri.path), ['/list', '/original.png']);
+  });
+
+  test('声明的图片大小超过 40 MB 时直接跳过且不写入收藏库', () async {
+    final client = MockClient.streaming((request, bodyStream) async {
+      return http.StreamedResponse(
+        const Stream.empty(),
+        200,
+        contentLength: FeedImageSaver.maxBytes + 1,
+        headers: {'content-type': 'image/png'},
+      );
+    });
+    addTearDown(client.close);
+    final saver = FeedImageSaver(repository: repo, client: client);
+
+    await expectLater(
+      saver.save(_imageItem()),
+      throwsA(
+        isA<ImageDownloadException>().having(
+          (error) => error.message,
+          'message',
+          '图片超过 40 MB，已跳过。',
+        ),
+      ),
+    );
+    expect(await db.watchActive().first, isEmpty);
+  });
+
+  test('图片下载失败文案只使用固定脱敏文本，不泄露原始异常或私网标识', () async {
+    const injected = '127.0.0.1:7890 private-contract-token';
+    final cases = <(Object, String)>[
+      (TimeoutException(injected), '连接超时，请稍后重试。'),
+      (http.ClientException(injected), '连接失败，请检查网络后重试。'),
+      (SocketException(injected), '连接失败，请检查网络后重试。'),
+      (StateError(injected), '连接失败，请检查网络后重试。'),
+    ];
+    for (final (error, expected) in cases) {
+      final client = MockClient((_) => throw error);
+      addTearDown(client.close);
+      final saver = FeedImageSaver(repository: repo, client: client);
+      await expectLater(
+        saver.save(_imageItem()),
+        throwsA(
+          isA<ImageDownloadException>()
+              .having((e) => e.message, 'message', expected)
+              .having((e) => e.message, 'message', isNot(contains('127.0.0.1')))
+              .having((e) => e.message, 'message',
+                  isNot(contains('private-contract-token'))),
+        ),
+      );
+    }
+    expect(await db.watchActive().first, isEmpty);
+  });
+
+  test('非图片响应的错误文案不包含响应内容类型', () async {
+    final client = MockClient((request) async {
+      return http.Response(
+        '<html>private-contract-token</html>',
+        200,
+        headers: {'content-type': 'text/html; charset=private-contract-token'},
+      );
+    });
+    addTearDown(client.close);
+    final saver = FeedImageSaver(repository: repo, client: client);
+
+    await expectLater(
+      saver.save(_imageItem()),
+      throwsA(
+        isA<ImageDownloadException>()
+            .having((e) => e.message, 'message', '返回的不是图片。')
+            .having((e) => e.message, 'message', isNot(contains('text/html')))
+            .having((e) => e.message, 'message',
+                isNot(contains('private-contract-token'))),
+      ),
+    );
   });
 }

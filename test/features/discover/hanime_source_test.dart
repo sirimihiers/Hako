@@ -1451,4 +1451,53 @@ void main() {
     expect(second.items.map((i) => i.id), ['hanime:399']);
     expect(fallbackGenres, ['3DCG', '2D動畫', 'MMD']);
   });
+
+  test('取消在途请求只终止本次拉取，同一实例之后仍可正常重新拉取', () async {
+    final started = Completer<void>();
+    final firstResponse = Completer<http.Response>();
+    var listRequests = 0;
+    const index = '<div class="content-padding">'
+        '<div class="horizontal-card"><a href="/watch?v=101">Contract</a></div>'
+        '</div>';
+    final client = MockClient((request) async {
+      if (request.url.path == '/watch') {
+        return _html(_watchPage(
+            request.url.queryParameters['v']!, const ['animation', '2D動畫']));
+      }
+      expect(request.url.path, '/search');
+      listRequests++;
+      if (listRequests == 1) {
+        if (!started.isCompleted) started.complete();
+        return firstResponse.future;
+      }
+      return _html(index);
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client, pageSize: 1);
+
+    final cancelled = source.fetchPage();
+    await started.future;
+    source.cancelActiveRequests();
+    firstResponse.complete(_html(index));
+    final cancelledPage = await cancelled;
+    expect(cancelledPage.items, isEmpty);
+
+    final page = await source.fetchPage();
+    expect(page.items.map((item) => item.id), ['hanime:101']);
+  });
+
+  test('dispose 后拒绝后续拉取且不再发出请求', () async {
+    var requests = 0;
+    final client = MockClient((request) async {
+      requests++;
+      return _html('<div class="content-padding"></div>');
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client);
+
+    source.dispose();
+    final page = await source.fetchPage();
+    expect(page.items, isEmpty);
+    expect(requests, 0);
+  });
 }

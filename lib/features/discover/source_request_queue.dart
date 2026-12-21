@@ -31,9 +31,15 @@ final class SourceRequestQueue {
     var started = false;
     var released = false;
 
-    void releaseSlot() {
+    late final void Function() releaseSlot;
+    releaseSlot = () {
       if (!started || released) return;
       released = true;
+      final cancelled = _cancelledSlots[site];
+      if (cancelled != null) {
+        cancelled.remove(releaseSlot);
+        if (cancelled.isEmpty) _cancelledSlots.remove(site);
+      }
       _running--;
       final left = _runningBySite[site]! - 1;
       if (left == 0) {
@@ -42,7 +48,7 @@ final class SourceRequestQueue {
         _runningBySite[site] = left;
       }
       _dispatch();
-    }
+    };
 
     late final _QueuedRequest ticket;
     ticket = _QueuedRequest(site, () {

@@ -35,6 +35,7 @@ final _sources = <String>{
   'Konachan',
   'Safebooru',
   '自定义 Booru',
+  '本地来源插件',
 };
 const _statuses = {
   '已取得结果',

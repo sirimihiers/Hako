@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
@@ -233,15 +234,15 @@ class CustomBooruFeedSource extends FeedSource {
           'Accept': 'application/json',
           'User-Agent': 'hako/0.1 (personal anime archive)',
         },
-      );
-    } on TimeoutException catch (e) {
+      ).timeout(boundedHttpTimeout);
+    } on TimeoutException {
       throw FeedSourceException(
-        '${config.name} 连接失败：$e',
+        '${config.name} 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (e) {
+    } catch (_) {
       throw FeedSourceException(
-        '${config.name} 连接失败：$e',
+        '${config.name} 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }

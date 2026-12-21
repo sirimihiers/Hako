@@ -571,6 +571,36 @@ void main() {
     controller.dispose();
     expect(source.disposed, isTrue);
   });
+
+  test('来源抛出未知异常时使用固定脱敏文案，超时归类为 timeout', () async {
+    const injected = '127.0.0.1:7890 private-contract-token';
+    final source = _Source('alpha');
+    final controller = FeedController(sources: [source]);
+    addTearDown(controller.dispose);
+
+    final timeout = controller.refresh();
+    source.failRaw(TimeoutException(injected));
+    await timeout;
+    final timeoutStatus = controller.statusForSource('alpha');
+    expect(timeoutStatus.failureKind, FeedFailureKind.timeout);
+    expect(timeoutStatus.errorMessage, '自定义 连接超时，请稍后重试。');
+    expect(timeoutStatus.errorMessage, isNot(contains('127.0.0.1')));
+    expect(
+      timeoutStatus.errorMessage,
+      isNot(contains('private-contract-token')),
+    );
+
+    final unknown = controller.refresh();
+    source.failRaw(StateError(injected));
+    await unknown;
+    final unknownStatus = controller.statusForSource('alpha');
+    expect(unknownStatus.errorMessage, '自定义 读取失败，请稍后重试。');
+    expect(unknownStatus.errorMessage, isNot(contains('127.0.0.1')));
+    expect(
+      unknownStatus.errorMessage,
+      isNot(contains('private-contract-token')),
+    );
+  });
 }
 
 List<String> _ids(FeedController controller) =>
@@ -659,6 +689,10 @@ class _Source extends FeedSource {
   void fail() => failWith(const FeedSourceException('请求失败'));
 
   void failWith(FeedSourceException error) {
+    _requests.last.completeError(error);
+  }
+
+  void failRaw(Object error) {
     _requests.last.completeError(error);
   }
 }

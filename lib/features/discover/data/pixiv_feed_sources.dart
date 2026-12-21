@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'artist_feed_sources.dart' show extractCookieValue;
@@ -182,15 +183,17 @@ class PixivRankingFeedSource extends FeedSource {
   Future<PixivHttpResponse> _request(String path) async {
     final PixivHttpResponse response;
     try {
-      response = await _bridge.get(path, cookie: pixivCookie);
-    } on TimeoutException catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 排行榜失败：$error',
+      response = await _bridge
+          .get(path, cookie: pixivCookie)
+          .timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        '连接 Pixiv 排行榜超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 排行榜失败：$error',
+    } catch (_) {
+      throw const FeedSourceException(
+        '连接 Pixiv 排行榜失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
@@ -248,15 +251,17 @@ class PixivFollowLatestFeedSource extends FeedSource {
         '?p=$page&mode=all&lang=zh';
     final PixivHttpResponse response;
     try {
-      response = await _bridge.get(path, cookie: pixivCookie);
-    } on TimeoutException catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 关注动态失败：$error',
+      response = await _bridge
+          .get(path, cookie: pixivCookie)
+          .timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        '连接 Pixiv 关注动态超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 关注动态失败：$error',
+    } catch (_) {
+      throw const FeedSourceException(
+        '连接 Pixiv 关注动态失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
@@ -313,18 +318,20 @@ class PixivTopFeedSource extends FeedSource {
     }
     final PixivHttpResponse response;
     try {
-      response = await _bridge.get(
-        '/ajax/top/illust?mode=all&lang=zh',
-        cookie: pixivCookie,
-      );
-    } on TimeoutException catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 热门推荐失败：$error',
+      response = await _bridge
+          .get(
+            '/ajax/top/illust?mode=all&lang=zh',
+            cookie: pixivCookie,
+          )
+          .timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        '连接 Pixiv 热门推荐超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 热门推荐失败：$error',
+    } catch (_) {
+      throw const FeedSourceException(
+        '连接 Pixiv 热门推荐失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
@@ -392,15 +399,17 @@ class PixivTagSearchFeedSource extends FeedSource {
         '?word=$encoded&order=date_d&mode=all&p=$page&s_mode=s_tag_full&lang=zh';
     final PixivHttpResponse response;
     try {
-      response = await _bridge.get(path, cookie: pixivCookie);
-    } on TimeoutException catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 标签搜索失败：$error',
+      response = await _bridge
+          .get(path, cookie: pixivCookie)
+          .timeout(boundedHttpTimeout);
+    } on TimeoutException {
+      throw const FeedSourceException(
+        '连接 Pixiv 标签搜索超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
-    } catch (error) {
-      throw FeedSourceException(
-        '连接 Pixiv 标签搜索失败：$error',
+    } catch (_) {
+      throw const FeedSourceException(
+        '连接 Pixiv 标签搜索失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }

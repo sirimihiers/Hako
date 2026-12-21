@@ -358,11 +358,11 @@ class MainActivity : FlutterActivity() {
           "PERMISSION_DENIED",
           "没有存储写入权限，请前往系统设置开启存储权限。",
         )
-      } catch (e: Exception) {
+      } catch (_: Exception) {
         postError(
           result,
           "SAVE_FAILED",
-          "保存到相册失败：${e.message ?: "未知错误"}",
+          "保存到相册失败，请稍后重试。",
         )
       }
     }

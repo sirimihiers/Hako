@@ -69,6 +69,31 @@ void main() {
     expect(preference.maskSensitive, isTrue);
   });
 
+  testWidgets('保存设置失败时显示固定脱敏提示，不泄露原始异常', (tester) async {
+    final preference = OnboardingPreference();
+    await preference.load();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme:
+            HakoTheme.build(Brightness.light, platform: TargetPlatform.android),
+        home: OnboardingPage(
+          preference: preference,
+          onApplyChoices: (hideAdult, maskSensitive) async {
+            throw Exception('127.0.0.1:7890 private-contract-token');
+          },
+        ),
+      ),
+    );
+    await tester.tap(find.text('开始使用'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('保存设置失败，请稍后重试。'), findsOneWidget);
+    expect(find.textContaining('127.0.0.1'), findsNothing);
+    expect(find.textContaining('private-contract-token'), findsNothing);
+    expect(preference.completed, isFalse);
+  });
+
   testWidgets('HakoApp 首次启动显示引导，完成后进入主界面', (tester) async {
     final preference = OnboardingPreference();
     await preference.load();
