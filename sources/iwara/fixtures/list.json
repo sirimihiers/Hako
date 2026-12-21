@@ -1,0 +1,18 @@
+{
+  "page": 0,
+  "limit": 2,
+  "count": 3,
+  "results": [
+    {
+      "id": "clip42",
+      "title": "Moonrise",
+      "rating": "general",
+      "status": "active",
+      "private": false,
+      "user": {"name": "Sample Studio"},
+      "file": {"type": "video", "duration": 90},
+      "tags": [{"id": "sky"}, {"id": "animation"}]
+    },
+    {"id": "hidden", "status": "active", "private": true}
+  ]
+}

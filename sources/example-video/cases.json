@@ -1,0 +1,25 @@
+{
+  "cases": [
+    {
+      "file": "list.html",
+      "request": "/list?page=1&limit=25",
+      "expect": {
+        "items": [
+          {"id": "42", "tags": ["sky"], "title": "Clouds", "kind": "video", "save": true}
+        ],
+        "next": null
+      }
+    },
+    {
+      "file": "play-only.html",
+      "query": "sky",
+      "request": "/search?q=sky&page=1&limit=25",
+      "expect": {
+        "items": [
+          {"id": "43", "tags": ["sky"], "title": "Moon", "kind": "video", "save": false}
+        ],
+        "next": null
+      }
+    }
+  ]
+}

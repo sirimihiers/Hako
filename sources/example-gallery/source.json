@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "local.example-gallery",
+  "name": "Example Gallery",
+  "version": "1.0.0",
+  "type": "json",
+  "baseUrl": "https://gallery.example",
+  "media": ["image"],
+  "mediaHosts": ["img.example"],
+  "channels": [{"id": "latest", "features": ["browse", "search", "detail"]}],
+  "rules": {
+    "browse": "/list?after={cursor}&limit={limit}",
+    "search": "/search?q={query}&after={cursor}&limit={limit}",
+    "pagination": "cursor",
+    "next": "data.next",
+    "items": "data.works",
+    "fields": {
+      "id": "id",
+      "title": "title",
+      "creator": "user.name",
+      "rating": "rating",
+      "media": "cover",
+      "tags": "tags.*.name",
+      "page": "url"
+    },
+    "detail": "/works/{id}",
+    "detailFields": {
+      "id": "id",
+      "images": "pages.*.original",
+      "tags": "tags.*.name",
+      "rating": "rating"
+    }
+  }
+}

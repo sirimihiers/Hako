@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "local.example-video",
+  "name": "example-video",
+  "version": "1.0.0",
+  "type": "html",
+  "baseUrl": "https://video.example",
+  "media": [
+    "video"
+  ],
+  "channels": [
+    {
+      "id": "latest",
+      "features": [
+        "browse",
+        "search"
+      ]
+    }
+  ],
+  "rules": {
+    "browse": "/list?page={page}&limit={limit}",
+    "search": "/search?q={query}&page={page}&limit={limit}",
+    "pagination": "page",
+    "items": "article",
+    "fields": {
+      "id": "a@data-id",
+      "title": "h2",
+      "rating": "a@data-rating",
+      "media": ".file@href",
+      "tags": ".tag",
+      "page": ".work@href"
+    }
+  }
+}

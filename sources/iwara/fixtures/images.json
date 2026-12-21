@@ -1,0 +1,11 @@
+{
+  "page": 0, "limit": 25, "count": 1,
+  "results": [
+    {"image": {
+      "id": "art42", "title": "Evening", "status": "active",
+      "rating": "ecchi", "user": {"name": "Sample Studio"},
+      "files": [{"id": "file-a"}, {"id": "file-b"}],
+      "tags": [{"id": "landscape"}]
+    }}
+  ]
+}

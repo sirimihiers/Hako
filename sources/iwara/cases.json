@@ -1,0 +1,25 @@
+{
+  "parser": "iwara",
+  "cases": [
+    {
+      "file": "list.json",
+      "expect": {
+        "items": [
+          {"id": "clip42", "title": "Moonrise", "kind": "video", "creator": "Sample Studio", "duration": 90, "tags": ["sky", "animation"], "rating": "sensitive", "media": null}
+        ],
+        "next": "1"
+      }
+    },
+    {
+      "file": "images.json",
+      "expect": {
+        "items": [
+          {"id": "art42", "kind": "image", "imageCount": 2, "rating": "adult", "tags": ["landscape"]}
+        ],
+        "next": null
+      }
+    },
+    {"file": "changed.json", "expect": {"failure": "parseError"}},
+    {"file": "blocked.json", "expect": {"items": []}}
+  ]
+}

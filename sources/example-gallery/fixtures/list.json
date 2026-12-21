@@ -1,0 +1,16 @@
+{
+  "data": {
+    "next": "p/2",
+    "works": [
+      {
+        "id": 42,
+        "title": "Clouds",
+        "user": {"name": "Sample Studio"},
+        "rating": "g",
+        "cover": "https://img.example/cover.jpg",
+        "tags": [{"name": "sky"}],
+        "url": "/works/42"
+      }
+    ]
+  }
+}

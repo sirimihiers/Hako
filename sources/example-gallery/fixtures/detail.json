@@ -1,0 +1,8 @@
+{
+  "id": 42, "rating": "g",
+  "tags": [{"name": "sky"}, {"name": "clouds"}],
+  "pages": [
+    {"original": "https://img.example/first.jpg"},
+    {"original": "https://img.example/second.jpg"}
+  ]
+}

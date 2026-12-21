@@ -1,0 +1,17 @@
+{
+  "parser": "exhentai",
+  "cases": [
+    {
+      "file": "gallery.html",
+      "request": "/g/42/0000000000/",
+      "expect": {
+        "items": [
+          {"id": "42", "title": "Clouds & Sky", "category": "Non-H", "tags": ["sky", "landscape"], "rating": "sensitive", "media": null}
+        ]
+      }
+    },
+    {"file": "login.html", "expect": {"failure": "authExpired"}},
+    {"file": "changed.html", "request": "/g/42/0000000000/", "expect": {"failure": "parseError"}},
+    {"file": "blocked.html", "request": "/g/42/0000000000/", "expect": {"items": []}}
+  ]
+}

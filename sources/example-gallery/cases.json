@@ -1,0 +1,39 @@
+{
+  "cases": [
+    {
+      "file": "list.json",
+      "request": "/list?after=&limit=25",
+      "detailFile": "detail.json",
+      "detailRequest": "/works/42",
+      "expect": {
+        "items": [
+          {
+            "id": "42", "title": "Clouds", "creator": "Sample Studio",
+            "kind": "image", "rating": "sensitive", "tags": ["sky"],
+            "images": ["https://img.example/first.jpg", "https://img.example/second.jpg"],
+            "detailTags": ["sky", "clouds"], "save": true
+          }
+        ],
+        "next": "p/2"
+      }
+    },
+    {
+      "file": "last.json",
+      "cursor": "p/2",
+      "request": "/list?after=p%2F2&limit=25",
+      "expect": {"items": [{"id": "43", "tags": ["sky"]}], "next": null}
+    },
+    {
+      "file": "list.json",
+      "query": "blue sky",
+      "request": "/search?q=blue%20sky&after=&limit=25",
+      "expect": {"items": [{"id": "42", "title": "Clouds"}], "next": "p/2"}
+    },
+    {
+      "file": "list.json",
+      "detailFile": "blocked.json",
+      "detailRequest": "/works/42",
+      "expect": {"failure": "parseError"}
+    }
+  ]
+}

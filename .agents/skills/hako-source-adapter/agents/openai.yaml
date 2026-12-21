@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hako 网站适配"
+  short_description: "开发和修复 Hako 图源、视频源，回放站点样本并验证应用接入"
+  default_prompt: "用 $hako-source-adapter 适配我指定的网站，按要求接入图源或视频源，验证实际支持的功能并列出未测项。"
