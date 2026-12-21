@@ -6,6 +6,9 @@ import 'data/danbooru_source.dart';
 import 'data/deviantart_source.dart';
 import 'data/feed_source.dart';
 import 'data/hanime_source.dart';
+import 'data/plugins/contracts/source_contract.dart';
+import 'data/plugins/manifest/source_manifest.dart';
+import 'data/plugins/plugin_feed_source.dart';
 import 'data/sakugabooru_source.dart';
 import 'model/feed_item.dart';
 import 'model/source_capabilities.dart';
@@ -25,6 +28,7 @@ enum DiscoverSourceKind {
   x,
   customSite,
   booruArtist,
+  plugin,
   customFallback,
 }
 
@@ -40,6 +44,7 @@ class DiscoverSourceOption {
     this.matchLabels = const {},
     this.matchConfigIds = const {},
     this.booruRanking,
+    this.supportsRemoteTagSearch = false,
   });
 
   factory DiscoverSourceOption.forBooruRanking(BooruRanking ranking) {
@@ -195,6 +200,32 @@ class DiscoverSourceOption {
     );
   }
 
+  /// 按启用态本地插件频道生成一等公民来源选项。
+  factory DiscoverSourceOption.fromPluginChannel(
+    PluginRuntime runtime,
+    SourceChannel channel,
+  ) {
+    final descriptor = runtime.manifest.descriptor;
+    final label = descriptor.channels.length == 1
+        ? runtime.manifest.name
+        : '${runtime.manifest.name} · ${channel.id}';
+    final host = _bareHost(runtime.siteKey);
+    final capabilities = runtime.capabilitiesFor(channel);
+    return DiscoverSourceOption(
+      key: descriptor.channelKey(pluginSubscriptionId, channel.id),
+      label: label,
+      kind: DiscoverSourceKind.plugin,
+      sourceId: SourceId.custom,
+      host: host.isEmpty ? null : host,
+      subtitle: host.isEmpty ? null : host,
+      matchLabels: {
+        if (label.trim().isNotEmpty) label.trim().toLowerCase(),
+      },
+      matchConfigIds: {descriptor.pluginId},
+      supportsRemoteTagSearch: capabilities.supportsRemoteTagSearch,
+    );
+  }
+
   /// 按真实订阅配置 [CustomSourceConfig] 生成独立选项，复用 `custom:<id>` 身份，
   /// 确保同域名不同标签/配置不会被合并。
   factory DiscoverSourceOption.fromCustomConfig(
@@ -257,6 +288,7 @@ class DiscoverSourceOption {
   final Set<String> matchLabels;
   final Set<String> matchConfigIds;
   final BooruRanking? booruRanking;
+  final bool supportsRemoteTagSearch;
 
   /// 是否是支持将用户搜索标签直接发送到远端标签检索接口的来源。
   bool get isRemoteTagSearchChannel =>
@@ -266,6 +298,7 @@ class DiscoverSourceOption {
         DiscoverSourceKind.customSite ||
         DiscoverSourceKind.booruArtist =>
           true,
+        DiscoverSourceKind.plugin => supportsRemoteTagSearch,
         DiscoverSourceKind.builtIn =>
           sourceId?.supportsBuiltInTagSearch ?? false,
         _ => false,
@@ -283,6 +316,8 @@ class DiscoverSourceOption {
       matchLabels: {...matchLabels, ...other.matchLabels},
       matchConfigIds: {...matchConfigIds, ...other.matchConfigIds},
       booruRanking: booruRanking ?? other.booruRanking,
+      supportsRemoteTagSearch:
+          supportsRemoteTagSearch || other.supportsRemoteTagSearch,
     );
   }
 
@@ -344,11 +379,14 @@ class DiscoverSourceOption {
           return nameLower.isNotEmpty && matchLabels.contains(nameLower);
         }
         return source.key == key;
+      case DiscoverSourceKind.plugin:
+        return source.key == key;
       case DiscoverSourceKind.customFallback:
         return source.id == SourceId.custom &&
             !_isPixivFeedSource(source) &&
             !_isXFeedSource(source) &&
-            source is! CustomBooruFeedSource;
+            source is! CustomBooruFeedSource &&
+            source is! PluginFeedSource;
     }
   }
 
@@ -399,7 +437,9 @@ class DiscoverSourceOption {
         return item.source == SourceId.custom && _isXFeedItem(item);
       case DiscoverSourceKind.customSite:
         if (item.source != SourceId.custom) return false;
-        if (_isPixivFeedItem(item) || _isXFeedItem(item)) return false;
+        if (_isPixivFeedItem(item) || _isXFeedItem(item) || item.isPluginWork) {
+          return false;
+        }
 
         final configId = _extractCustomConfigId(item.id);
         if (configId != null && matchConfigIds.isNotEmpty) {
@@ -415,10 +455,23 @@ class DiscoverSourceOption {
         final overrideLower =
             (item.sourceLabelOverride ?? '').trim().toLowerCase();
         return overrideLower.isNotEmpty && matchLabels.contains(overrideLower);
+      case DiscoverSourceKind.plugin:
+        if (item.source != SourceId.custom || !item.isPluginWork) return false;
+        final pluginId = _extractPluginId(item.id);
+        if (pluginId == null || !matchConfigIds.contains(pluginId)) {
+          return false;
+        }
+        final overrideLower =
+            (item.sourceLabelOverride ?? '').trim().toLowerCase();
+        if (overrideLower.isNotEmpty && matchLabels.isNotEmpty) {
+          return matchLabels.contains(overrideLower);
+        }
+        return true;
       case DiscoverSourceKind.customFallback:
         return item.source == SourceId.custom &&
             !_isPixivFeedItem(item) &&
-            !_isXFeedItem(item);
+            !_isXFeedItem(item) &&
+            !item.isPluginWork;
     }
   }
 
@@ -443,6 +496,7 @@ class DiscoverSourceOption {
         return item.source == SourceId.deviantArt.name;
       case DiscoverSourceKind.customSite:
       case DiscoverSourceKind.booruArtist:
+      case DiscoverSourceKind.plugin:
         if (item.source != SourceId.custom.name) return false;
         final pageHost = _bareHost(_hostOfUrl(item.pageUrl));
         if (_isPixivHost(pageHost) || _isXHost(pageHost)) return false;
@@ -561,6 +615,9 @@ List<DiscoverSourceOption> collectDiscoverSourceOptions({
       final option = _optionForFollowedArtist(artist);
       if (option != null) put(option);
     }
+    for (final entry in prefs.registry.pluginChannels) {
+      put(DiscoverSourceOption.fromPluginChannel(entry.runtime, entry.channel));
+    }
 
     for (final source in activeSources) {
       // 不从旧控制器恢复用户已关闭的榜单。
@@ -673,10 +730,22 @@ List<DiscoverSourceOption> collectOnlineTagSearchSourceOptions({
       final option = _optionForFollowedArtist(artist);
       if (option != null) put(option);
     }
+    for (final entry in prefs.registry.pluginChannels) {
+      if (!entry.runtime
+          .capabilitiesFor(entry.channel)
+          .supportsRemoteTagSearch) {
+        continue;
+      }
+      put(DiscoverSourceOption.fromPluginChannel(entry.runtime, entry.channel));
+    }
   }
 
   for (final source in activeSources) {
     if (source is BooruRankingFeedSource) continue;
+    if (source is PluginFeedSource &&
+        !source.capabilities.supportsRemoteTagSearch) {
+      continue;
+    }
     final matched = map.values.any((o) => o.matchesFeedSource(source));
     if (!matched) {
       final option = _optionForFeedSource(source);
@@ -793,6 +862,12 @@ DiscoverSourceOption _optionForFeedSource(FeedSource source) {
   if (source is CustomBooruFeedSource) {
     return DiscoverSourceOption.fromCustomConfig(source.config);
   }
+  if (source is PluginFeedSource) {
+    return DiscoverSourceOption.fromPluginChannel(
+      source.runtime,
+      source.channel,
+    );
+  }
   if (source.id != SourceId.custom) {
     return DiscoverSourceOption.builtIn(source.id);
   }
@@ -830,6 +905,26 @@ DiscoverSourceOption _optionForFeedItem(FeedItem item) {
 
   final label = (item.sourceLabelOverride ?? '').trim();
   final effectiveHost = _bareHost(_hostOfUrl(item.pageUrl));
+  if (item.isPluginWork) {
+    final pluginId = _extractPluginId(item.id);
+    final displayLabel = label.isNotEmpty
+        ? label
+        : (effectiveHost.isNotEmpty ? effectiveHost : (pluginId ?? '插件来源'));
+    return DiscoverSourceOption(
+      key: pluginId != null
+          ? 'plugin:$pluginId'
+          : (effectiveHost.isNotEmpty
+              ? 'plugin_host:$effectiveHost'
+              : 'source:custom'),
+      label: displayLabel,
+      kind: DiscoverSourceKind.plugin,
+      sourceId: SourceId.custom,
+      host: effectiveHost.isEmpty ? null : effectiveHost,
+      subtitle: effectiveHost.isEmpty ? null : effectiveHost,
+      matchLabels: {displayLabel.toLowerCase()},
+      matchConfigIds: {if (pluginId != null) pluginId},
+    );
+  }
   final configId = _extractCustomConfigId(item.id);
 
   if (configId != null && configId.isNotEmpty) {
@@ -988,6 +1083,14 @@ String _bareHost(String host) {
 String? _extractCustomConfigId(String itemId) {
   if (!itemId.startsWith('custom:')) return null;
   final rest = itemId.substring('custom:'.length);
+  final sep = rest.indexOf(':');
+  if (sep <= 0) return null;
+  return rest.substring(0, sep);
+}
+
+String? _extractPluginId(String itemId) {
+  if (!itemId.startsWith('plugin:')) return null;
+  final rest = itemId.substring('plugin:'.length);
   final sep = rest.indexOf(':');
   if (sep <= 0) return null;
   return rest.substring(0, sep);

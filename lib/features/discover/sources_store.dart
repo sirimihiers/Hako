@@ -121,6 +121,7 @@ class SourcesPreferences {
       (blueskyHandles.isNotEmpty ? 1 : 0) +
       (deviantArtTags.isNotEmpty ? 1 : 0) +
       customSources.where((s) => s.enabled).length +
+      pluginRuntimes.where((r) => r.enabled).length +
       followedArtists.where((a) => a.enabled).length +
       (enablePixivFollowLatest && hasPixivSession ? 1 : 0) +
       (enablePixivTop && hasPixivSession ? 1 : 0) +
@@ -141,6 +142,8 @@ class SourcesPreferences {
         'Pixiv ${pixivRankingMode.label}${enablePixivRankingR18 ? ' + R-18' : ''}',
       for (final custom in customSources)
         if (custom.enabled) custom.name,
+      for (final runtime in pluginRuntimes)
+        if (runtime.enabled) runtime.manifest.name,
     ];
     if (active.isEmpty) return '未启用任何在线来源（点击配置视频与图片源）';
     return '已启用：${active.join(' · ')}';

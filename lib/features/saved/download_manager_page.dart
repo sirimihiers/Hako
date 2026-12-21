@@ -153,6 +153,19 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
             child: const Text('清理'),
           ),
         ),
+        if (_manager.retryableFailedCount > 0) ...[
+          const SettingsRowDivider(),
+          SettingsRow(
+            icon: Icons.refresh,
+            title: '重试失败任务',
+            subtitle: '仅重试 ${_manager.retryableFailedCount} 个临时失败项，跳过规则或授权限制',
+            trailing: OutlinedButton(
+              style: channelSecondaryButtonStyle(context),
+              onPressed: _manager.retryAllFailed,
+              child: const Text('重试可重试项'),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -293,7 +306,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
               Expanded(
                 child: Text(
                   _progressText(task),
-                  maxLines: 1,
+                  maxLines: 2,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: task.status == DownloadTaskStatus.failed
@@ -371,11 +384,12 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
           ),
         ],
       DownloadTaskStatus.failed => [
-          action(
-            tooltip: '重试',
-            icon: Icons.refresh,
-            onPressed: () => _manager.retry(task.id),
-          ),
+          if (task.canRetry)
+            action(
+              tooltip: '重试',
+              icon: Icons.refresh,
+              onPressed: () => _manager.retry(task.id),
+            ),
           action(
             tooltip: '删除',
             icon: Icons.delete_outline,
@@ -384,11 +398,12 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
           ),
         ],
       DownloadTaskStatus.cancelled => [
-          action(
-            tooltip: '重试',
-            icon: Icons.refresh,
-            onPressed: () => _manager.retry(task.id),
-          ),
+          if (task.canRetry)
+            action(
+              tooltip: '重试',
+              icon: Icons.refresh,
+              onPressed: () => _manager.retry(task.id),
+            ),
           action(
             tooltip: '删除',
             icon: Icons.delete_outline,
@@ -416,7 +431,14 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
           color: Theme.of(context).colorScheme.onSurfaceVariant,
         ),
       DownloadTaskStatus.completed => (label: '已完成', color: channelAccent),
-      DownloadTaskStatus.failed => (label: '失败', color: channelDanger),
+      DownloadTaskStatus.failed => (
+          label: switch (task.effectiveFailureKind) {
+            final kind? when kind != DownloadFailureKind.retryable =>
+              kind.label,
+            _ => '失败',
+          },
+          color: channelDanger,
+        ),
       DownloadTaskStatus.cancelled => (
           label: '已取消',
           color: Theme.of(context).colorScheme.onSurfaceVariant,
@@ -445,7 +467,14 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
 
   static String _progressText(DownloadTask task) {
     if (task.status == DownloadTaskStatus.failed) {
-      return task.errorMessage ?? '下载失败，请重试。';
+      final raw = task.errorMessage?.trim();
+      if (raw != null && raw.isNotEmpty) return raw;
+      return switch (task.effectiveFailureKind) {
+        DownloadFailureKind.reconfirmRequired => '授权已失效，请返回作品重新确认。',
+        DownloadFailureKind.sourceUnavailable => '当前来源已停用或卸载，无法继续下载。',
+        DownloadFailureKind.policyBlocked => '内容不符合保存规则，已禁止下载。',
+        _ => '下载失败，请稍后重试。',
+      };
     }
     if (task.status == DownloadTaskStatus.completed) {
       return task.savedItemId == null ? '已保存' : '已保存 · 收藏 #${task.savedItemId}';

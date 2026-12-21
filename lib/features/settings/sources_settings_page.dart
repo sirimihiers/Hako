@@ -677,7 +677,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
               _SourceCard(
                 code: 'Video.',
                 title: 'Sakugabooru（原画作画视频站）',
-                description: '免登录读取高清 MP4 / WebM 动画作画片段，支持直接在线播放与保存到收藏库。',
+                description: '免登录读取高清 MP4 / WebM 动画作画片段，当前仅支持在线播放。',
                 enabled: _sakugaEnabled,
                 onToggle: (v) => setState(() => _sakugaEnabled = v),
                 child: Column(

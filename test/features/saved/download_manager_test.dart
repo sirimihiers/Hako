@@ -351,4 +351,120 @@ void main() {
     await manager.enqueue(_item(1));
     expect(manager.tasks, hasLength(1));
   });
+
+  test('失败分类往返持久化、兼容旧 JSON，且仅 retryable 允许单条与批量重试', () async {
+    final now = DateTime(2026, 12, 13, 10);
+    DownloadTask failedTask(
+      String id, {
+      String itemId = 'danbooru:1',
+      DownloadFailureKind? kind,
+      String? errorMessage,
+    }) =>
+        DownloadTask(
+          id: id,
+          itemId: itemId,
+          mediaUrl: 'https://cdn.example.test/$id.jpg',
+          pageUrl: 'https://danbooru.example.test/posts/$id',
+          kind: MediaKind.image,
+          title: '任务 $id',
+          authorName: '画师',
+          source: SourceId.danbooru,
+          rating: ContentRating.general,
+          tags: const ['landscape'],
+          status: DownloadTaskStatus.failed,
+          errorMessage: errorMessage,
+          failureKind: kind,
+          createdAt: now,
+          updatedAt: now,
+        );
+
+    final legacyNormal = failedTask('legacy-normal').toJson();
+    final legacyPlugin = failedTask(
+      'legacy-plugin',
+      itemId: 'plugin:org.example.image:image.example:NDI',
+    ).toJson();
+    final pausedPlugin = DownloadTask(
+      id: 'paused-plugin',
+      itemId: 'plugin:org.example.video:video.example:NDI',
+      mediaUrl: 'https://video.example/movie.mp4',
+      pageUrl: 'https://video.example/works/42',
+      kind: MediaKind.video,
+      title: '插件视频',
+      authorName: '画师',
+      source: SourceId.custom,
+      rating: ContentRating.general,
+      tags: const ['sky'],
+      status: DownloadTaskStatus.paused,
+      createdAt: now,
+      updatedAt: now,
+    ).toJson();
+
+    await file.writeAsString(jsonEncode({
+      'version': 1,
+      'maxConcurrent': 2,
+      'tasks': [
+        legacyNormal,
+        legacyPlugin,
+        pausedPlugin,
+        failedTask('source-off', kind: DownloadFailureKind.sourceUnavailable)
+            .toJson(),
+        failedTask('blocked', kind: DownloadFailureKind.policyBlocked).toJson(),
+        failedTask('reconfirm', kind: DownloadFailureKind.reconfirmRequired)
+            .toJson(),
+      ],
+    }));
+
+    final manager = createManager(persistent: true);
+    await manager.load();
+
+    final byId = {for (final task in manager.tasks) task.id: task};
+    expect(
+      byId['legacy-normal']!.effectiveFailureKind,
+      DownloadFailureKind.retryable,
+    );
+    expect(byId['legacy-normal']!.canRetry, isTrue);
+    expect(
+      byId['legacy-plugin']!.effectiveFailureKind,
+      DownloadFailureKind.reconfirmRequired,
+    );
+    expect(byId['legacy-plugin']!.canRetry, isFalse);
+    expect(byId['paused-plugin']!.status, DownloadTaskStatus.failed);
+    expect(
+      byId['paused-plugin']!.effectiveFailureKind,
+      DownloadFailureKind.reconfirmRequired,
+    );
+    expect(byId['paused-plugin']!.canRetry, isFalse);
+    expect(
+      byId['source-off']!.effectiveFailureKind,
+      DownloadFailureKind.sourceUnavailable,
+    );
+    expect(byId['source-off']!.canRetry, isFalse);
+    expect(
+      byId['blocked']!.effectiveFailureKind,
+      DownloadFailureKind.policyBlocked,
+    );
+    expect(byId['blocked']!.canRetry, isFalse);
+    expect(
+      byId['reconfirm']!.effectiveFailureKind,
+      DownloadFailureKind.reconfirmRequired,
+    );
+    expect(byId['reconfirm']!.canRetry, isFalse);
+    expect(manager.retryableFailedCount, 1);
+
+    // 单条重试必须拦截非 retryable 任务。
+    await manager.retry('legacy-plugin');
+    await manager.retry('paused-plugin');
+    await manager.retry('source-off');
+    await manager.retry('blocked');
+    await manager.retry('reconfirm');
+    await _flush();
+    expect(executor.started, isEmpty);
+
+    // 批量重试仅重排 retryable 项。
+    await manager.retryAllFailed();
+    await _flush();
+    expect(executor.started, ['legacy-normal']);
+    expect(manager.completedCount, 1);
+    expect(manager.failedCount, 5);
+  });
 }

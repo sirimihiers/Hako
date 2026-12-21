@@ -182,6 +182,128 @@ void main() {
     }
   });
 
+  testWidgets('插件多图连续收藏各自独立回执与收藏夹归属，保存中滑页不串状态', (tester) async {
+    fixture.imageBytesFor = (uri) =>
+        uri.path == '/second.png' ? samplePluginImageAlt : samplePluginImage;
+    final item = (await tester
+        .runAsync(() => fixture.install('image', withDetail: true)))!;
+    final pages =
+        (await tester.runAsync(() => item.pluginAccess!.gallery(() => true)))!;
+    expect(pages, hasLength(2));
+
+    final firstGate = Completer<void>();
+    var imageHits = 0;
+    fixture.onImage = () async {
+      imageHits++;
+      if (imageHits == 1) await firstGate.future;
+    };
+
+    final (folderA, folderB) = (await tester.runAsync(() async {
+      final a = await repo.database.createCollection('夹A');
+      final b = await repo.database.createCollection('夹B');
+      return (a, b);
+    }))!;
+
+    var activeIndex = 0;
+    final bookmark = ImageBookmark(
+      item: item,
+      repository: () async => repo,
+      canAccess: () => true,
+      knownOriginalUrl: () => pages[activeIndex],
+      blockedTagsStore: blocked,
+    );
+    addTearDown(bookmark.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: SaveImageAction(
+            bookmark: bookmark,
+            onExportToLocal: () async => null,
+            onMessage: (_) {},
+          ),
+        ),
+      ),
+    ));
+
+    Future<void> waitFor(bool Function() ready) async {
+      for (var i = 0; i < 80 && !ready(); i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)));
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+    }
+
+    // 在第 1 张发起收藏，阻塞下载期间切到第 2 张，状态不得串联。
+    await tester.tap(find.text('收藏图片'));
+    await tester.pump();
+    expect(find.text('收藏中…'), findsOneWidget);
+
+    activeIndex = 1;
+    bookmark.syncTarget();
+    await tester.pump();
+    expect(find.text('收藏中…'), findsNothing);
+    expect(find.text('收藏图片'), findsOneWidget);
+    expect(bookmark.archived, isFalse);
+
+    // 放行第 1 张完成：第 2 张仍保持未收藏，可继续独立收藏。
+    firstGate.complete();
+    await waitFor(() =>
+        find.text('已收藏。').evaluate().isNotEmpty ||
+        find.text('加入收藏夹').evaluate().isNotEmpty);
+    expect(find.text('收藏图片'), findsOneWidget);
+    expect(bookmark.archived, isFalse);
+
+    // 独立收藏第 2 张。
+    await tester.tap(find.text('收藏图片'));
+    await tester.pump();
+    await waitFor(() => !bookmark.busy && bookmark.archived);
+    expect(find.text('已收藏 · 收藏夹'), findsOneWidget);
+    final secondId = bookmark.receipt!.itemId;
+
+    // 切回第 1 张核验独立回执并分别归入不同收藏夹。
+    activeIndex = 0;
+    bookmark.syncTarget();
+    await tester.pumpAndSettle();
+    expect(find.text('已收藏 · 收藏夹'), findsOneWidget);
+    final firstId = bookmark.receipt!.itemId;
+    expect(firstId, isNot(secondId));
+
+    await tester.tap(find.text('已收藏 · 收藏夹'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('夹A'));
+    await tester.pump();
+    await tester.tap(find.text('完成'));
+    await waitFor(() => find.text('已更新收藏夹。').evaluate().isNotEmpty);
+
+    activeIndex = 1;
+    bookmark.syncTarget();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('已收藏 · 收藏夹'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('夹B'));
+    await tester.pump();
+    await tester.tap(find.text('完成'));
+    await waitFor(() => find.text('已更新收藏夹。').evaluate().isNotEmpty);
+
+    final rows =
+        (await tester.runAsync(() => repo.database.watchActive().first))!;
+    expect(rows, hasLength(2));
+    expect(
+      await tester
+          .runAsync(() => repo.database.getCollectionIdsForItem(firstId)),
+      {folderA},
+    );
+    expect(
+      await tester
+          .runAsync(() => repo.database.getCollectionIdsForItem(secondId)),
+      {folderB},
+    );
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
   test('详情新增个人屏蔽词时，未取原图也未落盘', () async {
     final item = await fixture.install('image', withDetail: true);
     await blocked.add('painting');

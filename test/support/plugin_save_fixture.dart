@@ -11,6 +11,10 @@ final samplePluginImage = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
 );
 
+final samplePluginImageAlt = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC',
+);
+
 Map<String, Object?> pluginManifest(String media, {bool detail = false}) => {
       'schemaVersion': 1,
       'id': 'org.example.$media',
@@ -53,9 +57,10 @@ Map<String, Object?> pluginManifest(String media, {bool detail = false}) => {
 /// Only network responses are synthetic. Install, normalization, file writes
 /// and queue execution all run through the app.
 final class PluginFixture implements PluginTransport, PluginVideoTransport {
-  PluginFixture({this.videoBytes = const []});
+  PluginFixture({this.videoBytes = const [], this.imageBytesFor});
 
   final List<int> videoBytes;
+  List<int> Function(Uri uri)? imageBytesFor;
   final requests = <Uri>[];
   final overrides = <String, Object?>{};
   final detail = <String, Object?>{
@@ -98,7 +103,8 @@ final class PluginFixture implements PluginTransport, PluginVideoTransport {
     requests.add(uri);
     if (request.kind == PluginRequestKind.image) {
       await onImage?.call();
-      return PluginResponse(uri, 200, samplePluginImage);
+      return PluginResponse(
+          uri, 200, imageBytesFor?.call(uri) ?? samplePluginImage);
     }
     final video = uri.host == 'video.example';
     final row = {

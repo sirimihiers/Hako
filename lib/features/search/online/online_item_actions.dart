@@ -139,6 +139,19 @@ class OnlineItemActions {
     final focus = OriginalImageFocus();
     bool active() => focus.isOpen && canAccess();
     List<String?>? galleryUrls = resolvedPageUrls;
+    var viewerPageIndex = initialIndex;
+    void syncViewerTarget() {
+      if (!item.isPluginWork) return;
+      final pages = galleryUrls;
+      if (pages == null || pages.isEmpty) {
+        bookmark.clearViewerTarget();
+        return;
+      }
+      final safeIndex = viewerPageIndex.clamp(0, pages.length - 1);
+      bookmark.setViewerTarget(pages[safeIndex]);
+    }
+
+    syncViewerTarget();
     final page0Url = galleryUrls?.firstOrNull ?? originalUrl;
     final plan = feedFullscreenImagePlan(
       item,
@@ -184,7 +197,10 @@ class OnlineItemActions {
                             refresh: refresh,
                             foreground: true,
                           );
-                    if (pages != null) galleryUrls = pages;
+                    if (pages != null) {
+                      galleryUrls = pages;
+                      if (focus.isOpen) syncViewerTarget();
+                    }
                     return pages;
                   },
                 ),
@@ -195,12 +211,8 @@ class OnlineItemActions {
                 sourceLabel: item.sourceCaption,
                 onPageChanged: item.isPluginWork
                     ? (index) {
-                        final pages = galleryUrls;
-                        if (pages != null &&
-                            index >= 0 &&
-                            index < pages.length) {
-                          bookmark.viewerOriginal = pages[index];
-                        }
+                        viewerPageIndex = index;
+                        syncViewerTarget();
                       }
                     : null,
                 onSavePageToGallery: (pageIndex) {
@@ -226,7 +238,7 @@ class OnlineItemActions {
         ),
       );
     } finally {
-      bookmark.viewerOriginal = null;
+      bookmark.clearViewerTarget();
       focus.close();
     }
   }
@@ -276,6 +288,7 @@ class OnlineItemActions {
     var currentPageIndex = 0;
     List<String?>? resolvedPageUrls;
     List<ImageProvider<Object>?>? resolvedPageProviders;
+    ImageBookmark? bookmark;
 
     String? page0Url() =>
         resolvedPageUrls?.firstOrNull ?? drawnDetailUrl ?? originalUrl;
@@ -317,10 +330,12 @@ class OnlineItemActions {
             onPagesResolved: (urls, providers) {
               resolvedPageUrls = urls;
               resolvedPageProviders = providers;
+              bookmark?.syncTarget();
             },
             onPageChanged: (index, _, provider) {
               currentPageIndex = index;
               if (provider != null) drawnMotionFrame = provider;
+              bookmark?.syncTarget();
             },
           )
         : feedDetailPreview(
@@ -414,7 +429,7 @@ class OnlineItemActions {
       }
     }
     final isPixivWork = RegExp(r'^pixiv:[0-9]+$').hasMatch(item.id);
-    final bookmark = isVideo
+    bookmark = isVideo
         ? null
         : ImageBookmark(
             item: item,
@@ -426,6 +441,15 @@ class OnlineItemActions {
                 session.controller.itemWithCurrentRating(item).rating.index <=
                     item.rating.index,
             knownOriginalUrl: isPixivWork ? page0Url : activePageUrl,
+            isTargetMissing: item.isPluginWork
+                ? () {
+                    final urls = resolvedPageUrls;
+                    return urls != null &&
+                        currentPageIndex >= 0 &&
+                        currentPageIndex < urls.length &&
+                        urls[currentPageIndex] == null;
+                  }
+                : null,
             currentTags: () => {
               ...knownTags,
               ...sourceController.tagsFor(item),
@@ -514,7 +538,7 @@ class OnlineItemActions {
                   openFullImage(
                     context,
                     item,
-                    activePageUrl(),
+                    page0Url(),
                     drawnDetail ?? gridImage,
                     canAccess,
                     bookmark!,

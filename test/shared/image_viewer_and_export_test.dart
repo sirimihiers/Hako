@@ -16,12 +16,15 @@ import 'package:hako/features/discover/feed_controller.dart';
 import 'package:hako/features/discover/feed_image_preview.dart';
 import 'package:hako/features/discover/feed_original_image.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/save_image_action.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/saved/saved_page.dart';
 import 'package:hako/shared/image_viewer_page.dart';
 import 'package:hako/shared/local_media_exporter.dart';
 import 'package:hako/shared/media/media_action_copy.dart';
+
+import '../support/plugin_save_fixture.dart';
 
 /// 1x1 透明 PNG 像素，用于测试中真实解码的本地图片。
 final Uint8List _samplePngBytes = base64Decode(
@@ -673,6 +676,87 @@ void main() {
       expect(result.savedPath, isNotNull);
       expect(File(result.savedPath!).existsSync(), isTrue);
       expect(File(result.savedPath!).readAsBytesSync(), _samplePngBytes);
+    });
+  });
+
+  group('全屏插件多图目标同步', () {
+    testWidgets('全屏切页同步独立收藏状态，缺页目标不复用首页回执', (tester) async {
+      final fixture = PluginFixture(
+        imageBytesFor: (uri) => uri.path == '/second.png'
+            ? samplePluginImageAlt
+            : samplePluginImage,
+      );
+      addTearDown(fixture.store.dispose);
+      final pluginItem = (await tester
+          .runAsync(() => fixture.install('image', withDetail: true)))!;
+      final pages = (await tester
+          .runAsync(() => pluginItem.pluginAccess!.gallery(() => true)))!;
+      final db = SavedDatabase(NativeDatabase.memory());
+      final dir = Directory.systemTemp.createTempSync('viewer-plugin-sync-');
+      final repo = SavedRepository(database: db, filesDirectory: dir);
+      final bookmark = ImageBookmark(
+        item: pluginItem,
+        repository: () async => repo,
+        canAccess: () => true,
+        knownOriginalUrl: () => pages.first,
+      );
+      addTearDown(bookmark.dispose);
+      bookmark.setViewerTarget(pages.first);
+
+      await tester.pumpWidget(MaterialApp(
+        home: ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          initialGalleryPages: [
+            MemoryImage(_samplePngBytes),
+            MemoryImage(_samplePngBytes),
+          ],
+          onPageChanged: (index) => bookmark.setViewerTarget(pages[index]),
+          archive: bookmark,
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('收藏'));
+      for (var i = 0; i < 80 && (bookmark.busy || !bookmark.archived); i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)));
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('已收藏'), findsOneWidget);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+      await tester.pumpAndSettle();
+      expect(find.text('2/2'), findsOneWidget);
+      expect(find.text('收藏'), findsOneWidget);
+      expect(find.text('已收藏'), findsNothing);
+
+      // 缺页目标不能回退到首页或复用首页回执。
+      bookmark.setViewerTarget(null);
+      await tester.pumpAndSettle();
+      expect(bookmark.archived, isFalse);
+      final missingMsg = await tester.runAsync(
+        () => bookmark.submit(tester.element(find.byType(Scaffold))),
+      );
+      expect(missingMsg, '这张原图暂不可用，请先重试。');
+
+      bookmark.setViewerTarget(pages.last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('收藏'));
+      for (var i = 0; i < 80 && (bookmark.busy || !bookmark.archived); i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 15)));
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('已收藏'), findsOneWidget);
+
+      final rows = (await tester.runAsync(() => db.watchActive().first))!;
+      expect(rows, hasLength(2));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await tester.runAsync(db.close);
+      dir.deleteSync(recursive: true);
     });
   });
 }

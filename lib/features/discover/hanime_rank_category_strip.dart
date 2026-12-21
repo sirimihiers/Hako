@@ -20,36 +20,44 @@ class HanimeRankCategoryStrip extends StatelessWidget {
   final ValueChanged<HanimeGenre> onSelect;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${showSourceName ? 'Hanime1 · ' : ''}分类${options.sort.label}',
-                style: channelMono(context, fontWeight: FontWeight.w700)),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  for (final genre in options.genres)
-                    Padding(
-                      padding: const EdgeInsetsDirectional.only(end: 8),
-                      child: ChoiceChip(
-                        label: Text(genre.label),
-                        selected: active == genre,
-                        selectedColor: channelAccent.withValues(alpha: 0.14),
-                        checkmarkColor: channelAccent,
-                        onSelected: (selected) {
-                          if (selected && active != genre) onSelect(genre);
-                        },
-                      ),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final chipForeground = theme.colorScheme.onSurface;
+    final chipLabelStyle = (theme.chipTheme.labelStyle ??
+            const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600))
+        .copyWith(color: chipForeground);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('${showSourceName ? 'Hanime1 · ' : ''}分类${options.sort.label}',
+              style: channelMono(context, fontWeight: FontWeight.w700)),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [
+                for (final genre in options.genres)
+                  Padding(
+                    padding: const EdgeInsetsDirectional.only(end: 8),
+                    child: ChoiceChip(
+                      label: Text(genre.label),
+                      labelStyle: chipLabelStyle,
+                      selected: active == genre,
+                      selectedColor: channelAccent.withValues(alpha: 0.14),
+                      checkmarkColor: channelAccent,
+                      onSelected: (selected) {
+                        if (selected && active != genre) onSelect(genre);
+                      },
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
-          ],
-        ),
-      );
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 /// A composite may have some results even when a category couldn't be read.

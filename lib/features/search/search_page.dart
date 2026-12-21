@@ -933,9 +933,9 @@ class _SearchPageState extends State<SearchPage>
           if (snapshot.hasError) {
             return Padding(
               padding: EdgeInsets.only(top: channelTopInset(bodyContext)),
-              child: ChannelEmptyCard(
+              child: const ChannelEmptyCard(
                 code: 'Tags // ERROR',
-                message: '收藏库打开失败：${snapshot.error}',
+                message: '收藏库打开失败，请稍后重试。',
               ),
             );
           }

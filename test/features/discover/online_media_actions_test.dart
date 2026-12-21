@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:drift/native.dart';
+import 'package:flutter/services.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/shared/image_viewer_page.dart';
 import 'package:hako/shared/local_media_exporter.dart';
@@ -24,6 +25,8 @@ import 'package:hako/features/video/inline_video_preview.dart';
 import 'package:hako/features/video/online_video.dart';
 import 'package:hako/design_system/primitives/hako_panel.dart';
 import 'package:material_ui/material_ui.dart';
+
+import '../../support/plugin_save_fixture.dart';
 
 /// 直接返回固定条目的假来源，测试动作器时不走网络。
 class _FixtureSource extends FeedSource {
@@ -122,10 +125,13 @@ Future<BuildContext> _hostContext(WidgetTester tester) async {
 }
 
 Future<void> _settleFolders(WidgetTester tester) async {
-  for (var i = 0; i < 12; i++) {
+  for (var i = 0; i < 80; i++) {
     await tester
-        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 12)));
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 15)));
     await tester.pump(const Duration(milliseconds: 40));
+    if (i >= 11 && find.byType(CircularProgressIndicator).evaluate().isEmpty) {
+      break;
+    }
   }
   await tester.pumpAndSettle();
 }
@@ -602,6 +608,82 @@ void main() {
       await tester.pumpAndSettle();
       await opened;
     }, () => MockClient((_) async => http.Response.bytes(pngBytes, 200)));
+    await tester.pumpWidget(const SizedBox());
+    await _settleFolders(tester);
+    await tester.runAsync(db.close);
+    folder.deleteSync(recursive: true);
+  });
+
+  testWidgets('插件多图详情与全屏看图同步各页独立收藏状态，切页不串回执', (tester) async {
+    final fixture = PluginFixture(
+      imageBytesFor: (uri) =>
+          uri.path == '/second.png' ? samplePluginImageAlt : samplePluginImage,
+    );
+    addTearDown(fixture.store.dispose);
+    final pluginItem = (await tester
+        .runAsync(() => fixture.install('image', withDetail: true)))!;
+    final controller = await _loadedController(pluginItem);
+    addTearDown(controller.dispose);
+
+    final db = SavedDatabase(NativeDatabase.memory());
+    final folder = Directory.systemTemp.createTempSync('plugin-sync-');
+    final repo = SavedRepository(database: db, filesDirectory: folder);
+
+    final actions = OnlineMediaActions(
+      controllerRef: FeedControllerReference(controller),
+      nsfwFilter: () => NsfwFilter.sfwOnly,
+      sourcesStore: fixture.store,
+      repository: () async => repo,
+    );
+    final context = await _hostContext(tester);
+
+    final opened = actions.showDetail(context, pluginItem);
+    await _settleFolders(tester);
+    expect(find.text('1/2'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('收藏图片'));
+    await tester.tap(find.text('收藏图片'));
+    await _settleFolders(tester);
+    expect(find.text('已收藏 · 收藏夹'), findsOneWidget);
+
+    await tester.ensureVisible(find.byType(PageView));
+    await tester.tap(find.bySemanticsLabel('查看大图'));
+    await _settleFolders(tester);
+    expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+    expect(find.text('已收藏'), findsOneWidget);
+
+    // 切换到第 2 张：全屏按钮应立即恢复为未收藏并可独立收藏。
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await _settleFolders(tester);
+    expect(
+      find.descendant(
+        of: find.byType(ChannelImageViewerPage),
+        matching: find.text('2/2'),
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('收藏'), findsOneWidget);
+    expect(find.text('已收藏'), findsNothing);
+
+    await tester.tap(find.text('收藏'));
+    await _settleFolders(tester);
+    expect(find.text('已收藏'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('返回'));
+    await _settleFolders(tester);
+    expect(find.text('已收藏 · 收藏夹'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('关闭'));
+    await _settleFolders(tester);
+    await opened;
+
+    final rows = (await tester.runAsync(() => db.watchActive().first))!;
+    expect(rows, hasLength(2));
+    expect(
+      rows.map((r) => r.mediaUrl).toSet(),
+      {'https://image.example/first.png', 'https://image.example/second.png'},
+    );
+
     await tester.pumpWidget(const SizedBox());
     await _settleFolders(tester);
     await tester.runAsync(db.close);

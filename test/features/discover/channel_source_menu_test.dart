@@ -1,8 +1,13 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:hako/features/discover/channel_source_menu.dart';
+import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/discover/source_filter.dart';
 import 'package:hako/features/discover/sources_store.dart';
+
+import '../../support/plugin_save_fixture.dart';
 
 void main() {
   testWidgets('榜单在原站二级菜单内；各站模式互斥、其他站保留，未验证入口不显示', (tester) async {
@@ -223,5 +228,111 @@ void main() {
     await tester.tap(find.byTooltip('取消全选 Danbooru'));
     await tester.pumpAndSettle();
     expect(draft, isEmpty);
+  });
+
+  testWidgets('启用态插件作为一等公民进入来源菜单与启用计数，并按搜索能力过滤在线搜索选项', (tester) async {
+    final fixture = PluginFixture();
+    addTearDown(fixture.store.dispose);
+    final searchableItem =
+        await fixture.install('image', withDetail: true, search: true);
+    final browseOnlyManifest = {
+      'schemaVersion': 1,
+      'id': 'org.example.browseonly',
+      'name': 'Browse Only',
+      'version': '1.0.0',
+      'type': 'json',
+      'baseUrl': 'https://browseonly.example',
+      'media': ['image'],
+      'channels': [
+        {
+          'id': 'feed',
+          'features': ['browse'],
+        },
+      ],
+      'rules': {
+        'browse': '/list',
+        'items': 'items',
+        'fields': {
+          'id': 'id',
+          'media': 'media',
+          'tags': 'tags',
+          'rating': 'rating',
+          'page': 'page',
+        },
+        'pagination': 'none',
+      },
+    };
+    await fixture.store.installPlugin(
+      await fixture.store
+          .previewPlugin(utf8.encode(jsonEncode(browseOnlyManifest))),
+      enableNew: true,
+    );
+
+    final prefs = fixture.store.prefs;
+    expect(prefs.enabledCount, 2);
+    expect(prefs.summary, contains('Test image'));
+    expect(prefs.summary, contains('Browse Only'));
+
+    final discoverOptions = collectDiscoverSourceOptions(prefs: prefs);
+    final searchable = discoverOptions
+        .singleWhere((o) => o.key == 'plugin:org.example.image:default:latest');
+    final browseOnly = discoverOptions.singleWhere(
+        (o) => o.key == 'plugin:org.example.browseonly:default:feed');
+    expect(searchable.kind, DiscoverSourceKind.plugin);
+    expect(searchable.isRemoteTagSearchChannel, isTrue);
+    expect(searchable.matchesFeedItem(searchableItem), isTrue);
+    expect(browseOnly.kind, DiscoverSourceKind.plugin);
+    expect(browseOnly.isRemoteTagSearchChannel, isFalse);
+
+    final searchOptions = collectOnlineTagSearchSourceOptions(prefs: prefs);
+    expect(searchOptions.map((o) => o.key), [searchable.key]);
+
+    // 停用后不计入 enabledCount、summary，也不出现在来源菜单。
+    await fixture.store.enablePlugin('org.example.browseonly', false);
+    expect(fixture.store.prefs.enabledCount, 1);
+    expect(fixture.store.prefs.summary, isNot(contains('Browse Only')));
+    expect(
+      collectDiscoverSourceOptions(prefs: fixture.store.prefs)
+          .map((o) => o.key),
+      isNot(contains(browseOnly.key)),
+    );
+
+    final draft = <DiscoverSourceOption>{};
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: StatefulBuilder(
+          builder: (context, setState) => ChannelSourceMenu(
+            options: discoverOptions,
+            selectedKeys: draft.map((o) => o.key).toSet(),
+            onToggle: (option) => setState(() => option.toggleIn(draft)),
+            onClear: () => setState(draft.clear),
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Test image'), findsOneWidget);
+    expect(find.text('Browse Only'), findsOneWidget);
+    expect(find.text('自定义'), findsNothing);
+    // 确认无插件时统计与文案保持不变。
+    const emptyPrefs = SourcesPreferences();
+    expect(emptyPrefs.enabledCount, 0);
+    expect(emptyPrefs.summary, '未启用任何在线来源（点击配置视频与图片源）');
+    expect(searchableItem.isPluginWork, isTrue);
+    expect(
+      DiscoverSourceOption.customHost(
+        host: 'image.example',
+        label: 'Custom',
+      ).matchesFeedItem(searchableItem),
+      isFalse,
+    );
+    expect(
+      const DiscoverSourceOption(
+        key: 'source:custom',
+        label: '自定义',
+        kind: DiscoverSourceKind.customFallback,
+        sourceId: SourceId.custom,
+      ).matchesFeedItem(searchableItem),
+      isFalse,
+    );
   });
 }

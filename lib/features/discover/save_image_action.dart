@@ -11,14 +11,30 @@ import 'data/content_rules.dart';
 import 'image_saver.dart';
 import 'model/feed_item.dart';
 
-/// One work, one operation: sheet and viewer share both progress and the
-/// committed row ID. The caller owns this object for the detail's lifetime.
+typedef _TargetKey = ({String workId, Object? scope, String? handle});
+
+final class _TargetState {
+  bool busy = false;
+  SavedRepository? owner;
+  BookmarkResult? receipt;
+}
+
+typedef _BookmarkSubmitOutcome = ({
+  String? message,
+  _TargetKey target,
+  SavedRepository? owner,
+  BookmarkResult? receipt,
+});
+
+/// One work, one operation for normal/Pixiv works; per-handle receipt and busy
+/// state for plugin multi-image works (handles stay strictly in memory).
 class ImageBookmark extends ChangeNotifier implements ImageArchive {
   ImageBookmark({
     required this.item,
     required this.repository,
     required this.canAccess,
     required this.knownOriginalUrl,
+    this.isTargetMissing,
     this.blockedTagsStore,
     this.currentTags,
     this.onSaveImage,
@@ -28,25 +44,122 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
   final Future<SavedRepository> Function() repository;
   final bool Function() canAccess;
   final String? Function() knownOriginalUrl;
+  final bool Function()? isTargetMissing;
 
   /// The viewer may have swiped away from the page selected in the sheet.
-  String? viewerOriginal;
+  String? _viewerOriginal;
+  bool _hasViewerTarget = false;
+  String? get viewerOriginal => _viewerOriginal;
+  set viewerOriginal(String? value) {
+    if (value == null) {
+      clearViewerTarget();
+    } else {
+      setViewerTarget(value);
+    }
+  }
+
   final Iterable<String> Function()? currentTags;
   final CustomBlockedTagsStore? blockedTagsStore;
   final Future<BookmarkResult> Function(FeedItem item)? onSaveImage;
 
   bool _disposed = false;
-  bool _busy = false;
   // 归类只使用产生这份回执的真实仓库，不按作品 URL 重新查找，也不把
   // 外部自定义收藏回调返回的 ID 写到默认库。
-  SavedRepository? _owner;
-  BookmarkResult? _receipt;
-  BookmarkResult? get receipt => _receipt;
+  final Map<_TargetKey, _TargetState> _states = {};
+  final Map<_TargetKey, _TargetKey> _resolvedAliases = {};
+  _TargetKey? _lastMissingViewerTarget;
+  int _missingViewerSeq = 0;
 
-  bool get _canOrganize {
+  void setViewerTarget(String? handle) {
+    if (_disposed) return;
+    final changed = !_hasViewerTarget || _viewerOriginal != handle;
+    _hasViewerTarget = true;
+    _viewerOriginal = handle;
+    _lastMissingViewerTarget =
+        handle == null ? _newMissingTarget('viewer') : null;
+    if (changed) notifyListeners();
+  }
+
+  void clearViewerTarget() {
+    if (_disposed) return;
+    final changed = _hasViewerTarget || _viewerOriginal != null;
+    _hasViewerTarget = false;
+    _viewerOriginal = null;
+    _lastMissingViewerTarget = null;
+    if (changed) notifyListeners();
+  }
+
+  /// 详情页切页或图集重新解析后刷新当前目标的展示状态。
+  void syncTarget() {
+    if (!_disposed) notifyListeners();
+  }
+
+  _TargetKey _newMissingTarget(String kind) => (
+        workId: item.id,
+        scope: item.pluginAccess,
+        handle: '__missing__:$kind:${++_missingViewerSeq}',
+      );
+
+  ({String? handle, bool missing}) _readCurrentSelection() {
+    if (!item.isPluginWork) {
+      final handle = _hasViewerTarget ? _viewerOriginal : knownOriginalUrl();
+      return (handle: handle, missing: false);
+    }
+    if (_hasViewerTarget) {
+      return (handle: _viewerOriginal, missing: _viewerOriginal == null);
+    }
+    final handle = knownOriginalUrl();
+    final missing = isTargetMissing?.call() == true;
+    return (handle: missing ? null : handle, missing: missing);
+  }
+
+  _TargetKey _rawTargetKeyFor(String? handle, {bool missing = false}) {
+    if (!item.isPluginWork) {
+      return (workId: item.id, scope: null, handle: null);
+    }
+    if (missing) {
+      return _hasViewerTarget && _lastMissingViewerTarget != null
+          ? _lastMissingViewerTarget!
+          : (workId: item.id, scope: item.pluginAccess, handle: '__missing__');
+    }
+    return (workId: item.id, scope: item.pluginAccess, handle: handle);
+  }
+
+  _TargetKey _resolveAlias(_TargetKey key) {
+    var current = key;
+    final visited = <_TargetKey>{};
+    while (visited.add(current)) {
+      final next = _resolvedAliases[current];
+      if (next == null) break;
+      current = next;
+    }
+    return current;
+  }
+
+  _TargetKey get _currentTargetKey {
+    final selection = _readCurrentSelection();
+    return _resolveAlias(
+      _rawTargetKeyFor(selection.handle, missing: selection.missing),
+    );
+  }
+
+  _TargetState _stateFor(_TargetKey key, {bool create = false}) {
+    final resolved = _resolveAlias(key);
+    if (!create) return _states[resolved] ?? _TargetState();
+    return _states.putIfAbsent(resolved, _TargetState.new);
+  }
+
+  BookmarkResult? _receiptFor(_TargetKey key) => _stateFor(key).receipt;
+  SavedRepository? _ownerFor(_TargetKey key) => _stateFor(key).owner;
+
+  BookmarkResult? get receipt => _stateFor(_currentTargetKey).receipt;
+  SavedRepository? get _owner => _stateFor(_currentTargetKey).owner;
+
+  bool _canOrganizeFor(_TargetKey key) {
+    final state = _stateFor(key);
     if (_disposed ||
-        _owner == null ||
-        _receipt?.active != true ||
+        state.owner == null ||
+        state.receipt?.active != true ||
         blockedTagsStore?.loaded == false ||
         !canAccess()) {
       return false;
@@ -57,9 +170,9 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
   }
 
   @override
-  bool get busy => _busy;
+  bool get busy => _stateFor(_currentTargetKey).busy;
   @override
-  bool get archived => _receipt != null;
+  bool get archived => receipt != null;
 
   @override
   void dispose() {
@@ -70,7 +183,28 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
 
   @override
   Future<String?> submit(BuildContext context) async {
-    if (_disposed || busy || archived || !context.mounted) return null;
+    return (await _submitWithTarget(context))?.message;
+  }
+
+  Future<_BookmarkSubmitOutcome?> _submitWithTarget(
+      BuildContext context) async {
+    if (_disposed || !context.mounted) return null;
+    final selection = _readCurrentSelection();
+    final requestedKey =
+        _rawTargetKeyFor(selection.handle, missing: selection.missing);
+    final initialKey = _resolveAlias(requestedKey);
+    final initialState = _stateFor(initialKey, create: true);
+    if (initialState.busy || initialState.receipt != null) return null;
+
+    if (item.isPluginWork && selection.missing) {
+      return (
+        message: '这张原图暂不可用，请先重试。',
+        target: initialKey,
+        owner: null,
+        receipt: null,
+      );
+    }
+
     bool active() =>
         !_disposed &&
         context.mounted &&
@@ -79,16 +213,53 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
     void check() => checkFeedImageAccess(item,
         customBlockedTagsStore: blockedTagsStore, canAccess: active);
 
-    _busy = true;
+    final busyStates = <_TargetState>{initialState};
+    initialState.busy = true;
+    var frozenKey = initialKey;
+    var frozenOriginal = selection.handle;
+    var addedAlias = false;
     notifyListeners();
     try {
       check();
-      // Freeze the identity while a dialog is open; a newly loaded original
-      // must not change which row a user just agreed to restore.
-      final original = viewerOriginal ?? knownOriginalUrl();
       final override = onSaveImage;
       SavedRepository? owner;
       ({SaveOutcome outcome, String hash, FeedItem stored})? offline;
+      if (override == null &&
+          item.isPluginWork &&
+          (frozenOriginal == null || frozenOriginal == item.mediaUrl)) {
+        final access = item.pluginAccess!;
+        final pages = await access.gallery(() => active() && access.active);
+        if (!context.mounted || _disposed) return null;
+        check();
+        final resolved = frozenOriginal == null ||
+                (frozenOriginal == item.mediaUrl &&
+                    !pages.contains(frozenOriginal))
+            ? pages.firstOrNull
+            : frozenOriginal;
+        if (resolved == null || !pages.contains(resolved)) {
+          throw const ImageDownloadException('该页原图暂不可用。');
+        }
+        if (resolved != frozenOriginal) {
+          frozenOriginal = resolved;
+          final resolvedKey = _rawTargetKeyFor(resolved);
+          final resolvedState = _stateFor(resolvedKey, create: true);
+          if (resolvedState.receipt != null) {
+            _resolvedAliases[requestedKey] = resolvedKey;
+            return (
+              message: '这张图片已经在收藏库里了。',
+              target: resolvedKey,
+              owner: resolvedState.owner,
+              receipt: resolvedState.receipt,
+            );
+          }
+          if (resolvedState.busy) return null;
+          _resolvedAliases[requestedKey] = resolvedKey;
+          addedAlias = true;
+          resolvedState.busy = true;
+          busyStates.add(resolvedState);
+          frozenKey = resolvedKey;
+        }
+      }
       Future<BookmarkResult> write({int? restoreId}) async {
         final repo = owner ??= await repository();
         check();
@@ -97,14 +268,14 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
               repository: repo, customBlockedTagsStore: blockedTagsStore);
           try {
             offline = await saver.savePluginOriginal(item,
-                handle: original, canAccess: active);
+                handle: frozenOriginal, canAccess: active);
           } finally {
             saver.close();
           }
         }
         final result = await repo.bookmarkImage(offline?.stored ?? item,
             offlineHash: offline?.hash,
-            knownOriginalUrl: original,
+            knownOriginalUrl: frozenOriginal,
             restoreItemId: restoreId,
             currentTags: currentTags,
             currentBlockedTags: () => blockedTagsStore?.tags ?? const [],
@@ -116,38 +287,74 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
       }
 
       var result = await (override == null ? write() : override(item));
-      if (!context.mounted || _disposed) return null;
+      if (!context.mounted || _disposed) {
+        if (addedAlias) _resolvedAliases.remove(requestedKey);
+        return null;
+      }
       check();
       if (!result.active) {
         final confirmed = await showChannelConfirmDialog(context,
             title: '从回收站恢复？',
             message: '这张图片在回收站中。恢复后会保留原来的收藏夹。',
             confirmLabel: '恢复');
-        if (!confirmed || !context.mounted || _disposed) return null;
+        if (!confirmed || !context.mounted || _disposed) {
+          if (addedAlias) _resolvedAliases.remove(requestedKey);
+          return null;
+        }
         check();
         result = await write(restoreId: result.itemId);
-        if (!context.mounted || _disposed) return null;
+        if (!context.mounted || _disposed) {
+          if (addedAlias) _resolvedAliases.remove(requestedKey);
+          return null;
+        }
         check();
       }
       if (!result.active || result.itemId <= 0) {
         throw BookmarkFailure(BookmarkProblem.stale);
       }
-      _owner = owner;
-      _receipt = result;
-      return switch (result.status) {
+      final targetState = _stateFor(frozenKey, create: true);
+      targetState.owner = owner;
+      targetState.receipt = result;
+      final message = switch (result.status) {
         BookmarkStatus.added => MediaActionCopy.addedToLibrary,
         BookmarkStatus.existing => '这张图片已经在收藏库里了。',
         BookmarkStatus.restored => '已从回收站恢复。',
         BookmarkStatus.trashed => null,
       };
+      return (
+        message: message,
+        target: frozenKey,
+        owner: owner,
+        receipt: result,
+      );
     } on BookmarkFailure catch (error) {
-      return error.problem.message;
+      if (addedAlias) _resolvedAliases.remove(requestedKey);
+      return (
+        message: error.problem.message,
+        target: frozenKey,
+        owner: null,
+        receipt: null,
+      );
     } on ImageDownloadException {
-      return BookmarkProblem.blocked.message;
+      if (addedAlias) _resolvedAliases.remove(requestedKey);
+      return (
+        message: BookmarkProblem.blocked.message,
+        target: frozenKey,
+        owner: null,
+        receipt: null,
+      );
     } catch (_) {
-      return '收藏失败，请重试。';
+      if (addedAlias) _resolvedAliases.remove(requestedKey);
+      return (
+        message: '收藏失败，请重试。',
+        target: frozenKey,
+        owner: null,
+        receipt: null,
+      );
     } finally {
-      _busy = false;
+      for (final state in busyStates) {
+        state.busy = false;
+      }
       if (!_disposed) notifyListeners();
     }
   }
@@ -182,7 +389,13 @@ class _SaveImageActionState extends State<SaveImageAction> {
 
   // 页面级 ScaffoldMessenger 在模态详情背后。提示属于当前详情路由，
   // 随弹层销毁，不把可点击的旧作品 ID 留在返回后的页面上。
-  void _feedback(String message, {bool allowPicker = false}) {
+  void _feedback(
+    String message, {
+    bool allowPicker = false,
+    _TargetKey? target,
+    SavedRepository? owner,
+    int? itemId,
+  }) {
     final bookmark = widget.bookmark;
     if (!_current(bookmark)) return;
     final version = ++_noticeVersion;
@@ -196,12 +409,14 @@ class _SaveImageActionState extends State<SaveImageAction> {
         persist: false,
         content: Text(message, maxLines: 2, overflow: TextOverflow.ellipsis),
         actionOverflowThreshold: 1,
-        action: allowPicker
+        action: allowPicker && target != null && owner != null && itemId != null
             ? SnackBarAction(
                 label: '加入收藏夹',
                 textColor: HakoColors.accentLight,
                 onPressed: () {
-                  if (_current(bookmark)) _file();
+                  if (_current(bookmark)) {
+                    _file(target: target, owner: owner, itemId: itemId);
+                  }
                 })
             : null,
       ));
@@ -211,12 +426,19 @@ class _SaveImageActionState extends State<SaveImageAction> {
     });
   }
 
-  Future<void> _file({int? quickId}) async {
+  Future<void> _file({
+    required _TargetKey target,
+    required SavedRepository? owner,
+    required int? itemId,
+    int? quickId,
+  }) async {
     final bookmark = widget.bookmark;
-    final owner = bookmark._owner;
-    final id = bookmark.receipt?.itemId;
-    if (_filing || owner == null || id == null) return;
-    bool active() => _current(bookmark) && bookmark._canOrganize;
+    if (_filing || owner == null || itemId == null) return;
+    bool active() =>
+        _current(bookmark) &&
+        bookmark._canOrganizeFor(target) &&
+        identical(bookmark._ownerFor(target), owner) &&
+        bookmark._receiptFor(target)?.itemId == itemId;
     if (!active()) {
       _feedback(BookmarkProblem.blocked.message);
       return;
@@ -224,11 +446,11 @@ class _SaveImageActionState extends State<SaveImageAction> {
     setState(() => _filing = true);
     try {
       if (quickId != null) {
-        await owner.addItemsToCollections({id}, {quickId});
+        await owner.addItemsToCollections({itemId}, {quickId});
       } else {
         final confirmed = await showCollectionPickerSheet(context,
             repository: owner,
-            itemIds: {id},
+            itemIds: {itemId},
             mode: CollectionPickerMode.edit,
             canAccess: active);
         if (!confirmed) return;
@@ -245,12 +467,22 @@ class _SaveImageActionState extends State<SaveImageAction> {
 
   Future<void> _handleSaveTap() async {
     final bookmark = widget.bookmark;
-    final message = await bookmark.submit(context);
-    if (!_current(bookmark) || message == null) return;
-    if (bookmark._canOrganize) {
-      _feedback(message, allowPicker: true);
+    final outcome = await bookmark._submitWithTarget(context);
+    if (!_current(bookmark) || outcome == null || outcome.message == null) {
+      return;
+    }
+    if (outcome.owner != null &&
+        outcome.receipt != null &&
+        bookmark._canOrganizeFor(outcome.target)) {
+      _feedback(
+        outcome.message!,
+        allowPicker: true,
+        target: outcome.target,
+        owner: outcome.owner,
+        itemId: outcome.receipt!.itemId,
+      );
     } else {
-      widget.onMessage(message);
+      widget.onMessage(outcome.message!);
     }
   }
 
@@ -298,10 +530,12 @@ class _SaveImageActionState extends State<SaveImageAction> {
         child: ListenableBuilder(
             listenable: widget.bookmark,
             builder: (context, _) {
+              final target = widget.bookmark._currentTargetKey;
               final saving = widget.bookmark.busy;
               final saved = widget.bookmark.archived;
               final owner = widget.bookmark._owner;
-              final organize = saved && owner != null;
+              final itemId = widget.bookmark.receipt?.itemId;
+              final organize = saved && owner != null && itemId != null;
               final primary = FilledButton.icon(
                 style: FilledButton.styleFrom(
                   backgroundColor: channelAccent,
@@ -317,7 +551,8 @@ class _SaveImageActionState extends State<SaveImageAction> {
                 onPressed: saving || _filing || (saved && !organize)
                     ? null
                     : organize
-                        ? () => _file()
+                        ? () =>
+                            _file(target: target, owner: owner, itemId: itemId)
                         : _handleSaveTap,
                 icon: saving
                     ? SizedBox.square(
@@ -375,11 +610,18 @@ class _SaveImageActionState extends State<SaveImageAction> {
                       Expanded(flex: 2, child: download),
                     ]);
                   }),
-                  if (organize)
+                  if (saved && owner != null && itemId != null)
                     _RecentFolders(
-                        key: ObjectKey(widget.bookmark),
+                        key: ValueKey((widget.bookmark, target, itemId)),
                         owner: owner,
-                        onTap: _filing ? null : (id) => _file(quickId: id)),
+                        onTap: _filing
+                            ? null
+                            : (id) => _file(
+                                  target: target,
+                                  owner: owner,
+                                  itemId: itemId,
+                                  quickId: id,
+                                )),
                 ],
               );
             }));

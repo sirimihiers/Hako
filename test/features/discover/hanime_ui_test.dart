@@ -3,9 +3,11 @@ import 'dart:io';
 import 'package:drift/native.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hako/design_system/theme/hako_theme.dart';
 import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/data/feed_diagnostic_log.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
+import 'package:hako/features/discover/data/hanime_browse_options.dart';
 import 'package:hako/features/discover/data/hanime_feed_failure.dart';
 import 'package:hako/features/discover/discover_page.dart';
 import 'package:hako/features/discover/feed_controller.dart';
@@ -1216,6 +1218,56 @@ void main() {
                 headers: {'content-type': 'text/html; charset=utf-8'},
               );
             }));
+  });
+
+  testWidgets('HanimeRankCategoryStrip 选中态在浅色与暗色主题下文字均保持高对比度', (tester) async {
+    for (final brightness in [Brightness.light, Brightness.dark]) {
+      final theme = HakoTheme.build(brightness);
+      await tester.pumpWidget(MaterialApp(
+        theme: theme,
+        home: Scaffold(
+          body: HanimeRankCategoryStrip(
+            options: HanimeBrowseOptions(
+              sort: HanimeSort.daily,
+              genres: const [HanimeGenre.mmd, HanimeGenre.animation2d],
+            ),
+            active: HanimeGenre.mmd,
+            onSelect: (_) {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      final selectedChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, HanimeGenre.mmd.label),
+      );
+      expect(selectedChip.selected, isTrue);
+      expect(
+        selectedChip.labelStyle?.color,
+        theme.colorScheme.onSurface,
+      );
+      if (brightness == Brightness.light) {
+        expect(selectedChip.labelStyle?.color, isNot(Colors.white));
+      }
+    }
+  });
+
+  testWidgets('Sakugabooru 设置说明不再失实声称支持保存到收藏库', (tester) async {
+    final store = SourcesStore.memory();
+    addTearDown(store.dispose);
+    await tester
+        .pumpWidget(MaterialApp(home: SourcesSettingsPage(store: store)));
+    await tester.pumpAndSettle();
+
+    final cardTitle = find.text('Sakugabooru（原画作画视频站）');
+    await tester.scrollUntilVisible(
+      cardTitle,
+      160,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('当前仅支持在线播放'), findsOneWidget);
+    expect(find.textContaining('保存到收藏库'), findsNothing);
   });
 }
 

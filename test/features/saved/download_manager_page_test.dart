@@ -250,4 +250,79 @@ void main() {
     expect(manager.tasks.single.status, DownloadTaskStatus.completed);
     expect(find.textContaining('收藏 #5'), findsOneWidget);
   });
+
+  testWidgets('非 retryable 失败项隐藏重试按钮并显示分类提示，批量重试仅重试可重试项', (tester) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1200));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime(2026, 12, 13, 10);
+    DownloadTask failed(
+      String id,
+      DownloadFailureKind kind,
+      String message,
+    ) =>
+        DownloadTask(
+          id: id,
+          itemId: 'danbooru:$id',
+          mediaUrl: 'https://cdn.example.test/$id.jpg',
+          pageUrl: 'https://danbooru.example.test/posts/$id',
+          kind: MediaKind.image,
+          title: '任务-$id',
+          authorName: '画师',
+          source: SourceId.danbooru,
+          rating: ContentRating.general,
+          tags: const ['landscape'],
+          status: DownloadTaskStatus.failed,
+          errorMessage: message,
+          failureKind: kind,
+          createdAt: now,
+          updatedAt: now,
+        );
+
+    final manager = createManager(persistent: true);
+    await tester.runAsync(() async {
+      await file.writeAsString(jsonEncode({
+        'version': 1,
+        'maxConcurrent': 2,
+        'tasks': [
+          failed('retry', DownloadFailureKind.retryable, '临时网络波动').toJson(),
+          failed(
+            'reconfirm',
+            DownloadFailureKind.reconfirmRequired,
+            '插件授权已失效，请回到作品重新下载。',
+          ).toJson(),
+          failed(
+            'source',
+            DownloadFailureKind.sourceUnavailable,
+            '当前来源已停用或卸载，无法继续下载。',
+          ).toJson(),
+          failed(
+            'policy',
+            DownloadFailureKind.policyBlocked,
+            '这条内容未通过屏蔽规则检查，不能保存。',
+          ).toJson(),
+        ],
+      }));
+      await manager.load();
+    });
+
+    await tester.pumpWidget(app(manager));
+    await tester.pumpAndSettle();
+
+    expect(find.text('需重新确认'), findsOneWidget);
+    expect(find.text('来源不可用'), findsOneWidget);
+    expect(find.text('规则限制'), findsOneWidget);
+    expect(find.text('插件授权已失效，请回到作品重新下载。'), findsOneWidget);
+    expect(find.text('当前来源已停用或卸载，无法继续下载。'), findsOneWidget);
+    expect(find.text('这条内容未通过屏蔽规则检查，不能保存。'), findsOneWidget);
+    expect(find.byTooltip('重试'), findsOneWidget);
+
+    await tester.tap(find.text('重试可重试项'));
+    await tester.pump();
+    await tester.pump();
+    expect(executor.started, ['retry']);
+    expect(manager.completedCount, 1);
+    expect(manager.failedCount, 3);
+    expect(find.byTooltip('重试'), findsNothing);
+    expect(find.text('重试可重试项'), findsNothing);
+  });
 }

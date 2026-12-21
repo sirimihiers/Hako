@@ -18,6 +18,23 @@ enum DownloadTaskStatus {
   cancelled,
 }
 
+/// 下载失败分类：仅 [retryable] 允许单条或批量重新排入队列。
+enum DownloadFailureKind {
+  retryable,
+  reconfirmRequired,
+  sourceUnavailable,
+  policyBlocked;
+
+  String get label => switch (this) {
+        DownloadFailureKind.retryable => '可重试',
+        DownloadFailureKind.reconfirmRequired => '需重新确认',
+        DownloadFailureKind.sourceUnavailable => '来源不可用',
+        DownloadFailureKind.policyBlocked => '规则限制',
+      };
+
+  bool get canRetry => this == DownloadFailureKind.retryable;
+}
+
 /// 下载队列里的一条任务。
 ///
 /// 只保存发起下载所需的公开信息；不保存 Cookie、请求头或登录凭据。
@@ -40,6 +57,7 @@ class DownloadTask {
     this.receivedBytes = 0,
     this.totalBytes = 0,
     this.errorMessage,
+    this.failureKind,
     this.savedItemId,
     this.interruptedByRestart = false,
     this.videoQuality,
@@ -68,12 +86,30 @@ class DownloadTask {
   final int receivedBytes;
   final int totalBytes;
   final String? errorMessage;
+  final DownloadFailureKind? failureKind;
   final String? savedItemId;
   final DateTime createdAt;
   final DateTime updatedAt;
 
   /// 上次进程异常退出时仍在下载，启动后已自动暂停等待用户确认。
   final bool interruptedByRestart;
+
+  DownloadFailureKind? get effectiveFailureKind {
+    if (status != DownloadTaskStatus.failed) return null;
+    final stored = failureKind;
+    if (needsPluginAccess &&
+        (stored == null || stored == DownloadFailureKind.retryable)) {
+      return DownloadFailureKind.reconfirmRequired;
+    }
+    return stored ?? DownloadFailureKind.retryable;
+  }
+
+  bool get canRetry => switch (status) {
+        DownloadTaskStatus.failed =>
+          effectiveFailureKind == DownloadFailureKind.retryable,
+        DownloadTaskStatus.cancelled => !needsPluginAccess,
+        _ => false,
+      };
 
   bool get isActive =>
       status == DownloadTaskStatus.queued ||
@@ -93,6 +129,7 @@ class DownloadTask {
     int? receivedBytes,
     int? totalBytes,
     Object? errorMessage = _unset,
+    Object? failureKind = _unset,
     Object? savedItemId = _unset,
     DateTime? updatedAt,
     bool? interruptedByRestart,
@@ -119,6 +156,9 @@ class DownloadTask {
       errorMessage: identical(errorMessage, _unset)
           ? this.errorMessage
           : errorMessage as String?,
+      failureKind: identical(failureKind, _unset)
+          ? this.failureKind
+          : failureKind as DownloadFailureKind?,
       savedItemId: identical(savedItemId, _unset)
           ? this.savedItemId
           : savedItemId as String?,
@@ -142,6 +182,7 @@ class DownloadTask {
         'receivedBytes': receivedBytes,
         'totalBytes': totalBytes,
         'errorMessage': errorMessage,
+        if (failureKind case final kind?) 'failureKind': kind.name,
         'savedItemId': savedItemId,
         'createdAt': createdAt.toIso8601String(),
         'updatedAt': updatedAt.toIso8601String(),
@@ -185,6 +226,8 @@ class DownloadTask {
     final rawTags = data['tags'];
     final rawError = data['errorMessage'];
     final rawSavedId = data['savedItemId'];
+    final failureKind =
+        _enumByName(DownloadFailureKind.values, data['failureKind']);
     return DownloadTask(
       id: id,
       itemId: itemId,
@@ -206,6 +249,7 @@ class DownloadTask {
       receivedBytes: _nonNegativeInt(data['receivedBytes']),
       totalBytes: _nonNegativeInt(data['totalBytes']),
       errorMessage: rawError is String ? rawError : null,
+      failureKind: failureKind,
       savedItemId: rawSavedId is String ? rawSavedId : null,
       createdAt: createdAt,
       updatedAt: updatedAt,
@@ -245,9 +289,13 @@ class DownloadCancelledException implements Exception {
 
 /// 执行器可以展示给用户的安全失败原因，不包含私有地址或凭据。
 class DownloadTaskFailure implements Exception {
-  const DownloadTaskFailure(this.message);
+  const DownloadTaskFailure(
+    this.message, {
+    this.kind = DownloadFailureKind.retryable,
+  });
 
   final String message;
+  final DownloadFailureKind kind;
 
   @override
   String toString() => message;
@@ -370,6 +418,11 @@ class DownloadManager extends ChangeNotifier {
   int get failedCount =>
       _tasks.where((task) => task.status == DownloadTaskStatus.failed).length;
 
+  int get retryableFailedCount => _tasks
+      .where(
+          (task) => task.status == DownloadTaskStatus.failed && task.canRetry)
+      .length;
+
   int get completedCount => _tasks
       .where((task) => task.status == DownloadTaskStatus.completed)
       .length;
@@ -419,10 +472,14 @@ class DownloadManager extends ChangeNotifier {
                 if (_tasks.any((existing) => existing.id == task.id)) {
                   continue;
                 }
-                if (task.status == DownloadTaskStatus.downloading) {
+                final restored = _restoredTask(task);
+                if (restored.status != task.status ||
+                    restored.failureKind != task.failureKind ||
+                    restored.interruptedByRestart !=
+                        task.interruptedByRestart) {
                   recovered = true;
                 }
-                _tasks.add(_restoredTask(task));
+                _tasks.add(restored);
                 if (_tasks.length >= maxTasks) break;
               }
             }
@@ -444,9 +501,21 @@ class DownloadManager extends ChangeNotifier {
     if (task.needsPluginAccess &&
         (task.isActive || task.status == DownloadTaskStatus.paused)) {
       return task.copyWith(
-          status: DownloadTaskStatus.failed,
-          errorMessage: '插件授权已失效，请回到作品重新下载。',
-          updatedAt: _clock());
+        status: DownloadTaskStatus.failed,
+        failureKind: DownloadFailureKind.reconfirmRequired,
+        errorMessage: '插件授权已失效，请回到作品重新下载。',
+        updatedAt: _clock(),
+      );
+    }
+    if (task.needsPluginAccess &&
+        task.status == DownloadTaskStatus.failed &&
+        (task.failureKind == null ||
+            task.failureKind == DownloadFailureKind.retryable)) {
+      return task.copyWith(
+        failureKind: DownloadFailureKind.reconfirmRequired,
+        errorMessage: task.errorMessage ?? '插件授权已失效，请回到作品重新下载。',
+        updatedAt: _clock(),
+      );
     }
     if (task.status != DownloadTaskStatus.downloading) return task;
     return task.copyWith(
@@ -503,10 +572,16 @@ class DownloadManager extends ChangeNotifier {
       if (item.isPluginWork &&
           (item.kind != MediaKind.video ||
               item.pluginAccess?.canSaveLocally != true)) {
-        throw const DownloadTaskFailure('请从插件作品页重新下载。');
+        throw const DownloadTaskFailure(
+          '请从插件作品页重新下载。',
+          kind: DownloadFailureKind.reconfirmRequired,
+        );
       }
       if (canAccess?.call() == false) {
-        throw const DownloadTaskFailure('当前作品已不可用。');
+        throw const DownloadTaskFailure(
+          '当前作品已不可用。',
+          kind: DownloadFailureKind.sourceUnavailable,
+        );
       }
     }
 
@@ -515,7 +590,10 @@ class DownloadManager extends ChangeNotifier {
       if (executor is! VideoDownloadGate ||
           videoQuality == null ||
           !_isVideoQuality(videoQuality)) {
-        throw const DownloadTaskFailure('未确认视频下载许可或档位。');
+        throw const DownloadTaskFailure(
+          '未确认视频下载许可或档位。',
+          kind: DownloadFailureKind.reconfirmRequired,
+        );
       }
       item = await (executor as VideoDownloadGate)
           .prepareVideo(item, videoQuality);
@@ -617,6 +695,7 @@ class DownloadManager extends ChangeNotifier {
         (current) => current.copyWith(
               status: DownloadTaskStatus.queued,
               errorMessage: null,
+              failureKind: null,
               interruptedByRestart: false,
               updatedAt: _clock(),
             ));
@@ -640,6 +719,7 @@ class DownloadManager extends ChangeNotifier {
           (current) => current.copyWith(
                 status: DownloadTaskStatus.queued,
                 errorMessage: null,
+                failureKind: null,
                 interruptedByRestart: false,
                 updatedAt: _clock(),
               ));
@@ -664,6 +744,7 @@ class DownloadManager extends ChangeNotifier {
         (current) => current.copyWith(
               status: DownloadTaskStatus.cancelled,
               errorMessage: null,
+              failureKind: null,
               interruptedByRestart: false,
               updatedAt: _clock(),
             ));
@@ -673,11 +754,7 @@ class DownloadManager extends ChangeNotifier {
 
   Future<void> retry(String id) async {
     final task = _taskById(id);
-    if (task == null) return;
-    if (task.status != DownloadTaskStatus.failed &&
-        task.status != DownloadTaskStatus.cancelled) {
-      return;
-    }
+    if (task == null || !task.canRetry) return;
     _replace(
         id,
         (current) => current.copyWith(
@@ -685,6 +762,7 @@ class DownloadManager extends ChangeNotifier {
               receivedBytes: 0,
               totalBytes: 0,
               errorMessage: null,
+              failureKind: null,
               interruptedByRestart: false,
               updatedAt: _clock(),
             ));
@@ -694,10 +772,10 @@ class DownloadManager extends ChangeNotifier {
   }
 
   Future<void> retryAllFailed() async {
-    await load();
+    if (!_loaded) await load();
     var changed = false;
     for (final task in List<DownloadTask>.of(_tasks)) {
-      if (task.status != DownloadTaskStatus.failed) continue;
+      if (task.status != DownloadTaskStatus.failed || !task.canRetry) continue;
       _replace(
           task.id,
           (current) => current.copyWith(
@@ -705,6 +783,7 @@ class DownloadManager extends ChangeNotifier {
                 receivedBytes: 0,
                 totalBytes: 0,
                 errorMessage: null,
+                failureKind: null,
                 updatedAt: _clock(),
               ));
       changed = true;
@@ -770,6 +849,7 @@ class DownloadManager extends ChangeNotifier {
         (task) => task.copyWith(
               status: DownloadTaskStatus.downloading,
               errorMessage: null,
+              failureKind: null,
               interruptedByRestart: false,
               updatedAt: _clock(),
             ));
@@ -784,6 +864,7 @@ class DownloadManager extends ChangeNotifier {
                 status: DownloadTaskStatus.completed,
                 savedItemId: result.savedItemId,
                 errorMessage: null,
+                failureKind: null,
                 interruptedByRestart: false,
                 receivedBytes: result.alreadySaved || task.totalBytes <= 0
                     ? task.receivedBytes
@@ -799,11 +880,13 @@ class DownloadManager extends ChangeNotifier {
       if (current == null || current.status != DownloadTaskStatus.downloading) {
         return;
       }
+      final failure = _failureFor(error);
       _replace(
           id,
           (task) => task.copyWith(
                 status: DownloadTaskStatus.failed,
-                errorMessage: _messageFor(error),
+                errorMessage: failure.message,
+                failureKind: failure.kind,
                 updatedAt: _clock(),
               ));
       _notify();
@@ -837,9 +920,16 @@ class DownloadManager extends ChangeNotifier {
     _tasks[index] = transform(_tasks[index]);
   }
 
-  static String _messageFor(Object error) {
-    if (error is DownloadTaskFailure) return error.message;
-    return '下载失败，请稍后重试。';
+  static ({String message, DownloadFailureKind kind}) _failureFor(
+    Object error,
+  ) {
+    if (error is DownloadTaskFailure) {
+      return (message: error.message, kind: error.kind);
+    }
+    return (
+      message: '下载失败，请稍后重试。',
+      kind: DownloadFailureKind.retryable,
+    );
   }
 
   String _nextId(DateTime now) =>
