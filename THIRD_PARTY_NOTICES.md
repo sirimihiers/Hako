@@ -8,6 +8,8 @@
 
 以下许可证来自各包随附的 `LICENSE` 文件，仅用于源码依赖清点；**不能据此推断构建产物中的原生库许可**。
 
+当前源码为离线适配工具直接引用 `meta`，沿用预览版锁定的 1.19.0。下表按当前依赖关系归类。
+
 | 组件 | 版本 | 来源 | 许可证 |
 | --- | --- | --- | --- |
 | `build_runner` | 2.17.1 | pub.dev | BSD |
@@ -29,6 +31,7 @@
 | `media_kit_libs_ios_video` | 1.1.5 | Git 固定提交 | MIT（仅包内文件；原生库另列待核实） |
 | `media_kit_libs_windows_video` | 1.0.12 | Git 固定提交 | MIT（仅包内文件；原生库另列待核实） |
 | `media_kit_video` | 2.0.1 | Git 固定提交 | MIT |
+| `meta` | 1.19.0 | pub.dev | BSD |
 | `package_info_plus` | 10.2.2 | pub.dev | BSD |
 | `path` | 1.9.1 | pub.dev | BSD |
 | `path_provider` | 2.1.6 | pub.dev | BSD |
@@ -99,7 +102,6 @@
 | `logging` | 1.3.0 | BSD |
 | `matcher` | 0.12.20 | BSD |
 | `material_color_utilities` | 0.13.0 | Apache-2.0 |
-| `meta` | 1.19.0 | BSD |
 | `mime` | 2.1.0 | BSD |
 | `native_toolchain_c` | 0.19.6 | BSD |
 | `objective_c` | 9.6.4 | BSD |
@@ -177,6 +179,7 @@
 | Hako 应用图标 | `assets/icon/hako_icon.png` 及 `android/`、`ios/`、`windows/` 各平台图标版本 | 维护者提供的 Gemini 生成图标（AI 辅助生成），用于应用与各平台图标资源；PNG 无 EXIF 或文本块元数据。随项目以 GPL-3.0-only 发布；不宣称原创权。 |
 | 跨语种标签同义词表 | `lib/features/discover/data/tag_synonyms.dart` | 维护者提供的项目内容（AI 辅助生成，具体工具与范围未逐一确认）；随项目以 GPL-3.0-only 发布。仓库内未附外部词表来源或许可声明。 |
 | 测试截图基线 | `test/**/goldens/*.png` | 测试代码使用固定合成样例渲染；PNG 无 EXIF 或文本块元数据。 |
+| 来源规则与解析样本 | `sources/*/fixtures/`、`sources/*/cases.json` | 项目内编写的合成 JSON、HTML 与预期结果。公开字段说明见 [Source Kit](sources/README.md)，不包含站点原始响应或用户媒体。 |
 | 集成测试视频/图片夹具 | `integration_test/support/video_fixtures.dart`、`test/fixtures/bluesky_author_feed.json` | `video_fixtures.dart` 内嵌 base64 视频/图片，源码注释记录由 ffmpeg `testsrc` 生成；JSON 使用虚构域名与示例画师。 |
 
 卡片底栏的来源标识以项目内编写的单色 SVG 源文件 `assets/images/source_emblem.svg` 为设计源，与 `MediaSourceBadge`（`MediaSourceBadgeGeometry`）使用相同几何参数；运行时由原生 Flutter `CustomPainter` 绘制，不加载或解析 SVG，不引入新依赖。仓库内不包含第三方游戏截图、第三方徽标或未授权媒体文件。项目其他部分内容可能使用 AI 辅助生成，具体工具与范围未逐一确认。若后续贡献引入第三方素材，必须在 PR 中注明来源与许可证，并在本文件补充署名。

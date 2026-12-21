@@ -1,4 +1,4 @@
-# Hako（A-app）数据源适配、抓图与内容安全规范
+# Hako 数据源适配、抓图与内容安全规范
 
 本文档定义 Hako 所有在线数据源、内置浏览器抓图、视频嵌入/下载以及内容安全过滤的协议实现与扩展标准。
 
@@ -9,6 +9,7 @@
 | **Hanime1（实验性）** | `HanimeFeedSource` | `hanime` / `hanimeBookmarks` | 默认关闭，公开 HTML，不同步会话 | 在线视频、按 ID 保存在线书签 | 页码与页内偏移，每批最多 8 条 |
 | **Sakugabooru** | `SakugabooruFeedSource` | `SourceId.sakugabooru` / `sakugabooru` | 免登录 | 图片 + MP4/WebM 视频 | 页码游标（`page=1, 2, ...`） |
 | **Danbooru** | `DanbooruFeedSource` | `SourceId.danbooru` / `danbooru` | 免登录（匿名查询最多 2 个 tag） | 图片 + MP4/WebM + Ugoira 视频变体 | 页码游标（`page=1, 2, ...`） |
+| **本地来源插件** | `PluginFeedSource` | `SourceId.custom` / `plugin:<插件 ID>:default:<频道>` | 公开 HTTPS，不复用登录态 | 图片原图、直链视频，逐作品检查保存条件（未发布） | 由模板或规则指定 |
 | **自定义 Booru** | `CustomBooruFeedSource` | `SourceId.custom` / `custom:<config.id>` | 免登录（支持 Moebooru / Danbooru / Gelbooru 三协议） | 图片 + 支持的视频后缀 | Moebooru/Danbooru 用 `page`；Gelbooru 用 `pid`（从 `0` 起） |
 | **Pixiv 关注动态** | `PixivFollowLatestFeedSource` | `SourceId.custom` / `pixiv:follow_latest` | 内置网页登录同步 `PHPSESSID` | 插画（`master1200`） | 页码游标（`p=1, 2, ...`） |
 | **Pixiv 热门推荐** | `PixivTopFeedSource` | `SourceId.custom` / `pixiv:top` | 内置网页登录同步 `PHPSESSID` | 插画 | 首页一页（无后续游标） |
@@ -86,6 +87,19 @@
 - **官方嵌入播放器（`video_link.dart` / `EmbedPlayerPage`）**：
   - YouTube / Bilibili / niconico 链接在浏览器输入或页面加载时交由 `EmbedPlayerPage` 使用官方嵌入 URL 播放（YouTube 嵌入强制带 `Referer: https://dev.hako.app`，否则报 153 错误）。
 
+### 开发者离线适配
+
+每站独立放在 [sources/](../sources/README.md)。普通规则通过 `dart run tool/source_kit.dart create sources/my-site json image` 创建，`test` 复用应用的清单、请求、归一化和详情检查，`pack` 只输出经过回放的规则文件。复杂站点可先编写独立 Dart 解析器，用合成输入检查元数据。Iwara 和 ExHentai 样例仅在开发工具注册，不获得应用会话或媒体访问权限。
+
+### 插件图源与视频源
+
+在来源设置中导入本地 `.hakosource`，每份清单声明一种媒体类型。发现和在线搜索共用同一套检查。只接收公开 HTTPS 站点与清单列出的精确媒体域名。YouTube、Bilibili、niconico 及其短链和 Hanime1 不可作为插件站点或媒体域名。
+
+- **图片**　`media` 为 `["image"]` 时，「收藏图片」将所选原图写入 Hako 的本地收藏库。「下载原图」在手机上写入系统相册，在桌面端写入下载目录。多图可在详情或全屏切换后导出当前页。配置了详情解析的频道先核对作品编号、分级和标签，再从详情提供的图集中选择原图。预览图不能代替原图。单张上限为 24 MiB。
+- **视频**　`media` 为 `["video"]` 时，作品的公开 MP4 或 WebM 直链须与站点给出的文件链接一致。JSON 读取同一条原始记录的 `download_url` 或 `file_url`，Booru 读取 `file_url`，静态 HTML 读取作品内的 `a[download][href]`。例如 JSON 记录可含 `{"id":"42","media":"/clip.mp4","download_url":"/clip.mp4","tags":["sky"],"rating":"g"}`。清单只映射作品字段，不能自行声明下载许可。若另有视频详情规则，详情也须确认同一文件。只有播放地址、临时查询参数、重定向、直播及 HLS 均不走插件下载。单条上限为 500 MiB。
+- **保存检查**　缺少原始标签或可识别分级、成人分级、命中永久或个人屏蔽规则的插件作品不能保存。文件写入前复查实时授权。普通 JSON 和 HTML 规则无法自行标为全年龄，继续按敏感内容保护。数据库不记录插件图片的内部句柄或临时查询参数。
+- **下载管理**　插件视频下载到 Hako 收藏库。暂停和继续依赖当前启用的插件实例。进程重启、插件停用、更新、回退或卸载后，未完成任务需要从作品重新发起。已经保存的本地文件保留。
+
 ### 在线标签搜索的排序范围
 
 - 在线标签搜索包含内置 Danbooru、且只输入一个普通正向标签时，工具栏「排序」或筛选面板规格中的「收藏数／赞成票／净评分／最新／最早（站内）」直接向 [Danbooru](https://safebooru.donmai.us/wiki_pages/help%3Acheatsheet) 发送 `order:favcount`、`order:upvotes`、`order:score`、`order:id_desc` 或 `order:id_asc`。每页保持站方顺序；收藏数、赞成票和净评分各自独立，最新／最早按帖子上传 ID。多选来源时，「Danbooru 站内排序」视图只显示 Danbooru 的站方顺序；切回「全部来源」仍能看到其他来源，按已加载结果排序，不将站方分数混排。
@@ -130,6 +144,25 @@
 4. **分级控制与模糊（`NsfwFilter` / `SensitiveBlurStore`）**：发现、筛选、已保存页默认处于 `NsfwFilter.sfwOnly`；敏感/成人内容在 `sensitiveBlurEnabled` 为 `true`（默认）时施加 16px 高斯模糊，点击卡片可临时揭开。
 
 ## 5. 新增数据源接入 Checklist
+
+### 5.1 选择接入方式
+
+- **优先使用插件**。能用 Booru 模板、JSON 或静态 HTML 规则表达的站点复用 `PluginFeedSource`。用 [Source Kit](../sources/README.md) 回放脱敏样本。图片和直链视频分别声明清单。
+- **复杂站点使用内置适配器**。需要插件无法安全处理的登录会话、交互或播放流程时，说明缺少的能力，再按下方步骤接入。两种方式都由宿主执行内容过滤、域名限制与保存检查。
+
+### 5.2 逐站验收
+
+按本次范围记录每项能力的结果，区分已验证、待验证、尚未适配、站点不支持和策略禁止。离线样本、真实站点和 Android 真机结果分开记录。
+
+| 场景 | 验收要点 |
+| --- | --- |
+| 多站点整合 | 在发现和在线搜索中用同一组标签查询多个来源，逐站核对请求、结果和作品归属。相同作品 ID 去重，未选来源不发请求。单站失败可单独重试，其他来源仍能翻页。 |
+| 登录与访问 | 对需要登录的站点验证未登录提示、授权后返回、会话失效和退出。确认账号权限与公开内容的边界。 |
+| 站内浏览 | 核对分类、标签、筛选、排序、榜单与作者页，验证翻页和末页。保留站方排序与查询限制。 |
+| 作品详情 | 从结果打开作品，核对来源、作者、标签与分级。按媒体类型验证多图浏览或播放，返回后保留列表位置。 |
+| 收藏与下载 | 分开验证在线书签、本地收藏与下载权限。禁止的操作不显示入口，底层也必须拒绝。 |
+
+### 5.3 新增内置适配器
 
 1. 在 `lib/features/discover/data/` 新增适配器实现 `FeedSource` 与纯函数 JSON/XML 解析器（方便单测）。
 2. 如需独立 `SourceId` 或复用 `SourceId.custom`，明确定义全局唯一的 `FeedItem.id` 前缀与 `FeedSource.key`。

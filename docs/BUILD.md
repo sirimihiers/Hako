@@ -1,4 +1,4 @@
-# Hako（A-app）构建、测试与打包规范
+# Hako 构建、测试与打包规范
 
 本文档覆盖本地开发、代码生成、自动化测试及 Android / iOS / Windows 各端构建与发布规范。
 
@@ -52,12 +52,13 @@ flutter test
 联网检查独立于离线测试。运行 `flutter test tool/hanime_live_smoke_test.dart` 可请求公开目录及详情，检查内容规则和延迟解析。该检查不下载媒体，不能确认设备解码或原站 WebView 播放。
 
 ### 3.2 真机 / 模拟器集成测试（`integration_test/`）
-仓库包含 5 个依赖真实原生后端的集成测试，需在已连接的模拟器或真机通过 `flutter test integration_test/<file>.dart` 运行：
+以下集成测试依赖真实原生后端，需在已连接的模拟器或真机通过 `flutter test integration_test/<file>.dart` 运行：
 - `integration_test/liquid_glass_shell_test.dart`：验证 iOS 26+ 原生 `CNTabBar` 液态玻璃底栏、高度留白及低版本回退。
 - `integration_test/browser_save_test.dart`：启动本地 HTTP 服务验证真实 `InAppWebView` 页面加载、扫描与入库。
 - `integration_test/video_playback_test.dart`：启动本地测试视频服务验证真实 `media_kit`（libmpv）对直链 MP4 与 HLS `.m3u8` 的流式播放。
 - `integration_test/hanime_playback_test.dart` 使用本地样片验证延迟解析、真实解码与无下载按钮。运行 `flutter test integration_test/hanime_playback_test.dart -d <device>`。另需对真实站点和原站 WebView 手动验证。
 - `integration_test/video_save_test.dart`：验证视频播放在线下载 HLS 拼接、写入收藏库及本地播放全链路。
+- `integration_test/plugin_local_save_test.dart` 使用合成插件数据、独立临时库和真实播放器，核对所选原图、视频队列及停用插件后的本地播放。运行 `flutter test --no-pub integration_test/plugin_local_save_test.dart -d <device>`。默认不写系统相册。仅在需要验证相册写入时添加 `--dart-define=HAKO_TEST_PHOTOS=true`，会在测试设备相册中生成一张测试 PNG。
 
 另需在测试设备上分别检查 Pixiv/X 旧配置迁移、重启读取、单站清除、设备锁定时的错误提示，以及移动端任务切换器中的背景遮盖。仅使用隔离的测试账号，避免在日志或截图中保留凭据。Windows 需单独验证当前用户的 DPAPI 读取及下载目录回退。
 

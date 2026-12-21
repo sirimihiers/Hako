@@ -32,7 +32,7 @@ make -n apk
 ```
 
 - 修改 `lib/features/saved/data/saved_database.dart` 后运行 `dart run build_runner build` 并提交生成文件与迁移逻辑。
-- 新增在线来源时实现 `FeedSource` 契约、在 `test/features/discover/feed_source_contract_test.dart` 注册用例，并补充故障隔离断言。
+- 新增在线来源时先看[接入清单](docs/SOURCES.md#5-新增数据源接入-checklist)。优先复用插件并补充规则回放测试。复杂站点新增内置适配器时，须实现 `FeedSource` 契约并在 `test/features/discover/feed_source_contract_test.dart` 注册用例。两种方式都要验证多源故障隔离。
 - 涉及 UI 的改动请对照 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md) 与 Component Lab；无法在当前设备验证的平台需在 PR 中如实标注。
 - 涉及真实站点、原生播放器、WebView、相册或备份系统选择器的改动，请把自动化结果与实站/真机结果分开说明，不要用单测替代实机结论。
 - 建议启用提交前密钥扫描钩子：`git config core.hooksPath .githooks`；自动化工作流、外部 Fork PR 只读边界与 `v*` / `android-v*` 发布分流见 [docs/AUTOMATION.md](docs/AUTOMATION.md)。
@@ -48,7 +48,7 @@ make -n apk
 
 - 行为、配置、数据源、构建或路线图变化时同步更新 `README.md`、`docs/*.md` 与 `CHANGELOG.md`。
 - 新增第三方依赖或素材时更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，确保许可证兼容 GPL-3.0-only 并保留署名。
-- 公开版本仅包含源码；未经维护者明确安排，不要在 PR 中发布安装包、签名产物或部署配置。
+- 贡献以本仓库源码为准。安装包以对应 Release 为准，未经维护者明确安排，不要在 PR 中发布安装包、签名产物或部署配置。
 
 ## 行为准则
 

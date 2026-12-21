@@ -1,10 +1,12 @@
 # AGENTS.md
 
-本文件是 Hako 公开仓库的开发与协作规范，供人类贡献者与开发 Agent 共同遵守。保持简洁可执行；详细设计、架构与平台细则请按需查阅 `docs/` 下对应文档，避免把整篇规格内联到上下文。
+Hako 只维护 [sirimihiers/Hako](https://github.com/sirimihiers/Hako) 这一套开源代码。开发、测试、文档和发布准备共用本仓库及本文件。开始前核对仓库、分支和未提交改动。详细设计、架构与平台细则见 `docs/`。
 
 ## 1. 项目定位与不可越界红线
 
-- **应用定位**：开源、本地优先（Local-First）的二次元图片 / 视频浏览与收藏客户端，**不含任何分享功能**。当前开发版包含受限的本地插件运行时，不提供在线插件仓库或自动更新。云端备份计划支持 Google Drive 与夸克网盘，接入前仍以本地备份为准。
+- **应用定位**：开源、本地优先（Local-First）的二次元图片与视频客户端，核心是**多站点资源整合**。用户可以跨站发现、搜索和收藏作品，也能按来源查看原站特色内容。**不含任何分享功能**。
+- **平台优先级**：Android 优先开发和真机验收，保持 iOS 与 Windows 现有能力和平台回退。
+- **功能边界**：当前开发版包含受限的本地插件运行时，不提供在线插件仓库或自动更新。云端备份计划支持 Google Drive 与夸克网盘，接入前仍以本地备份为准。
 - **许可证**：项目以 **GPL-3.0-only** 发布；贡献者提交的代码按同一许可证授权，详见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 - **技术栈锁定**：Flutter（Dart `^3.5.0`）、`material_ui`、`cupertino_native_better`（iOS 26+ 原生液态玻璃）、Drift（本地 SQLite）、`flutter_inappwebview`、`media_kit`（暂锁定 Git commit，原因见 `pubspec.yaml`）。禁止擅自更换核心技术栈或引入重型状态管理框架。
 - **内容安全底线**：未成年人与真人标签永久黑名单（`ContentRules.blockedTags`）在列表过滤与下载保存链路必须始终生效，**不得提供关闭开关**；敏感/NSFW 默认隐藏或模糊保护策略不可削弱。
@@ -18,6 +20,7 @@
 - 功能进度与路线图（区分已实现 / 开发中 / 计划中）：[docs/ROADMAP.md](docs/ROADMAP.md)
 - 频道视觉设计系统与跨平台 UI 规范：[docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)
 - 数据源接入、WebView 抓图与内容规则：[docs/SOURCES.md](docs/SOURCES.md)
+- 网站适配与离线样本回放：[Source Kit](sources/README.md)
 - 浏览器与本地缓存边界：[docs/BROWSER_STORAGE.md](docs/BROWSER_STORAGE.md)
 - 本地运行、Android 分架构打包与多端构建：[docs/BUILD.md](docs/BUILD.md)
 - 发布与签名：[docs/RELEASE.md](docs/RELEASE.md)
@@ -52,7 +55,10 @@
 - 细节规范详见 [docs/DESIGN_SYSTEM.md](docs/DESIGN_SYSTEM.md)。
 
 ### 数据源与抓图适配
-- 新建在线来源必须实现 `FeedSource`（唯一 `FeedSource.key`、8 维 `SourceCapabilities` 声明、`displayName`、格式异常脱敏兜底与 `FeedItem` 规范化输出），接入 `source_filter.dart`、`sources_store.dart` 与内容规则校验，并在 `test/features/discover/feed_source_contract_test.dart` 注册契约用例与故障隔离断言。
+- 开发或修复指定站点的图源、视频源及 `.hakosource` 时，使用项目级 `$hako-source-adapter`。未自动加载时读取 [SKILL.md](.agents/skills/hako-source-adapter/SKILL.md)。先查现有站点和 [Source Kit](sources/README.md)，只做用户指定的站点、媒体和阶段。普通使用咨询和无关 UI 调整无需触发。
+- **适配目标**：以 Hentai-Park 的站点覆盖广度和单站功能完整度为参考。按站点实际能力核对浏览、搜索、筛选、分页、榜单、作者页、详情、看图或播放、收藏与允许的下载。只完成列表解析时标明部分适配。
+- **插件优先，复杂站点内置**：优先复用 `PluginFeedSource`。当插件无法安全处理登录会话、特殊交互或媒体流程时，再用内置 Dart 适配器。两种方式均须遵守内容、凭据和保存限制。
+- 所有来源遵守 `FeedSource` 契约（唯一 `FeedSource.key`、8 维 `SourceCapabilities` 声明、`displayName`、格式异常脱敏兜底与 `FeedItem` 规范化输出），接入 `source_filter.dart`、`sources_store.dart` 与内容规则校验。新建内置适配器在 `test/features/discover/feed_source_contract_test.dart` 注册契约用例，插件补充规则回放测试。两者均须验证多源故障隔离。
 - Pixiv API 优先走 `PixivHttpBridge`（真机 Headless WebView 同源 fetch + `http.Client` 回退），媒体请求使用 `networkMediaHeaders`（自动携带浏览器 UA 与 `Referer`）。
 - 网页抓图必须经过 `decideSave` 门禁（无标签禁止保存、黑名单禁止保存、流媒体三站禁止保存）。
 - 细节规范详见 [docs/SOURCES.md](docs/SOURCES.md)。
@@ -87,12 +93,14 @@
   - Hanime1 现网验证：核对真实站点榜单/分类解析、失败细分提示与实际播放链路。
 
 ### 文档同步要求
+- 以公开仓库现有的 `README.md` 为底稿增量更新。保留项目横幅、下载与校验入口、快速上手、反馈和许可说明，不用其他版本的开发文档整份覆盖。安装包说明以对应 Release 为准，主分支尚未发布的功能单独列出。
 - **严格区分状态**：`docs/ROADMAP.md` 与 `README.md` 必须如实区分**已实现**、**开发中**、**计划中**，严禁将占位入口（如 `Google Drive / 夸克网盘云同步`）或计划中功能写成已完成。
 - 每次新增数据源、调整导航/UI 规范、变更构建参数或完成里程碑后，同步更新对应 `docs/*.md` 与 `README.md`。
 - 提交信息使用中文，格式：`<类型>: <简短描述>`（类型：`feat` / `fix` / `refactor` / `docs` / `test` / `chore`）。
 
 ## 协作与交付
 
+- 移植外部改动时逐项检查差异、隐私和许可，保留本仓库的协作规范与自动化检查。Agent 仅在用户明确授权的范围内提交、推送、合并或发布。
 - 独立工作按模块边界清晰拆分推进；保持改动隔离，保留用户未提交的工作。
 - 有可用真机就验证并区分真机、合成数据和自动化结果。仅明确要求才制作交付包；只做真机测试时不上传、不发包。
 - 保留现版 A 的设计；错误提示用实际原因，无法确认时如实说明，不泄露私有地址或异常内容。
