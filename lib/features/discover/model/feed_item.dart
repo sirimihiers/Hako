@@ -66,6 +66,16 @@ class FeedItem {
 
   bool get isPluginWork => id.startsWith('plugin:');
 
+  FeedItem copyWithMediaUrl(String value, {String? page, List<String>? tags}) =>
+      _copy(
+        rating: rating,
+        pixivXRestrict: pixivXRestrict,
+        hasExplicitAdultRating: hasExplicitAdultRating,
+        nextMediaUrl: value,
+        nextPageUrl: page,
+        mergedTags: tags,
+      );
+
   /// 图片是原图地址；视频是播放地址。Hanime1 仅保存 pageUrl，点击播放时才解析，此处为空。
   final String mediaUrl;
 
@@ -270,6 +280,8 @@ class FeedItem {
     bool? nextHasVerifiedPublishedAt,
     bool? nextPublishedAtDateOnly,
     List<String>? mergedTags,
+    String? nextMediaUrl,
+    String? nextPageUrl,
   }) {
     return FeedItem(
       id: id,
@@ -277,8 +289,8 @@ class FeedItem {
       source: source,
       kind: kind,
       rating: rating,
-      mediaUrl: mediaUrl,
-      pageUrl: pageUrl,
+      mediaUrl: nextMediaUrl ?? mediaUrl,
+      pageUrl: nextPageUrl ?? pageUrl,
       authorName: newAuthor?.authorName ?? authorName,
       authorId: workAuthorId ?? authorId,
       authorRole: newAuthor?.authorRole ?? authorRole,

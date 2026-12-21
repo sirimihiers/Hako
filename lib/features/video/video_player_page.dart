@@ -212,8 +212,9 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   bool _canAccess(FeedItem? item) =>
       (widget.canAccess?.call() ?? true) &&
       (item == null ||
-          (widget.customBlockedTagsStore?.toRules() ?? const ContentRules())
-              .isAllowedByBlacklist(item));
+          (item.pluginAccess?.active ?? true) &&
+              (widget.customBlockedTagsStore?.toRules() ?? const ContentRules())
+                  .isAllowedByBlacklist(item));
 
   void _onAccessChanged() {
     if (!_blocked && !_canAccess(widget.item)) unawaited(_revokeAccess());
@@ -939,10 +940,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               !_blocked &&
               !_playbackFailed &&
               item != null &&
-              !item.source.isOnlineOnly)
+              !item.source.isOnlineOnly &&
+              (item.pluginAccess?.canSaveLocally ?? true))
             if (widget.saver != null)
               _saveButton(item)
-            else if (item.source == SourceId.danbooru)
+            else if (item.source == SourceId.danbooru || item.isPluginWork)
               VideoDownloadAction(
                   item: item,
                   compact: true,

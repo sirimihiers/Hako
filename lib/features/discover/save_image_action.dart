@@ -28,6 +28,9 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
   final Future<SavedRepository> Function() repository;
   final bool Function() canAccess;
   final String? Function() knownOriginalUrl;
+
+  /// The viewer may have swiped away from the page selected in the sheet.
+  String? viewerOriginal;
   final Iterable<String> Function()? currentTags;
   final CustomBlockedTagsStore? blockedTagsStore;
   final Future<BookmarkResult> Function(FeedItem item)? onSaveImage;
@@ -82,18 +85,34 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
       check();
       // Freeze the identity while a dialog is open; a newly loaded original
       // must not change which row a user just agreed to restore.
-      final original = knownOriginalUrl();
+      final original = viewerOriginal ?? knownOriginalUrl();
       final override = onSaveImage;
       SavedRepository? owner;
+      ({SaveOutcome outcome, String hash, FeedItem stored})? offline;
       Future<BookmarkResult> write({int? restoreId}) async {
         final repo = owner ??= await repository();
         check();
-        return repo.bookmarkImage(item,
+        if (item.isPluginWork && offline == null) {
+          final saver = FeedImageSaver(
+              repository: repo, customBlockedTagsStore: blockedTagsStore);
+          try {
+            offline = await saver.savePluginOriginal(item,
+                handle: original, canAccess: active);
+          } finally {
+            saver.close();
+          }
+        }
+        final result = await repo.bookmarkImage(offline?.stored ?? item,
+            offlineHash: offline?.hash,
             knownOriginalUrl: original,
             restoreItemId: restoreId,
             currentTags: currentTags,
             currentBlockedTags: () => blockedTagsStore?.tags ?? const [],
             canAccess: active);
+        return offline?.outcome == SaveOutcome.saved &&
+                result.status == BookmarkStatus.existing
+            ? BookmarkResult(result.itemId, BookmarkStatus.added)
+            : result;
       }
 
       var result = await (override == null ? write() : override(item));

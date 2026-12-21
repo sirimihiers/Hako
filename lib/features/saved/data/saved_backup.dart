@@ -68,11 +68,6 @@ class SavedBackupException implements Exception {
 
 final _backupHash = RegExp(r'^[0-9a-f]{64}$');
 final _bookmarkId = RegExp(r'^[1-9][0-9]{0,17}$');
-final _unsafeText = RegExp(r'[\x00-\x1f\x7f]');
-final _credentialText = RegExp(
-  r'(?:auth_token|phpsessid|bearer\s+|authorization\s*:|cookie\s*:|(?:token|password|secret|signature|api[_-]?key|ct0)\s*=)',
-  caseSensitive: false,
-);
 
 class SavedBackupPreferences {
   const SavedBackupPreferences({
@@ -916,9 +911,7 @@ List<Object?> _array(Object? value, int max) {
 }
 
 bool _safeLabel(String value, int max) =>
-    value.length <= max &&
-    !_unsafeText.hasMatch(value) &&
-    !_credentialText.hasMatch(value);
+    value.length <= max && !containsUnsafeLinkText(value);
 
 String _string(Object? value, int max) {
   if (value is! String || !_safeLabel(value, max)) _invalid();

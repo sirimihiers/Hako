@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/saved/collections_page.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
@@ -15,7 +16,11 @@ import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/saved/saved_page.dart';
 import 'package:hako/features/saved/trash_page.dart';
 
-FeedItem _item(String name, {MediaKind kind = MediaKind.image}) {
+FeedItem _item(
+  String name, {
+  MediaKind kind = MediaKind.image,
+  List<String> tags = const ['anime'],
+}) {
   return FeedItem(
     id: 'test:$name',
     source: SourceId.bluesky,
@@ -24,7 +29,7 @@ FeedItem _item(String name, {MediaKind kind = MediaKind.image}) {
     mediaUrl: 'https://example.test/$name.jpg',
     pageUrl: 'https://example.test/posts/$name',
     authorName: name,
-    tags: const ['anime'],
+    tags: tags,
     publishedAt: DateTime.utc(2026, 12, 9),
   );
 }
@@ -486,6 +491,129 @@ void main() {
       await _settle(tester);
 
       expect(find.text('灵感集'), findsOneWidget);
+
+      await tester.runAsync(() async {
+        await repo.database.close();
+        await dir.delete(recursive: true);
+      });
+    });
+
+    testWidgets('详情移入回收站后若命中屏蔽词，撤销被拒绝并保持在回收站', (tester) async {
+      final (dir, repo) = await _openWidgetRepo(tester);
+      final blocked = CustomBlockedTagsStore.memory();
+      addTearDown(blocked.dispose);
+      await tester.runAsync(() async {
+        await repo.save(
+          item: _item('待拦截画师', tags: const ['blue sky']),
+          bytes: Uint8List.fromList(utf8.encode('undo-blocked')),
+        );
+      });
+
+      await tester.pumpWidget(MaterialApp(
+        home: SavedPage(repository: repo, customBlockedTagsStore: blocked),
+      ));
+      await _settle(tester);
+      await tester.tap(find.text('待拦截画师'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('移入回收站'));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+
+      await blocked.add('#blue_sky');
+      await tester.tap(find.text('撤销'));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      expect(find.text('这条内容命中当前屏蔽词，解除屏蔽后可恢复。'), findsOneWidget);
+      expect(
+        await tester.runAsync(() => repo.database.watchActive().first),
+        isEmpty,
+      );
+      expect(await tester.runAsync(repo.database.getDeleted), hasLength(1));
+
+      await tester.pump(const Duration(seconds: 5));
+      await tester.runAsync(() async {
+        await repo.database.close();
+        await dir.delete(recursive: true);
+      });
+    });
+
+    testWidgets('TrashPage 对黑名单和个人屏蔽显示匿名占位，禁止恢复但保留彻底删除', (tester) async {
+      final (dir, repo) = await _openWidgetRepo(tester);
+      final blocked = CustomBlockedTagsStore.memory(initial: ['secret_tag']);
+      addTearDown(blocked.dispose);
+      final (perm, custom, folder) = (await tester.runAsync(() async {
+        await repo.save(
+          item: _item('敏感作者A', tags: const ['#REAL_PERSON']),
+          bytes: Uint8List.fromList(utf8.encode('perm')),
+        );
+        await repo.save(
+          item: _item('隐藏作者B', tags: const ['secret tag']),
+          bytes: Uint8List.fromList(utf8.encode('custom')),
+        );
+        final rows = await repo.database.watchActive().first;
+        final perm = rows.singleWhere((r) => r.authorName == '敏感作者A');
+        final custom = rows.singleWhere((r) => r.authorName == '隐藏作者B');
+        final folder = await repo.database.createCollection('保留夹');
+        await repo.setItemCollections(custom.id, {folder});
+        await repo.moveToTrash(perm);
+        await repo.moveToTrash(custom);
+        return (perm, custom, folder);
+      }))!;
+
+      await tester.pumpWidget(MaterialApp(
+        home: TrashPage(repository: repo, customBlockedTagsStore: blocked),
+      ));
+      await _settle(tester);
+
+      expect(find.text('已屏蔽的记录'), findsOneWidget);
+      expect(find.text('命中永久规则，不可恢复'), findsOneWidget);
+      expect(find.text('已隐藏的记录'), findsOneWidget);
+      expect(find.text('命中屏蔽词，解除后可恢复'), findsOneWidget);
+      expect(find.text('敏感作者A'), findsNothing);
+      expect(find.text('隐藏作者B'), findsNothing);
+      expect(find.textContaining('Bluesky'), findsNothing);
+      expect(find.byType(Image), findsNothing);
+      for (final button in tester.widgetList<IconButton>(
+        find.widgetWithIcon(IconButton, Icons.restore),
+      )) {
+        expect(button.onPressed, isNull);
+      }
+
+      // 彻底删除仍可清理永久黑名单条目和磁盘文件。
+      final permCard = find
+          .ancestor(
+            of: find.text('已屏蔽的记录'),
+            matching: find.byType(DecoratedBox),
+          )
+          .first;
+      await tester.tap(
+        find.descendant(
+          of: permCard,
+          matching: find.byTooltip('彻底删除'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('彻底删除').last);
+      await _settle(tester);
+      expect(File(repo.filePathOf(perm)).existsSync(), isFalse);
+      expect(File(repo.filePathOf(custom)).existsSync(), isTrue);
+
+      // 解除个人屏蔽词后重新显示并可恢复，保留原 ID 与收藏夹。
+      await blocked.remove('secret_tag');
+      await _settle(tester);
+      expect(find.text('隐藏作者B'), findsOneWidget);
+      await tester.tap(find.byTooltip('恢复'));
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 5));
+      final restored =
+          (await tester.runAsync(() => repo.database.watchActive().first))!
+              .single;
+      expect(restored.id, custom.id);
+      expect(
+        await tester
+            .runAsync(() => repo.database.getCollectionIdsForItem(custom.id)),
+        {folder},
+      );
 
       await tester.runAsync(() async {
         await repo.database.close();

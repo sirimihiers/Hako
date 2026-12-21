@@ -41,7 +41,7 @@ ChannelMediaDetail? buildSavedMediaDetail(
   Object? motionTag,
   ImageProvider<Object>? motionFrame,
 }) {
-  bool canAccess() => allowsSavedOnlineImage(item, customBlockedTagsStore);
+  bool canAccess() => allowsSavedItem(item, customBlockedTagsStore);
   if (!canAccess()) return null;
   final online = item.isOnlineReference == true;
   final page = online ? reusableOnlineWorkPage(item.pageUrl) : null;
@@ -92,6 +92,12 @@ ChannelMediaDetail? buildSavedMediaDetail(
   List<ImageProvider<Object>?>? resolvedGalleryProviders;
 
   void play() {
+    if (!canAccess()) {
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('内容已被屏蔽，暂无法播放。')));
+      return;
+    }
     if (onPlayVideo != null) {
       onPlayVideo(item, filePath);
       return;
@@ -131,8 +137,8 @@ ChannelMediaDetail? buildSavedMediaDetail(
   }
 
   Future<String?> exportToLocal([int? pageIndex]) async {
+    if (!canAccess()) return '内容已被屏蔽。';
     if (reference != null) {
-      if (!canAccess()) return '内容已被屏蔽。';
       final selectedIndex = pageIndex ?? activePageIndex;
       final selectedUrl = (resolvedGalleryPages != null &&
               selectedIndex >= 0 &&
@@ -168,13 +174,16 @@ ChannelMediaDetail? buildSavedMediaDetail(
     return result.message;
   }
 
-  Widget guard(Widget child) {
+  Widget guard(Widget child, {bool route = false}) {
     final store = customBlockedTagsStore;
-    if (!online || store == null) return child;
+    if (store == null) return child;
     return ListenableBuilder(
       listenable: store,
-      builder: (context, _) =>
-          canAccess() ? child : const Center(child: Text('内容已被屏蔽')),
+      builder: (context, _) => canAccess()
+          ? child
+          : route
+              ? const Scaffold(body: Center(child: Text('内容已被屏蔽')))
+              : const Center(child: Text('内容已被屏蔽')),
     );
   }
 
@@ -221,6 +230,7 @@ ChannelMediaDetail? buildSavedMediaDetail(
               onSaveToGallery: exportToLocal,
               onSavePageToGallery: (index) => exportToLocal(index),
             ),
+            route: true,
           ),
         ),
       );
@@ -229,11 +239,14 @@ ChannelMediaDetail? buildSavedMediaDetail(
     if (isVideo || !previewFile.existsSync()) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) => ChannelImageViewerPage(
-          imageProvider: FileImage(previewFile),
-          authorName: savedAuthorLabel(item),
-          sourceLabel: sourceLabel,
-          onSaveToGallery: exportToLocal,
+        builder: (context) => guard(
+          ChannelImageViewerPage(
+            imageProvider: FileImage(previewFile),
+            authorName: savedAuthorLabel(item),
+            sourceLabel: sourceLabel,
+            onSaveToGallery: exportToLocal,
+          ),
+          route: true,
         ),
       ),
     );
@@ -246,7 +259,7 @@ ChannelMediaDetail? buildSavedMediaDetail(
     pageUrl: (online ? page : reusableOnlineWorkPage(item.pageUrl)) ?? '',
     savedAtText: savedAtText,
     tags: tags,
-    wrapContent: online ? guard : null,
+    wrapContent: (child) => guard(child),
     footerHint: online ? '在线收藏 · 查看时联网，不保存原图' : null,
     sensitive: ratingRequiresBlur(rating),
     useMotionSheet: true,
@@ -266,7 +279,8 @@ ChannelMediaDetail? buildSavedMediaDetail(
                 originalUrl: original,
                 stillNeeded: canAccess,
                 deferOriginalUntilMotionEnds: motionTag != null,
-                resolveOriginal: (entry, stillNeeded, {refresh = false}) async =>
+                resolveOriginal: (entry, stillNeeded,
+                        {refresh = false}) async =>
                     pixivResolver.resolvePixivOriginal(
                   entry,
                   () => canAccess() && stillNeeded(),
@@ -403,7 +417,28 @@ ChannelMediaDetail? buildSavedMediaDetail(
                           content: const Text('已移入回收站。'),
                           action: SnackBarAction(
                             label: '撤销',
-                            onPressed: () => repository.restoreFromTrash(item),
+                            onPressed: () async {
+                              try {
+                                await repository.restoreFromTrash(
+                                  item,
+                                  blockedTagsStore: customBlockedTagsStore,
+                                );
+                              } on RestoreFromTrashFailure catch (error) {
+                                messenger
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    SnackBar(content: Text(error.message)),
+                                  );
+                              } catch (_) {
+                                messenger
+                                  ..hideCurrentSnackBar()
+                                  ..showSnackBar(
+                                    const SnackBar(
+                                      content: Text('恢复失败，请稍后重试。'),
+                                    ),
+                                  );
+                              }
+                            },
                           ),
                         ),
                       );

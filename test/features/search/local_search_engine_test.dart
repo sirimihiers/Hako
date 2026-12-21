@@ -135,15 +135,23 @@ void main() {
       expect(_matches(adult, '', nsfwFilter: NsfwFilter.includeNsfw), isTrue);
     });
 
-    test('个人屏蔽标签只拦截在线收藏引用', () {
-      final online = _saved(tags: '["blocked","safe"]', online: true);
-      final store = CustomBlockedTagsStore.memory(initial: ['blocked']);
+    test('永久黑名单与个人屏蔽标签对本地文件和在线引用统一生效', () {
+      final online = _saved(tags: '["#BLUE__SKY","safe"]', online: true);
+      final local = _saved(id: 2, tags: '["blue sky"]');
+      final store = CustomBlockedTagsStore.memory(initial: ['blue_sky']);
+      addTearDown(store.dispose);
       expect(_matches(online, '', blockedTagsStore: store), isFalse);
+      expect(_matches(local, '', blockedTagsStore: store), isFalse);
       expect(_matches(online, ''), isTrue);
-      // 已落盘的离线文件不依赖在线标签守卫。
+      expect(_matches(local, ''), isTrue);
       expect(
-        _matches(_saved(tags: '["blocked"]'), '', blockedTagsStore: store),
-        isTrue,
+        _matches(_saved(id: 3, tags: '["#REAL_PERSON"]'), '',
+            nsfwFilter: NsfwFilter.includeNsfw),
+        isFalse,
+      );
+      expect(
+        _matches(_saved(id: 4, tags: 'not-json'), ''),
+        isFalse,
       );
     });
 
@@ -245,12 +253,12 @@ void main() {
   });
 
   test('本地建议只取真实允许的记录，单项黑名单、分级和异常标签不能泄漏', () {
-    final blocked = CustomBlockedTagsStore.memory(initial: ['draft']);
+    final blocked = CustomBlockedTagsStore.memory(initial: ['draft_tag']);
     addTearDown(blocked.dispose);
     final records = [
       _saved(tags: '["blue sky","cloud"]'),
-      _saved(id: 2, tags: '["draft","private"]'),
-      _saved(id: 3, tags: '["photo","also-private"]'),
+      _saved(id: 2, tags: '["#DRAFT TAG","private"]'),
+      _saved(id: 3, tags: '["#REAL_PERSON","also-private"]'),
       _saved(id: 4, tags: '["sensitive-set"]', rating: 'adult'),
       _saved(id: 5, tags: '[12,"broken"]'),
     ];

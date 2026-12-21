@@ -221,6 +221,94 @@ void main() {
     });
   });
 
+  group('网页媒体重定向请求头', () {
+    test('同源重定向保留受限请求头，跨源重定向丢弃 Referer 等受限头', () async {
+      final seen = <String, Map<String, String>>{};
+      final client = MockClient.streaming((request, _) async {
+        seen[request.url.toString()] = Map<String, String>.of(request.headers);
+        if (request.url.path == '/same.mp4') {
+          return http.StreamedResponse(
+            Stream.value(const []),
+            302,
+            headers: {'location': '/same-target.mp4'},
+          );
+        }
+        if (request.url.path == '/cross.mp4') {
+          return http.StreamedResponse(
+            Stream.value(const []),
+            302,
+            headers: {
+              'location': 'https://other.example.test/cross-target.mp4'
+            },
+          );
+        }
+        return http.StreamedResponse(
+          Stream.value(const [1, 2, 3]),
+          200,
+          headers: {'content-type': 'video/mp4'},
+        );
+      });
+
+      VideoDownloader downloader() => VideoDownloader(
+            client: client,
+            tempDirectory: Directory('${tempDir.path}/tmp'),
+          );
+      const headers = {
+        'Referer': 'https://page.example.test/watch/1',
+        'User-Agent': 'browser-agent',
+        'Authorization': 'Bearer secret',
+      };
+
+      final same = await downloader().download(
+        Uri.parse('https://cdn.example.test/same.mp4'),
+        headers: headers,
+      );
+      expect(same.size, 3);
+      final sameTarget = seen['https://cdn.example.test/same-target.mp4']!;
+      expect(sameTarget['Referer'], 'https://page.example.test/watch/1');
+      expect(sameTarget['Authorization'], 'Bearer secret');
+
+      final cross = await downloader().download(
+        Uri.parse('https://cdn.example.test/cross.mp4'),
+        headers: headers,
+      );
+      expect(cross.size, 3);
+      final crossTarget = seen['https://other.example.test/cross-target.mp4']!;
+      expect(crossTarget.containsKey('Referer'), isFalse);
+      expect(crossTarget.containsKey('Authorization'), isFalse);
+      expect(crossTarget['User-Agent'], 'browser-agent');
+      await same.file.delete();
+      await cross.file.delete();
+      expectNoLeftovers();
+    });
+
+    test('重定向到禁止下载的站点会被拒绝', () async {
+      final client = MockClient.streaming((request, _) async {
+        if (request.url.path == '/redirect.mp4') {
+          return http.StreamedResponse(
+            Stream.value(const []),
+            302,
+            headers: {'location': 'https://www.youtube.com/watch?v=1'},
+          );
+        }
+        return http.StreamedResponse(Stream.value(const []), 404);
+      });
+      final downloader = VideoDownloader(
+        client: client,
+        tempDirectory: Directory('${tempDir.path}/tmp'),
+      );
+
+      await expectFailure(
+        () => downloader.download(
+          Uri.parse('https://cdn.example.test/redirect.mp4'),
+          headers: const {'Referer': 'https://page.example.test/'},
+        ),
+        '不提供下载',
+      );
+      expectNoLeftovers();
+    });
+  });
+
   group('HLS', () {
     final seg0 = _segment(1);
     final seg1 = _segment(2, length: 30);

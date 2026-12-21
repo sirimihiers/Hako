@@ -56,7 +56,7 @@ void main() {
     await tempDir.delete(recursive: true);
   });
 
-  test('同一页面的多张图片各自保存，并带上原页面地址作为 Referer', () async {
+  test('同一页面的多张图片各自保存，跨域只携带页面 origin 作为 Referer', () async {
     final referers = <String?>[];
     final client = MockClient((request) async {
       referers.add(request.headers['Referer']);
@@ -72,7 +72,9 @@ void main() {
     expect(report.saved, 2);
     expect(report.alreadySaved, 0);
     expect(report.failures, isEmpty);
-    expect(referers, everyElement('https://www.example.test/works/7'));
+    expect(referers, everyElement('https://www.example.test/'));
+    expect(referers.join('\n'), isNot(contains('/works/7')));
+    expect(referers.join('\n'), isNot(contains('img.example.test')));
 
     final rows = await database.watchActive().first;
     expect(
@@ -155,12 +157,15 @@ void main() {
     expect(report.failures, hasLength(2));
     expect(report.failures.join('\n'), contains('HTTP 404'));
     expect(report.failures.join('\n'), contains('不是图片'));
+    expect(report.failures.join('\n'), isNot(contains('text/html')));
+    expect(report.failures.join('\n'), isNot(contains('img.example.test')));
+    expect(report.failures.join('\n'), isNot(contains('https://')));
     expect(report.summary, '已下载 1 张并加入收藏库，失败 2 张。');
     final rows = await database.watchActive().first;
     expect(rows.single.mediaUrl, 'https://img.example.test/ok.png');
   });
 
-  test('下载请求带 Hako UA 与页面 Referer，403 给出防盗链提示', () async {
+  test('下载请求带 Hako UA 与页面 origin Referer，403 给出防盗链提示', () async {
     final captured = <http.Request>[];
     final client = MockClient((request) async {
       captured.add(request);
@@ -179,10 +184,134 @@ void main() {
     expect(captured, hasLength(2));
     for (final request in captured) {
       expect(request.headers['User-Agent'], hakoUserAgent);
-      expect(request.headers['Referer'], _pageUrl.toString());
+      expect(request.headers['Referer'], 'https://www.example.test/');
     }
     expect(report.saved, 1);
     expect(report.failures.single, contains('站点拒绝下载'));
+    expect(report.failures.single, isNot(contains('img.example.test')));
+  });
+
+  test('同源页面只保留路径，剥离查询参数、片段与用户信息', () async {
+    http.Request? captured;
+    final client = MockClient((request) async {
+      captured = request;
+      return _png('ok');
+    });
+    final saver = CandidateSaver(repository: repository, client: client);
+    final page = Uri.parse(
+      'https://user:pass@img.example.test/works/7?token=secret#frag',
+    );
+
+    final report = await saver.saveAll(
+      scan: PageScan(pageUrl: page, tags: const ['原创'], images: const []),
+      selected: [_image('/a.png')],
+    );
+
+    expect(report.saved, 1);
+    expect(captured?.headers['Referer'], 'https://img.example.test/works/7');
+    expect(captured?.headers['Referer'], isNot(contains('token')));
+    expect(captured?.headers['Referer'], isNot(contains('#')));
+    expect(captured?.headers['Referer'], isNot(contains('user')));
+  });
+
+  test('私有来源与 HTTPS 到 HTTP 降级时不发送 Referer', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      return _png('ok');
+    });
+    final saver = CandidateSaver(repository: repository, client: client);
+
+    await saver.saveAll(
+      scan: PageScan(
+        pageUrl: Uri.parse('http://192.168.1.5/works/7'),
+        tags: const ['原创'],
+        images: const [],
+      ),
+      selected: [_image('/private-page.png')],
+    );
+    await saver.saveAll(
+      scan: PageScan(
+        pageUrl: Uri.parse('https://www.example.test/works/7'),
+        tags: const ['原创'],
+        images: const [],
+      ),
+      selected: [
+        ImageCandidate(
+          url: Uri.parse('http://img.example.test/plain-http.png'),
+          width: 1200,
+          height: 1600,
+        ),
+      ],
+    );
+
+    expect(captured, hasLength(2));
+    expect(captured[0].headers.containsKey('Referer'), isFalse);
+    expect(captured[1].headers.containsKey('Referer'), isFalse);
+    expect(captured.every((r) => r.headers['User-Agent'] == hakoUserAgent),
+        isTrue);
+  });
+
+  test('图片重定向按目标重新计算最小请求头', () async {
+    final captured = <http.Request>[];
+    final client = MockClient((request) async {
+      captured.add(request);
+      if (request.url.path == '/old.png') {
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://cdn.example.test/new.png'},
+        );
+      }
+      return _png('ok');
+    });
+    final saver = CandidateSaver(repository: repository, client: client);
+    final page = Uri.parse('https://www.example.test/works/7?token=secret');
+
+    final report = await saver.saveAll(
+      scan: PageScan(pageUrl: page, tags: const ['原创'], images: const []),
+      selected: [_image('/old.png')],
+    );
+
+    expect(report.saved, 1);
+    expect(captured, hasLength(2));
+    expect(captured[0].headers['Referer'], 'https://www.example.test/');
+    expect(captured[1].headers['Referer'], 'https://www.example.test/');
+    expect(captured[1].headers['Referer'], isNot(contains('token')));
+    expect(captured[1].headers['Referer'], isNot(contains('/works/7')));
+  });
+
+  test('失败信息不泄露候选媒体地址或原始异常', () async {
+    final client = MockClient((request) async {
+      if (request.url.path == '/throws.png') {
+        throw http.ClientException(
+          'connection reset https://img.example.test/throws.png?token=secret',
+        );
+      }
+      return http.Response('not found', 404);
+    });
+    final saver = CandidateSaver(repository: repository, client: client);
+
+    final report = await saver.saveSelected(
+      scan: _scan(),
+      images: [_image('/throws.png'), _image('/missing.png')],
+      videos: [
+        VideoCandidate(
+          url: Uri.parse('https://cdn.example.test/secret-clip.mp4'),
+        ),
+      ],
+    );
+
+    expect(report.saved, 0);
+    expect(report.failures, hasLength(3));
+    final joined = report.failures.join('\n');
+    expect(joined, contains('连接失败'));
+    expect(joined, contains('HTTP 404'));
+    expect(joined, isNot(contains('img.example.test')));
+    expect(joined, isNot(contains('cdn.example.test')));
+    expect(joined, isNot(contains('secret')));
+    expect(joined, isNot(contains('https://')));
+    expect(joined, isNot(contains('connection reset')));
   });
 
   test('Pixiv 图片改用主站 Referer 下载', () async {

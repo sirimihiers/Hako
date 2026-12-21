@@ -1,12 +1,14 @@
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:http/http.dart' as http;
 
+import '../../../../shared/reusable_links.dart';
 import '../../model/feed_item.dart';
 import '../../model/plugin_work_access.dart';
 import '../../model/source_capabilities.dart';
 import '../../source_request_queue.dart';
-import '../content_rules.dart';
+import '../content_policy.dart';
 import '../custom_booru_source.dart';
 import '../feed_source.dart';
 import 'contracts/source_contract.dart';
@@ -96,6 +98,7 @@ final class PluginRuntime {
   SourceCapabilities capabilitiesFor(SourceChannel channel) =>
       pluginCapabilities(
         channel: channel,
+        mediaKind: manifest.mediaKind,
         pagination:
             manifest.rules?.pagination.mode ?? SourcePaginationMode.pageNumber,
         implementsSearch:
@@ -115,7 +118,11 @@ final class PluginFeedSource extends FeedSource {
   final PluginQuery query;
   final _active = <PluginCancellation>{};
   final _visited = <String>{};
+  int _consecutiveIncompleteEmptyPages = 0;
   bool _disposed = false;
+
+  /// 整页全部残缺且没有有效作品时，最多继续一页，避免无限请求空页。
+  static const _maxConsecutiveIncompleteEmptyPages = 1;
 
   SourceManifest get manifest => runtime.manifest;
   SourceDescriptor get descriptor => manifest.descriptor;
@@ -154,33 +161,52 @@ final class PluginFeedSource extends FeedSource {
       };
       token.check();
 
+      if (cursor == null) {
+        _visited.clear();
+        _consecutiveIncompleteEmptyPages = 0;
+      }
       var cursorNext =
           rules == null ? result.next : _next(result, response.uri, cursor);
-      if (cursor == null) _visited.clear();
-      final repeats = cursorNext != null &&
-          (cursorNext == cursor ||
-              !_visited.add(cursorNext) ||
-              _visited.length > 512);
+      var repeats = false;
+      if (cursorNext != null) {
+        if (cursorNext == cursor || _visited.contains(cursorNext)) {
+          repeats = true;
+        } else if (cursor != null) {
+          // 只记录已成功读取的当前游标；页面被接受前不把下一页游标记为已消费。
+          _visited.add(cursor);
+          if (_visited.length > 512) repeats = true;
+        }
+      }
       if (repeats) cursorNext = null;
       final rows = <String, FeedItem>{};
       final evidence = <FeedSafetyEvidence>[];
-      var incomplete = repeats;
+      var incompleteRows = 0;
       for (final row in result.rows) {
         final normalized = _normalize(row, response.uri);
-        incomplete |= normalized.incomplete;
+        if (normalized.incomplete) incompleteRows++;
         if (normalized.item case final item?) {
           final old = rows[item.id];
           rows[item.id] = old?.mergeSourceDuplicate(item) ?? item;
         }
         if (normalized.evidence case final info?) evidence.add(info);
       }
+      final allRowsIncomplete =
+          result.rows.isNotEmpty && incompleteRows == result.rows.length;
+      if (allRowsIncomplete) {
+        _consecutiveIncompleteEmptyPages++;
+        if (_consecutiveIncompleteEmptyPages >
+            _maxConsecutiveIncompleteEmptyPages) {
+          cursorNext = null;
+        }
+      } else {
+        _consecutiveIncompleteEmptyPages = 0;
+      }
       return PluginPage(
         items: rows.values,
         detachedEvidence: evidence,
         cursor: cursorNext,
-        failure: incomplete
-            ? PluginDocumentError(repeats ? '分页游标重复或超过上限。' : '部分作品缺少可核验的结构或媒体。')
-            : null,
+        incomplete: incompleteRows > 0,
+        failure: repeats ? const PluginDocumentError('分页游标重复或超过上限。') : null,
       ).toFeedPage();
     } on PluginCancelled {
       rethrow;
@@ -276,7 +302,7 @@ final class PluginFeedSource extends FeedSource {
     if (tags.any(ContentRules.isBlockedTag)) {
       return (item: null, evidence: evidence, incomplete: false);
     }
-    final media = _imageUris(raw, base, descriptor.mediaHosts);
+    final media = _mediaUris(raw, base, descriptor.mediaHosts);
     if (media == null || media.isEmpty) {
       return (item: null, evidence: evidence, incomplete: true);
     }
@@ -285,9 +311,18 @@ final class PluginFeedSource extends FeedSource {
       return (item: null, evidence: evidence, incomplete: true);
     }
     final page = pluginLink(raw['page'], base, descriptor.requestHosts);
+    if (raw['page'] != null && page == null) {
+      return (item: null, evidence: evidence, incomplete: true);
+    }
     final timestamp = pluginText(raw['publishedAt']);
     final date =
         timestamp == null ? null : DateTime.tryParse(timestamp)?.toUtc();
+    final kind = manifest.mediaKind == SourcePluginMediaKind.video
+        ? MediaKind.video
+        : MediaKind.image;
+    if (kind == MediaKind.video && media.any((uri) => uri.hasQuery)) {
+      return (item: null, evidence: evidence, incomplete: true);
+    }
     final gallery = _PluginWork(
       runtime: runtime,
       remoteId: remoteId,
@@ -295,8 +330,20 @@ final class PluginFeedSource extends FeedSource {
       rating: rating,
       original: media,
       preview: preview,
-      needsDetail: capabilities.supportsLazyOriginalResolution,
+      opaqueHandles: kind == MediaKind.image,
+      allowDownload: capabilities.supportsLocalSave &&
+          (kind == MediaKind.image ||
+              (media.length == 1 &&
+                  reusableOnlineImageLink(media.single.toString()) != null &&
+                  RegExp(r'\.(mp4|webm)$', caseSensitive: false)
+                      .hasMatch(media.single.path) &&
+                  row.downloadLinks.any((link) =>
+                      pluginLink(link, base, descriptor.mediaHosts) ==
+                      media.single))),
+      needsDetail: capabilities.supportsLazyOriginalResolution ||
+          (kind == MediaKind.video && manifest.rules?.detail != null),
       bookmark: capabilities.supportsOnlineBookmarks &&
+          kind == MediaKind.image &&
           rating == ContentRating.general &&
           page != null &&
           !page.hasFragment,
@@ -306,12 +353,13 @@ final class PluginFeedSource extends FeedSource {
         id: id,
         source: SourceId.custom,
         sourceLabelOverride: displayName,
-        kind: MediaKind.image,
+        kind: kind,
         rating: rating,
         hasExplicitAdultRating: declared == ContentRating.adult,
-        mediaUrl: gallery.cover,
+        mediaUrl:
+            kind == MediaKind.image ? gallery.cover : gallery.reusableMediaUrl!,
         thumbnailUrl: gallery.preview,
-        pageUrl: page?.toString() ?? '',
+        pageUrl: reusableOnlineWorkPage(page?.toString()) ?? '',
         authorName: pluginText(raw['creator']) ?? '',
         authorRole: pluginText(raw['creator']) == null
             ? FeedAuthorRole.unknown
@@ -350,7 +398,7 @@ int? _size(Object? value) {
   return parsed != null && parsed > 0 && parsed <= 65536 ? parsed : null;
 }
 
-List<Uri>? _imageUris(
+List<Uri>? _mediaUris(
     Map<String, Object?> values, Uri base, Set<String> allowed) {
   final list = values['images'];
   final items = list is List && list.isNotEmpty ? list : [values['media']];
@@ -368,18 +416,34 @@ final class _PluginWork implements PluginWorkAccess {
     required this.rating,
     required List<Uri> original,
     required Uri? preview,
+    required this.opaqueHandles,
+    required this.allowDownload,
     required this.needsDetail,
     required bool bookmark,
   })  : _identity = identity,
         _defaultBookmark = bookmark {
-    _original = [for (final uri in original) _remember(uri)];
-    _cover = preview == null ? null : _remember(preview);
+    _original = [
+      for (final uri in original)
+        opaqueHandles ? _remember(uri) : uri.toString(),
+    ];
+    _cover = preview == null
+        ? null
+        : opaqueHandles
+            ? _remember(preview)
+            : preview.toString();
   }
 
   final PluginRuntime runtime;
   final String remoteId;
   final String _identity;
   final ContentRating rating;
+  final bool opaqueHandles;
+  final bool allowDownload;
+  @override
+  String get workId => _identity;
+  List<String> _detailTags = const [];
+  @override
+  List<String> get detailTags => _detailTags;
   final bool needsDetail;
   final bool _defaultBookmark;
   final _byKey = <String, Uri>{};
@@ -400,26 +464,77 @@ final class _PluginWork implements PluginWorkAccess {
   String? get preview => _cover;
 
   @override
-  bool get active => runtime.enabled && !_blocked;
+  bool get active =>
+      runtime.enabled &&
+      !_blocked &&
+      (_detailTags.isEmpty ||
+          runtime.detailTagsAllowed?.call(_detailTags) != false);
   @override
-  bool get hasGallery => needsDetail || _original.length > 1;
+  bool get hasGallery => opaqueHandles && (needsDetail || _original.length > 1);
   @override
   bool get canBookmark => active && _defaultBookmark;
+  @override
+  bool get canSaveLocally =>
+      active && allowDownload && rating != ContentRating.adult;
+
+  @override
+  String? originalImageUrl(String handle) {
+    final pages = _verifiedDetail ?? _original;
+    return opaqueHandles && pages.contains(handle)
+        ? _byKey[handle]?.toString()
+        : null;
+  }
+
+  @override
+  String? get reusableMediaUrl => opaqueHandles
+      ? (_original.firstOrNull == null
+          ? null
+          : _byKey[_original.firstOrNull!]?.toString())
+      : _original.firstOrNull;
+  @override
+  String? get reusablePreviewUrl => opaqueHandles
+      ? (_cover == null ? null : _byKey[_cover]?.toString())
+      : _cover;
   @override
   Object get cacheScope => runtime;
 
   @override
+  Future<void> verifyVideoDownload() async {
+    if (!canSaveLocally || opaqueHandles) {
+      throw const PluginDocumentError('无法确认视频下载许可。');
+    }
+    if (needsDetail) await _resolveDetail(() => canSaveLocally);
+  }
+
+  @override
+  http.Client openVideoClient() {
+    final transport = runtime._transport;
+    if (!canSaveLocally ||
+        opaqueHandles ||
+        transport is! PluginVideoTransport) {
+      throw const PluginDocumentError('无法确认视频下载许可。');
+    }
+    return (transport as PluginVideoTransport)
+        .videoClient(Uri.parse(_original.single));
+  }
+
+  @override
   Future<Uint8List> readImage(
       String handle, bool Function() stillNeeded) async {
+    if (!opaqueHandles) {
+      throw const PluginDocumentError('该插件媒体不是图片。');
+    }
     bool ready() => active && stillNeeded();
     if (!ready()) throw const PluginCancelled();
-    if (needsDetail && handle != _cover) {
+    if (needsDetail && (handle != _cover || handle == cover)) {
       final verified = await gallery(ready);
       if (!verified.contains(handle) && handle != cover) {
         throw const PluginDocumentError('详情未确认该原图。');
       }
       // The first detail page is authoritative if its URL changed.
-      if (handle == cover) handle = verified.first;
+      if (handle == cover && !verified.contains(handle)) {
+        handle = verified.first;
+      }
     }
     final uri = _byKey[handle];
     if (uri == null) throw const PluginDocumentError('该媒体不属于此作品。');
@@ -432,7 +547,9 @@ final class _PluginWork implements PluginWorkAccess {
 
   @override
   Future<List<String>> gallery(bool Function() stillNeeded) {
-    if (!active || !stillNeeded()) return Future.error(const PluginCancelled());
+    if (!opaqueHandles || !active || !stillNeeded()) {
+      return Future.error(const PluginCancelled());
+    }
     if (!needsDetail) return Future.value(List.unmodifiable(_original));
     if (_verifiedDetail case final pages?) return Future.value(pages);
     return _pendingDetail ??=
@@ -459,13 +576,25 @@ final class _PluginWork implements PluginWorkAccess {
             ContentRules.isBlockedTag(tag) ||
             runtime.detailTagsAllowed?.call([tag]) == false)) {
       _blocked = true;
-      throw const PluginDocumentError('详情身份或内容规则复核失败，未加载原图。');
+      throw const PluginDocumentError('详情身份或内容规则复核失败。');
     }
     final urls =
-        _imageUris(detail.values, response.uri, manifest.descriptor.mediaHosts);
+        _mediaUris(detail.values, response.uri, manifest.descriptor.mediaHosts);
     if (urls == null || urls.isEmpty || !ready()) {
-      throw const PluginDocumentError('详情没有可用原图。');
+      throw const PluginDocumentError('详情没有可用媒体。');
     }
+    if (!opaqueHandles) {
+      if (urls.length != 1 ||
+          urls.single.toString() != _original.single ||
+          !detail.downloadLinks.any((link) =>
+              pluginLink(link, response.uri, manifest.descriptor.mediaHosts) ==
+              urls.single)) {
+        throw const PluginDocumentError('详情未确认同一视频的下载链接。');
+      }
+      _detailTags = List.unmodifiable({..._detailTags, ...tags});
+      return _original;
+    }
+    _detailTags = tags;
     return _verifiedDetail = List.unmodifiable(urls.map(_remember));
   }
 }

@@ -137,10 +137,9 @@ class VideoDownloader {
     Uri url,
     Map<String, String> headers,
   ) async {
-    if (isStreamingOnlySite(url) ||
-        (url.scheme != 'https' && url.scheme != 'http') ||
-        allowedDownloadUri?.call(url) == false) {
-      throw const VideoDownloadException('该地址不提供下载。');
+    _checkTarget(url);
+    if (allowedDownloadUri == null && headers.keys.any(_isRestrictedHeader)) {
+      return _openWithRedirectPolicy(url, headers);
     }
     final http.StreamedResponse response;
     try {
@@ -159,6 +158,64 @@ class VideoDownloader {
       throw VideoDownloadException('服务器返回 HTTP ${response.statusCode}。');
     }
     return response;
+  }
+
+  void _checkTarget(Uri url) {
+    if (isStreamingOnlySite(url) ||
+        (url.scheme != 'https' && url.scheme != 'http') ||
+        allowedDownloadUri?.call(url) == false) {
+      throw const VideoDownloadException('该地址不提供下载。');
+    }
+  }
+
+  Future<http.StreamedResponse> _openWithRedirectPolicy(
+    Uri url,
+    Map<String, String> headers,
+  ) async {
+    var current = url;
+    var currentHeaders = Map<String, String>.of(headers);
+    var redirects = 0;
+    while (true) {
+      _checkTarget(current);
+      final http.StreamedResponse response;
+      try {
+        final request = http.Request('GET', current)..followRedirects = false;
+        if (currentHeaders.isNotEmpty) {
+          request.headers.addAll(currentHeaders);
+        }
+        response = await client.send(request);
+      } on http.ClientException {
+        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      } on SocketException {
+        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      }
+      final location = _headerValue(response.headers, 'location');
+      if (_isRedirect(response.statusCode) &&
+          location != null &&
+          location.isNotEmpty) {
+        unawaited(response.stream.drain<void>().catchError((_) {}));
+        if (++redirects > 5) {
+          throw const VideoDownloadException('重定向次数过多。');
+        }
+        final next = current.resolve(location);
+        if (next.scheme != 'http' && next.scheme != 'https') {
+          throw const VideoDownloadException('该地址不提供下载。');
+        }
+        if (!_sameOrigin(current, next)) {
+          currentHeaders = {
+            for (final entry in currentHeaders.entries)
+              if (!_isRestrictedHeader(entry.key)) entry.key: entry.value,
+          };
+        }
+        current = next;
+        continue;
+      }
+      if (response.statusCode != 200) {
+        unawaited(response.stream.drain<void>().catchError((_) {}));
+        throw VideoDownloadException('服务器返回 HTTP ${response.statusCode}。');
+      }
+      return response;
+    }
   }
 
   Future<String> _readText(http.StreamedResponse response) async {
@@ -318,6 +375,35 @@ class _Writer {
     if (await _file.exists()) await _file.delete();
   }
 }
+
+String? _headerValue(Map<String, String> headers, String name) {
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == name) return entry.value;
+  }
+  return null;
+}
+
+const _restrictedHeaderNames = {
+  'referer',
+  'authorization',
+  'cookie',
+  'proxy-authorization',
+};
+
+bool _isRestrictedHeader(String name) =>
+    _restrictedHeaderNames.contains(name.toLowerCase());
+
+bool _isRedirect(int status) =>
+    status == 301 ||
+    status == 302 ||
+    status == 303 ||
+    status == 307 ||
+    status == 308;
+
+bool _sameOrigin(Uri a, Uri b) =>
+    a.scheme.toLowerCase() == b.scheme.toLowerCase() &&
+    a.host.toLowerCase() == b.host.toLowerCase() &&
+    a.port == b.port;
 
 class _DigestSink implements Sink<Digest> {
   late Digest value;

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
@@ -5,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../discover/data/content_rules.dart';
 import '../discover/model/feed_item.dart';
 import '../saved/data/saved_repository.dart';
+import '../video/video_download_exception.dart';
 import '../video/video_link.dart';
 import '../video/video_saver.dart';
 import '../../shared/media_headers.dart';
@@ -36,7 +38,7 @@ class SaveReport {
   /// 其中新下载并加入收藏库的视频数（包含在 [saved] 中）。
   final int savedVideos;
 
-  /// 失败的媒体地址和原因。
+  /// 受控的失败原因（不包含候选媒体地址或原始异常）。
   final List<String> failures;
 
   String get summary {
@@ -67,7 +69,7 @@ class SaveReport {
 
 /// 下载页面上勾选的图片和视频，并保存到收藏库。
 ///
-/// 请求媒体时带上原页面地址作为 Referer。Pixiv 等站点没有它就不返回文件。
+/// 请求媒体时按网页媒体隐私策略携带最小必要的 Referer。Pixiv 等站点没有它就不返回文件。
 class CandidateSaver {
   CandidateSaver({
     required this.repository,
@@ -126,12 +128,12 @@ class CandidateSaver {
     var savedVideos = 0;
     var alreadySaved = 0;
     final failures = <String>[];
-    final refererHeaders = {'Referer': scan.pageUrl.toString()};
 
-    for (final image in images) {
+    for (var index = 0; index < images.length; index++) {
+      final image = images[index];
       try {
         _checkSaveRules(restriction(), image.url);
-        final bytes = await _download(image.url, referer: scan.pageUrl);
+        final bytes = await _download(image.url, pageUrl: scan.pageUrl);
         _checkSaveRules(restriction(), image.url);
         final outcome = await repository.save(
           item: _feedItemForImage(scan, image),
@@ -143,7 +145,7 @@ class CandidateSaver {
           alreadySaved++;
         }
       } on Exception catch (error) {
-        failures.add('${image.url}：$error');
+        failures.add('图片 ${index + 1}：${_failureReason(error)}');
       }
     }
 
@@ -153,12 +155,16 @@ class CandidateSaver {
         client: client,
         customBlockedTagsStore: store,
       );
-      for (final video in videos) {
+      for (var index = 0; index < videos.length; index++) {
+        final video = videos[index];
         try {
           _checkSaveRules(restriction(), video.url);
           final outcome = await videoSaver.save(
             _feedItemForVideo(scan, video),
-            headers: refererHeaders,
+            headers: browserMediaHeaders(
+              mediaUrl: video.url.toString(),
+              pageUrl: scan.pageUrl.toString(),
+            ),
             canAccess: () => restriction() == null,
           );
           if (outcome == SaveOutcome.saved) {
@@ -168,7 +174,7 @@ class CandidateSaver {
             alreadySaved++;
           }
         } on Exception catch (error) {
-          failures.add('${video.url}：$error');
+          failures.add('视频 ${index + 1}：${_failureReason(error)}');
         }
       }
     }
@@ -188,14 +194,9 @@ class CandidateSaver {
     }
   }
 
-  Future<Uint8List> _download(Uri url, {required Uri referer}) async {
-    final response = await client.get(
-      url,
-      headers: networkMediaHeaders(
-        mediaUrl: url.toString(),
-        pageUrl: referer.toString(),
-      ),
-    ).timeout(const Duration(seconds: 30));
+  Future<Uint8List> _download(Uri url, {required Uri pageUrl}) async {
+    final response =
+        await _get(url, pageUrl: pageUrl).timeout(const Duration(seconds: 30));
     if (response.statusCode == 403) {
       throw const DownloadException('站点拒绝下载（可能需要登录或受防盗链限制）');
     }
@@ -204,7 +205,7 @@ class CandidateSaver {
     }
     final contentType = _contentTypeOf(response.headers);
     if (!contentType.toLowerCase().startsWith('image/')) {
-      throw DownloadException('返回的不是图片（$contentType）');
+      throw const DownloadException('返回的不是图片');
     }
     final bytes = response.bodyBytes;
     if (bytes.isEmpty) throw const DownloadException('文件是空的');
@@ -212,6 +213,46 @@ class CandidateSaver {
       throw const DownloadException('文件超过 40 MB，已跳过');
     }
     return bytes;
+  }
+
+  Future<http.Response> _get(Uri url, {required Uri pageUrl}) async {
+    var current = url;
+    var redirects = 0;
+    while (true) {
+      final request = http.Request('GET', current)
+        ..followRedirects = false
+        ..headers.addAll(
+          browserMediaHeaders(
+            mediaUrl: current.toString(),
+            pageUrl: pageUrl.toString(),
+          ),
+        );
+      final streamed = await client.send(request);
+      final location = _headerValue(streamed.headers, 'location');
+      if (_isRedirect(streamed.statusCode) &&
+          location != null &&
+          location.isNotEmpty) {
+        unawaited(streamed.stream.drain<void>().catchError((_) {}));
+        if (++redirects > 5) {
+          throw const DownloadException('下载失败（重定向次数过多）');
+        }
+        final next = current.resolve(location);
+        if (next.scheme != 'http' && next.scheme != 'https') {
+          throw const DownloadException('下载失败（重定向地址无效）');
+        }
+        current = next;
+        continue;
+      }
+      return http.Response.fromStream(streamed);
+    }
+  }
+
+  String _failureReason(Object error) {
+    if (error is DownloadException) return error.message;
+    if (error is VideoDownloadException) return error.message;
+    if (error is http.ClientException) return '连接失败，请检查网络后重试';
+    if (error is TimeoutException) return '下载超时，请重试';
+    return '保存失败';
   }
 
   FeedItem _feedItemForImage(PageScan scan, ImageCandidate image) {
@@ -250,9 +291,19 @@ class CandidateSaver {
   }
 }
 
-String _contentTypeOf(Map<String, String> headers) {
+String _contentTypeOf(Map<String, String> headers) =>
+    _headerValue(headers, 'content-type') ?? '';
+
+String? _headerValue(Map<String, String> headers, String name) {
   for (final entry in headers.entries) {
-    if (entry.key.toLowerCase() == 'content-type') return entry.value;
+    if (entry.key.toLowerCase() == name) return entry.value;
   }
-  return '';
+  return null;
 }
+
+bool _isRedirect(int status) =>
+    status == 301 ||
+    status == 302 ||
+    status == 303 ||
+    status == 307 ||
+    status == 308;

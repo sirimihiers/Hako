@@ -239,12 +239,14 @@ class OnlineMediaActions {
     if (callback != null) {
       final exportItem =
           knownOriginalUrl != null && knownOriginalUrl != item.mediaUrl
-              ? _itemWithMediaUrl(item, knownOriginalUrl)
+              ? item.copyWithMediaUrl(knownOriginalUrl)
               : item;
       return callback(exportItem);
     }
-    final url = await originalFeedImageDownloadUrl(
+    return exportFeedImage(
       item,
+      canAccess: canAccess,
+      customBlockedTagsStore: customBlockedTagsStore,
       knownOriginalUrl: knownOriginalUrl,
       resolvePixiv: () async => sourcesStore?.resolvePixivOriginal(
         item,
@@ -252,16 +254,6 @@ class OnlineMediaActions {
         foreground: true,
       ),
     );
-    checkFeedImageAccess(
-      item,
-      customBlockedTagsStore: customBlockedTagsStore,
-      canAccess: canAccess,
-    );
-    final result = await LocalMediaExporter.instance.saveNetworkImageToGallery(
-      url,
-      referer: item.pageUrl.isEmpty ? null : item.pageUrl,
-    );
-    return result.message;
   }
 
   /// 打开全屏看图：管理原图焦点、Pixiv 多图画廊与详情已解码帧的零等待带入。
@@ -316,12 +308,14 @@ class OnlineMediaActions {
                   item,
                   canAccess: active,
                   resolvePages: (item, needed, {refresh = false}) async {
-                    final pages = await sourcesStore?.resolvePixivArtworkPages(
-                      item,
-                      needed,
-                      refresh: refresh,
-                      foreground: true,
-                    );
+                    final pages = item.isPluginWork
+                        ? await item.pluginAccess?.gallery(needed)
+                        : await sourcesStore?.resolvePixivArtworkPages(
+                            item,
+                            needed,
+                            refresh: refresh,
+                            foreground: true,
+                          );
                     if (pages != null) galleryUrls = pages;
                     return pages;
                   },
@@ -331,6 +325,16 @@ class OnlineMediaActions {
                 authorName: item.authorCaption,
                 authorAvatarUrl: item.displayAvatar,
                 sourceLabel: item.sourceCaption,
+                onPageChanged: item.isPluginWork
+                    ? (index) {
+                        final pages = galleryUrls;
+                        if (pages != null &&
+                            index >= 0 &&
+                            index < pages.length) {
+                          bookmark.viewerOriginal = pages[index];
+                        }
+                      }
+                    : null,
                 onSavePageToGallery: (pageIndex) {
                   final pageUrl = galleryUrls != null &&
                           pageIndex >= 0 &&
@@ -353,6 +357,7 @@ class OnlineMediaActions {
         ),
       );
     } finally {
+      bookmark.viewerOriginal = null;
       focus.close();
     }
   }
@@ -419,11 +424,10 @@ class OnlineMediaActions {
       return currentPageIndex == 0 ? page0Url() : null;
     }
 
-    final isPixivGalleryCandidate = !isVideo &&
-        sourcesStore != null &&
-        RegExp(r'^pixiv:[0-9]+$').hasMatch(item.id) &&
-        item.pixivPageCount != 1;
-    final Widget? poster = isPixivGalleryCandidate
+    final isGallery = !isVideo &&
+        supportsFeedGallery(item) &&
+        (item.isPluginWork || sourcesStore != null);
+    final Widget? poster = isGallery
         ? FeedDetailGalleryPreview(
             item: item,
             gridImage: gridImage,
@@ -439,8 +443,10 @@ class OnlineMediaActions {
                 sourcesStore?.resolvePixivOriginal(item, needed,
                     refresh: refresh, foreground: true),
             resolvePages: (item, needed, {refresh = false}) async =>
-                sourcesStore?.resolvePixivArtworkPages(item, needed,
-                    refresh: refresh, foreground: true),
+                item.isPluginWork
+                    ? item.pluginAccess?.gallery(needed)
+                    : sourcesStore?.resolvePixivArtworkPages(item, needed,
+                        refresh: refresh, foreground: true),
             onPagesResolved: (urls, providers) {
               resolvedPageUrls = urls;
               resolvedPageProviders = providers;
@@ -730,33 +736,3 @@ class OnlineMediaActions {
     }
   }
 }
-
-FeedItem _itemWithMediaUrl(FeedItem item, String mediaUrl) => FeedItem(
-      id: item.id,
-      source: item.source,
-      kind: item.kind,
-      rating: item.rating,
-      mediaUrl: mediaUrl,
-      pageUrl: item.pageUrl,
-      authorName: item.authorName,
-      authorRole: item.authorRole,
-      originSourceUrl: item.originSourceUrl,
-      tags: item.tags,
-      publishedAt: item.publishedAt,
-      authorAvatarUrl: item.authorAvatarUrl,
-      title: item.title,
-      authorId: item.authorId,
-      description: item.description,
-      rawTitle: item.rawTitle,
-      localizedTitle: item.localizedTitle,
-      publishedAtDateOnly: item.publishedAtDateOnly,
-      hasVerifiedPublishedAt: item.hasVerifiedPublishedAt,
-      thumbnailUrl: item.thumbnailUrl,
-      width: item.width,
-      height: item.height,
-      sourceLabelOverride: item.sourceLabelOverride,
-      pixivXRestrict: item.pixivXRestrict,
-      pixivPageCount: item.pixivPageCount,
-      durationSeconds: item.durationSeconds,
-      hasExplicitAdultRating: item.hasExplicitAdultRating,
-    );

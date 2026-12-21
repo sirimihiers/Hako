@@ -1,11 +1,15 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
 import '../discover/data/content_rules.dart';
+import '../discover/data/feed_source.dart';
 import '../discover/model/feed_item.dart';
 import '../discover/model/source_capabilities.dart';
 import '../saved/data/saved_repository.dart';
+import '../../shared/media_headers.dart';
+import 'video_download_catalog.dart';
 import 'video_download_exception.dart';
 import 'video_downloader.dart';
 import 'video_link.dart';
@@ -54,20 +58,80 @@ class VideoSaver {
     _checkAccess(item, canAccess);
     if (alreadySaved) return SaveOutcome.alreadySaved;
 
-    final downloaded = await VideoDownloader(
-      client: _client,
-      tempDirectory: repository.tempDirectory,
-      allowedDownloadUri: allowedDownloadUri,
-      expectHls: expectHls,
-    ).download(
-      transferUrl ?? Uri.parse(item.mediaUrl),
-      headers: headers,
-      onProgress: onProgress,
-      cancelToken: cancelToken,
-    );
+    final url = transferUrl ?? Uri.parse(item.mediaUrl);
+    final plugin = item.isPluginWork;
+    if (plugin && (url.toString() != item.mediaUrl || expectHls == true)) {
+      throw const VideoDownloadException('插件视频文件与作品不符。');
+    }
+    Future<void> verifyFile() async {
+      try {
+        await item.pluginAccess!.verifyVideoDownload();
+      } on FeedSourceException {
+        throw const VideoDownloadException('来源未能确认视频文件和下载许可。');
+      }
+      _checkAccess(item, canAccess);
+    }
+
+    if (plugin && transferUrl == null) await verifyFile();
+    final fileClient = plugin ? item.pluginAccess!.openVideoClient() : null;
+    final watcher = fileClient == null
+        ? null
+        : Timer.periodic(
+            const Duration(milliseconds: 150),
+            (timer) {
+              if (item.pluginAccess?.canSaveLocally != true ||
+                  cancelToken?.isCancelled == true ||
+                  canAccess?.call() == false) {
+                timer.cancel();
+                fileClient.close();
+              }
+            },
+          );
+    final DownloadedVideo downloaded;
+    try {
+      downloaded = await VideoDownloader(
+        client: fileClient ?? _client,
+        tempDirectory: repository.tempDirectory,
+        allowedDownloadUri: plugin
+            ? (uri) =>
+                uri == url &&
+                item.pluginAccess!.canSaveLocally &&
+                (allowedDownloadUri?.call(uri) ?? true)
+            : allowedDownloadUri,
+        expectHls: plugin ? false : expectHls,
+      ).download(
+        url,
+        headers: plugin ? const {} : headers,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+    } on TimeoutException {
+      throw const VideoDownloadException('视频下载超时，请重试。');
+    } finally {
+      watcher?.cancel();
+      fileClient?.close();
+    }
     try {
       _checkAccess(item, canAccess);
-      final thumbnail = await _fetchThumbnail(item.thumbnailUrl, headers);
+      if (plugin) {
+        final header = await downloaded.file
+            .openRead(0, 12)
+            .fold<List<int>>(<int>[], (buffer, chunk) => buffer..addAll(chunk));
+        final valid = url.path.toLowerCase().endsWith('.webm')
+            ? header.length >= 4 &&
+                header[0] == 0x1a &&
+                header[1] == 0x45 &&
+                header[2] == 0xdf &&
+                header[3] == 0xa3
+            : header.length >= 12 &&
+                String.fromCharCodes(header, 4, 8) == 'ftyp';
+        if (!valid) throw const VideoDownloadException('视频文件格式与来源声明不符。');
+        await verifyFile();
+        item = item.copyWithMediaUrl(item.mediaUrl,
+            tags: List.unmodifiable(
+                {...item.tags, ...item.pluginAccess!.detailTags}));
+      }
+      final thumbnail = plugin ? null : await _fetchThumbnail(item);
       _checkAccess(item, canAccess);
       if (revalidate != null) {
         final fresh = await revalidate();
@@ -85,6 +149,7 @@ class VideoSaver {
         file: downloaded.file,
         hash: downloaded.sha256,
         thumbnail: thumbnail,
+        checkAccess: plugin ? () => _checkAccess(item, canAccess) : null,
       );
     } catch (_) {
       if (await downloaded.file.exists()) await downloaded.file.delete();
@@ -94,7 +159,9 @@ class VideoSaver {
 
   void _checkAccess(FeedItem item, bool Function()? canAccess) {
     final rules = customBlockedTagsStore?.toRules() ?? const ContentRules();
-    if (item.rating == ContentRating.adult ||
+    if ((item.isPluginWork &&
+            !VideoDownloadCatalog.allowsPlugin(item, rules)) ||
+        item.rating == ContentRating.adult ||
         !rules.isAllowedByBlacklist(item) ||
         canAccess?.call() == false) {
       throw const VideoDownloadException('这条内容不符合保存规则，不能保存。');
@@ -102,15 +169,18 @@ class VideoSaver {
   }
 
   /// 缩略图只是列表里的预览图。取不到就不存，视频本身照常保存，已保存页会显示占位图标。
-  Future<Uint8List?> _fetchThumbnail(
-    String? url,
-    Map<String, String> headers,
-  ) async {
+  ///
+  /// 封面请求头按封面自身的地址与作品页面独立计算，不复用视频下载的请求头。
+  Future<Uint8List?> _fetchThumbnail(FeedItem item) async {
+    final url = item.thumbnailUrl;
     if (url == null) return null;
     final uri = Uri.tryParse(url);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       return null;
     }
+    final headers = item.source == SourceId.browser
+        ? browserMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl)
+        : networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl);
     try {
       final response = await _client.get(
         uri,

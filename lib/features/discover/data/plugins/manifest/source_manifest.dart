@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../../../../video/video_link.dart';
 import '../../../model/source_capabilities.dart';
 import '../../custom_booru_source.dart' show CustomSourceType;
 import '../contracts/source_contract.dart';
@@ -25,6 +26,7 @@ bool isPluginPublicHost(String host) {
   return host.length <= 253 &&
       labels.length > 1 &&
       labels.every(_hostLabel.hasMatch) &&
+      !isStreamingOnlySite(Uri.https(host, '/')) &&
       RegExp(r'^[a-z][a-z0-9-]*$').hasMatch(labels.last) &&
       !const {
         'localhost',
@@ -304,6 +306,7 @@ final class SourceManifest {
     required this.name,
     required this.base,
     required this.canonical,
+    required this.mediaKind,
     this.template,
     this.rules,
   });
@@ -312,6 +315,7 @@ final class SourceManifest {
   final String name;
   final Uri base;
   final String canonical;
+  final SourcePluginMediaKind mediaKind;
   final CustomSourceType? template;
   final SourceRules? rules;
   String get id => descriptor.pluginId;
@@ -359,7 +363,11 @@ final class SourceManifest {
       _bad('baseUrl', '需要公开 HTTPS 站点根地址');
     }
     final media = _list(json['media'], 'media', 1);
-    if (media.length != 1 || media.single != 'image') _bad('media', '首期仅支持图片');
+    final mediaKind = switch (media.singleOrNull) {
+      'image' => SourcePluginMediaKind.image,
+      'video' => SourcePluginMediaKind.video,
+      _ => _bad('media', '仅支持 image 或 video'),
+    };
     final mediaHosts = <String>{base.host};
     for (final host in _list(json['mediaHosts'] ?? [], 'mediaHosts', 6)) {
       final value = _text(host, 'mediaHosts', max: 253).toLowerCase();
@@ -423,6 +431,7 @@ final class SourceManifest {
       name: name,
       base: base,
       canonical: jsonEncode(_sorted(json)),
+      mediaKind: mediaKind,
       template: template,
       rules: rules,
     );

@@ -9,6 +9,8 @@ import '../../shared/media_headers.dart';
 import '../discover/data/content_rules.dart';
 import '../discover/model/feed_item.dart';
 import '../saved/data/download_manager.dart';
+import '../saved/data/saved_repository.dart'
+    show reusableOnlineImageLink, reusableOnlineWorkPage;
 import 'hls_playlist.dart';
 import 'video_download_exception.dart';
 import 'video_link.dart';
@@ -41,6 +43,7 @@ class VideoDownloadCatalog {
   final ContentRules Function() rules;
 
   bool allows(FeedItem item) {
+    if (item.isPluginWork) return allowsPlugin(item, rules());
     if (item.source != SourceId.danbooru ||
         item.kind != MediaKind.video ||
         !enabled() ||
@@ -65,6 +68,32 @@ class VideoDownloadCatalog {
       uri.host.endsWith('.donmai.us') &&
       !isStreamingOnlySite(uri);
 
+  static bool allowsPlugin(FeedItem item, ContentRules rules) {
+    final grant = item.pluginAccess;
+    final media = Uri.tryParse(item.mediaUrl);
+    return item.isPluginWork &&
+        item.source == SourceId.custom &&
+        item.kind == MediaKind.video &&
+        grant != null &&
+        grant.canSaveLocally &&
+        grant.workId == item.id &&
+        grant.reusableMediaUrl == item.mediaUrl &&
+        item.rating != ContentRating.adult &&
+        !item.hasExplicitAdultRating &&
+        item.tags.any((tag) => tag.trim().isNotEmpty) &&
+        rules.isAllowedByBlacklist(item) &&
+        !grant.detailTags.any(rules.isBlocked) &&
+        contentBlockPreferences.value
+            .allows(item, tags: [...item.tags, ...grant.detailTags]) &&
+        (item.pageUrl.isEmpty ||
+            (reusableOnlineWorkPage(item.pageUrl) != null &&
+                !isStreamingOnlySite(Uri.parse(item.pageUrl)))) &&
+        media != null &&
+        !isStreamingOnlySite(media) &&
+        reusableOnlineImageLink(item.mediaUrl) != null &&
+        RegExp(r'\.(mp4|webm)$', caseSensitive: false).hasMatch(media.path);
+  }
+
   Future<VideoDownloadOption> select(FeedItem item, String? quality) async {
     final choices = await options(item);
     for (final choice in choices) {
@@ -79,6 +108,21 @@ class VideoDownloadCatalog {
 
   Future<List<VideoDownloadOption>> options(FeedItem item) async {
     if (!allows(item)) throw _denied;
+    if (item.isPluginWork) {
+      await item.pluginAccess!.verifyVideoDownload();
+      if (!allows(item)) throw _denied;
+      final url = Uri.parse(item.mediaUrl);
+      final format = url.path.toLowerCase().endsWith('.webm') ? 'webm' : 'mp4';
+      return [
+        VideoDownloadOption(
+          item: item.copyWithMediaUrl(item.mediaUrl,
+              tags: List.unmodifiable(
+                  {...item.tags, ...item.pluginAccess!.detailTags})),
+          url: url,
+          quality: '$format:original',
+        ),
+      ];
+    }
     final page = Uri.parse(item.pageUrl);
     final document = html.parse(await _read(page));
     final info = document.querySelector('.image-container');

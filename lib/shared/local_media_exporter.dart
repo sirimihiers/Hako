@@ -111,7 +111,6 @@ class LocalMediaExporter {
 
     final effectiveClient = client ?? http.Client();
     final ownsClient = client == null;
-    Directory? tempDir;
     try {
       final http.Response response;
       try {
@@ -141,26 +140,64 @@ class LocalMediaExporter {
         throw LocalMediaExportException('返回的不是图片文件（$contentType）');
       }
 
-      final bytes = response.bodyBytes;
-      if (bytes.isEmpty) {
-        throw const LocalMediaExportException('下载的图片内容为空。');
-      }
-      if (bytes.length > maxImageBytes) {
-        throw const LocalMediaExportException('图片超过 40 MB，已取消导出。');
-      }
+      return await _exportBytes(
+          response.bodyBytes, _deriveFileName(uri, contentType));
+    } finally {
+      if (ownsClient) effectiveClient.close();
+    }
+  }
 
-      final fileName = _deriveFileName(uri, contentType);
+  /// The caller has fetched these bytes with its own restricted transport.
+  Future<LocalExportResult> saveImageBytesToGallery(Uint8List bytes,
+      {required void Function() checkAccess}) {
+    final extension = rasterExtension(bytes);
+    if (extension == null) throw const LocalMediaExportException('图片格式不受支持。');
+    return _exportBytes(
+        bytes, 'hako_${DateTime.now().microsecondsSinceEpoch}.$extension',
+        checkAccess: checkAccess);
+  }
+
+  static String? rasterExtension(Uint8List bytes) {
+    bool matches(int offset, List<int> prefix) {
+      if (bytes.length < offset + prefix.length) return false;
+      for (var i = 0; i < prefix.length; i++) {
+        if (bytes[offset + i] != prefix[i]) return false;
+      }
+      return true;
+    }
+
+    if (matches(0, const [0xff, 0xd8, 0xff])) return 'jpg';
+    if (matches(0, const [137, 80, 78, 71, 13, 10, 26, 10])) return 'png';
+    if (matches(0, 'GIF89a'.codeUnits) || matches(0, 'GIF87a'.codeUnits)) {
+      return 'gif';
+    }
+    if (matches(0, 'RIFF'.codeUnits) && matches(8, 'WEBP'.codeUnits)) {
+      return 'webp';
+    }
+    if (matches(4, 'ftypavif'.codeUnits) || matches(4, 'ftypavis'.codeUnits)) {
+      return 'avif';
+    }
+    return null;
+  }
+
+  Future<LocalExportResult> _exportBytes(Uint8List bytes, String fileName,
+      {void Function()? checkAccess}) async {
+    if (bytes.isEmpty) {
+      throw const LocalMediaExportException('下载的图片内容为空。');
+    }
+    if (bytes.length > maxImageBytes) {
+      throw const LocalMediaExportException('图片超过 40 MB，已取消导出。');
+    }
+    Directory? tempDir;
+    try {
+      checkAccess?.call();
       tempDir = await Directory.systemTemp.createTemp('hako_export_');
       final tempFile = File(p.join(tempDir.path, fileName));
       await tempFile.writeAsBytes(bytes, flush: true);
-
-      return await saveLocalFileToGallery(
-        tempFile.path,
-        isVideo: false,
-        fileName: fileName,
-      );
+      checkAccess?.call();
+      return await saveLocalFileToGallery(tempFile.path,
+          isVideo: false, fileName: fileName, checkAccess: checkAccess);
     } finally {
-      if (ownsClient) effectiveClient.close();
       if (tempDir != null && tempDir.existsSync()) {
         try {
           await tempDir.delete(recursive: true);
@@ -176,6 +213,7 @@ class LocalMediaExporter {
     String filePath, {
     required bool isVideo,
     String? fileName,
+    void Function()? checkAccess,
   }) async {
     final custom = onSaveLocalFile;
     if (custom != null) {
@@ -193,7 +231,7 @@ class LocalMediaExporter {
     );
 
     if (!_isMobile) {
-      return _exportToDesktopDownloads(file, resolvedName);
+      return _exportToDesktopDownloads(file, resolvedName, checkAccess);
     }
 
     try {
@@ -219,6 +257,7 @@ class LocalMediaExporter {
   Future<LocalExportResult> _exportToDesktopDownloads(
     File source,
     String fileName,
+    void Function()? checkAccess,
   ) async {
     final downloadsDir = await _downloadsDirectoryProvider();
     if (downloadsDir == null) {
@@ -227,6 +266,7 @@ class LocalMediaExporter {
     if (!downloadsDir.existsSync()) {
       await downloadsDir.create(recursive: true);
     }
+    checkAccess?.call();
     final targetFile = _uniqueDestination(downloadsDir, fileName);
     await source.copy(targetFile.path);
     return LocalExportResult(

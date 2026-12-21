@@ -84,6 +84,7 @@ class LibraryDownloadExecutor
 
   FeedItem _itemFor(DownloadTask task) => FeedItem(
         id: task.itemId,
+        pluginAccess: task.pluginAccess,
         source: task.source,
         kind: task.kind,
         rating: task.rating,
@@ -96,6 +97,9 @@ class LibraryDownloadExecutor
       );
 
   void _ensureAllowed(FeedItem item, DownloadTask task) {
+    if (task.needsPluginAccess) {
+      throw const DownloadTaskFailure('插件授权已失效，请回到作品重新下载。');
+    }
     if (item.source.isOnlineOnly) {
       throw const DownloadTaskFailure('这个来源只能在线播放，不提供保存。');
     }
@@ -163,16 +167,21 @@ class LibraryDownloadExecutor
         allowedDownloadUri: (uri) =>
             !control.isCancelled &&
             _videos.allows(selected.item) &&
-            VideoDownloadCatalog.isDownloadUri(uri),
+            (selected.item.isPluginWork
+                ? uri == selected.url
+                : VideoDownloadCatalog.isDownloadUri(uri)),
         expectHls: selected.quality.startsWith('hls:'),
-        revalidate: () async {
-          final fresh = await _videos.select(selected.item, selected.quality);
-          if (fresh.url.host != selected.url.host ||
-              fresh.url.path != selected.url.path) {
-            throw const DownloadTaskFailure('作品文件已变化，请回到作品重新选择。');
-          }
-          return fresh.item;
-        },
+        revalidate: selected.item.isPluginWork
+            ? null
+            : () async {
+                final fresh =
+                    await _videos.select(selected.item, selected.quality);
+                if (fresh.url.host != selected.url.host ||
+                    fresh.url.path != selected.url.path) {
+                  throw const DownloadTaskFailure('作品文件已变化，请回到作品重新选择。');
+                }
+                return fresh.item;
+              },
         headers: networkMediaHeaders(
           mediaUrl: selected.url.toString(),
           pageUrl: task.pageUrl,

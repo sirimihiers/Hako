@@ -13,6 +13,7 @@ import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/discover/feed_controller.dart';
 import 'package:hako/features/discover/feed_item_access_guard.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/plugin_work_access.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/saved/data/saved_source_label.dart';
@@ -21,6 +22,53 @@ import 'package:hako/features/search/search_page.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+
+final class _OfflinePluginAccess implements PluginWorkAccess {
+  _OfflinePluginAccess(this.workId);
+
+  @override
+  final String workId;
+
+  @override
+  bool get active => true;
+
+  @override
+  bool get hasGallery => false;
+
+  @override
+  bool get canBookmark => true;
+
+  @override
+  bool get canSaveLocally => true;
+
+  @override
+  List<String> get detailTags => const [];
+
+  @override
+  String? get reusableMediaUrl => null;
+
+  @override
+  String? get reusablePreviewUrl => null;
+
+  @override
+  Object get cacheScope => workId;
+
+  @override
+  String? originalImageUrl(String handle) => null;
+
+  @override
+  Future<List<String>> gallery(bool Function() stillNeeded) async => const [];
+
+  @override
+  Future<Uint8List> readImage(String handle, bool Function() stillNeeded) =>
+      throw UnimplementedError();
+
+  @override
+  Future<void> verifyVideoDownload() => throw UnimplementedError();
+
+  @override
+  http.Client openVideoClient() => throw UnimplementedError();
+}
 
 FeedItem _online({
   String id = '101',
@@ -248,6 +296,106 @@ void main() {
     await repo.deletePermanently(row);
     await expectLater(save(restoreId: row.id), throwsA(isA<BookmarkFailure>()));
     expect(await repo.database.watchActive().first, isEmpty);
+  });
+
+  test('offlineHash 优先匹配本地记录，不要求可复用地址且拒绝退化为在线引用', () async {
+    const hash =
+        '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    final pluginWork = FeedItem(
+      id: 'plugin:org.example.image:42',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl: 'https://reference.invalid/$hash',
+      pageUrl: '',
+      authorName: 'plugin-author',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+      pluginAccess: _OfflinePluginAccess('plugin:org.example.image:42'),
+    );
+
+    await expectLater(
+      repo.bookmarkImage(pluginWork, offlineHash: hash),
+      throwsA(isA<BookmarkFailure>().having(
+        (error) => error.problem,
+        'problem',
+        BookmarkProblem.stale,
+      )),
+    );
+    expect(await repo.database.watchActive().first, isEmpty);
+
+    await repo.bookmarkImage(
+      _online(workId: 'custom:ref', page: 'https://art.example.org/post/1'),
+    );
+    final onlineRef = (await repo.database.watchActive().first).single;
+    await expectLater(
+      repo.bookmarkImage(pluginWork, offlineHash: onlineRef.sha256),
+      throwsA(isA<BookmarkFailure>().having(
+        (error) => error.problem,
+        'problem',
+        BookmarkProblem.stale,
+      )),
+    );
+
+    final id = await repo.database.insertItem(SavedItemsCompanion.insert(
+      sha256: hash,
+      pageUrl: '',
+      source: SourceId.custom.name,
+      mediaUrl: 'https://reference.invalid/offline-$hash',
+      authorName: 'plugin-author',
+      kind: MediaKind.image.name,
+      rating: ContentRating.general.name,
+      tags: '["sky"]',
+      savedAt: DateTime.utc(2026),
+    ));
+    final folder = await repo.database.createCollection('插件离线');
+    await repo.setItemCollections(id, {folder});
+
+    final existing = await repo.bookmarkImage(pluginWork, offlineHash: hash);
+    expect(existing.itemId, id);
+    expect(existing.status, BookmarkStatus.existing);
+
+    final row = (await repo.database.watchActive().first)
+        .singleWhere((item) => item.id == id);
+    await repo.moveToTrash(row);
+    final trashed = await repo.bookmarkImage(pluginWork, offlineHash: hash);
+    expect(trashed.itemId, id);
+    expect(trashed.status, BookmarkStatus.trashed);
+
+    await expectLater(
+      repo.bookmarkImage(
+        pluginWork,
+        offlineHash: hash,
+        restoreItemId: id,
+        blockedTags: const ['sky'],
+      ),
+      throwsA(isA<BookmarkFailure>().having(
+        (error) => error.problem,
+        'problem',
+        BookmarkProblem.blocked,
+      )),
+    );
+
+    final restored = await repo.bookmarkImage(
+      pluginWork,
+      offlineHash: hash,
+      restoreItemId: id,
+    );
+    expect(restored.itemId, id);
+    expect(restored.status, BookmarkStatus.restored);
+    expect(await repo.database.getCollectionIdsForItem(id), {folder});
+
+    await (repo.database.update(repo.database.savedItems)
+          ..where((t) => t.id.equals(id)))
+        .write(const SavedItemsCompanion(tags: Value('["#REAL_PERSON"]')));
+    await expectLater(
+      repo.bookmarkImage(pluginWork, offlineHash: hash),
+      throwsA(isA<BookmarkFailure>().having(
+        (error) => error.problem,
+        'problem',
+        BookmarkProblem.blocked,
+      )),
+    );
   });
 
   test('拒绝错作品或 p1 原图；共用预览、同一作品其他页不命中旧记录', () async {

@@ -6,7 +6,7 @@ import '../contracts/source_contract.dart';
 import '../manifest/source_manifest.dart';
 import '../normalize/plugin_row.dart';
 
-Document _document(PluginResponse response) {
+Document parsePluginDocument(PluginResponse response) {
   final dom = html.parse(decodePluginText(response));
   final stack = <(Node, int)>[(dom, 0)];
   var count = 0;
@@ -53,10 +53,17 @@ PluginRow _mapping(Node node, Map<String, String> fields) => PluginRow({
       for (final field in fields.entries)
         field.key: _select(node, field.value,
             many: field.key == 'images' || field.key == 'tags'),
-    });
+    }, downloadLinks: [
+      for (final link in switch (node) {
+        Element row => row.querySelectorAll('a[download][href]'),
+        Document page => page.querySelectorAll('a[download][href]'),
+        _ => const <Element>[],
+      })
+        link.attributes['href'],
+    ]);
 
 RuleResult parseHtmlRules(SourceRules rules, PluginResponse response) {
-  final dom = _document(response);
+  final dom = parsePluginDocument(response);
   try {
     final rows = dom.querySelectorAll(rules.items);
     if (rows.length > 100) throw const PluginDocumentError('静态网页作品条数超过限制。');
@@ -76,4 +83,4 @@ RuleResult parseHtmlRules(SourceRules rules, PluginResponse response) {
 }
 
 PluginRow parseHtmlDetail(SourceRules rules, PluginResponse response) =>
-    _mapping(_document(response), rules.detailFields!);
+    _mapping(parsePluginDocument(response), rules.detailFields!);

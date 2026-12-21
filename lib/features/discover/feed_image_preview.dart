@@ -10,6 +10,7 @@ import '../../shared/image_viewer_page.dart' show LoadArtworkGallery;
 import '../../shared/media/image_view_load_issue.dart';
 import '../../shared/media/channel_detail_motion.dart';
 import 'data/pixiv_original_resolver.dart' show pixivOriginalUrl;
+import 'data/plugins/plugin_image_provider.dart';
 import 'feed_original_image.dart';
 import 'model/feed_item.dart';
 import 'original_request_queue.dart';
@@ -27,18 +28,34 @@ NetworkImage feedNetworkImage(FeedItem item, String url) => NetworkImage(
       headers: networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl),
     );
 
+ImageProvider<Object> feedImageProvider(FeedItem item, String url) {
+  if (item.pluginAccess != null && url.startsWith('hako-plugin-image:')) {
+    return PluginImageProvider(item.pluginAccess!, url);
+  }
+  return feedNetworkImage(item, url);
+}
+
 FeedOriginalImage feedFullImage(
   FeedItem item,
   String url, {
   bool Function()? stillNeeded,
   bool foreground = false,
-}) =>
-    FeedOriginalImage(
+}) {
+  if (item.pluginAccess != null && url.startsWith('hako-plugin-image:')) {
+    return PluginImageProvider(
+      item.pluginAccess!,
       url,
-      headers: networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl),
       stillNeeded: stillNeeded,
       foreground: foreground,
     );
+  }
+  return FeedOriginalImage(
+    url,
+    headers: networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl),
+    stillNeeded: stillNeeded,
+    foreground: foreground,
+  );
+}
 
 typedef ResolveFullFeedOriginal = Future<String?> Function(
   FeedItem item,
@@ -135,9 +152,9 @@ FeedFullscreenImagePlan feedFullscreenImagePlan(
   final preview = cachedOriginal || (sameItem && isPixivPreview(renderedUrl))
       ? visiblePreview
       : isPixivPreview(item.thumbnailUrl)
-          ? feedNetworkImage(item, item.thumbnailUrl!)
+          ? feedImageProvider(item, item.thumbnailUrl!)
           : isPixivPreview(item.mediaUrl)
-              ? feedNetworkImage(item, item.mediaUrl)
+              ? feedImageProvider(item, item.mediaUrl)
               : null;
 
   return (
@@ -170,15 +187,19 @@ typedef ResolvePixivArtworkPages = Future<List<String?>?> Function(
   bool refresh,
 });
 
-/// Query the page list only for a Pixiv viewer that may contain a gallery.
+bool supportsFeedGallery(FeedItem item) =>
+    item.pluginAccess?.hasGallery == true ||
+    (RegExp(r'^pixiv:[0-9]+$').hasMatch(item.id) && item.pixivPageCount != 1);
+
+String? _pageOriginal(FeedItem item, String? page) =>
+    item.isPluginWork ? page : pixivOriginalUrl(page);
+
 LoadArtworkGallery? feedFullscreenGallery(
   FeedItem item, {
   required bool Function() canAccess,
   required ResolvePixivArtworkPages? resolvePages,
 }) {
-  if (resolvePages == null ||
-      !RegExp(r'^pixiv:[0-9]+$').hasMatch(item.id) ||
-      item.pixivPageCount == 1) {
+  if (resolvePages == null || !supportsFeedGallery(item)) {
     return null;
   }
   return (retry, isOpen, isPageVisible) async {
@@ -187,7 +208,7 @@ LoadArtworkGallery? feedFullscreenGallery(
     final pages = await resolvePages(item, allowed, refresh: retry);
     if (!allowed() || pages == null) return null;
     return List.generate(pages.length, (index) {
-      final url = pixivOriginalUrl(pages[index]);
+      final url = _pageOriginal(item, pages[index]);
       if (url == null) return null;
       final provider = feedFullImage(
         item,
@@ -205,6 +226,9 @@ LoadArtworkGallery? feedFullscreenGallery(
 String? bestFeedImageUrl(FeedItem item) {
   if (item.kind != MediaKind.image) return null;
   final raw = item.mediaUrl.trim();
+  if (item.pluginAccess != null && raw.startsWith('hako-plugin-image:')) {
+    return raw;
+  }
   final uri = Uri.tryParse(raw);
   return uri != null &&
           (uri.scheme == 'https' || uri.scheme == 'http') &&
@@ -224,7 +248,7 @@ ImageProvider<Object> feedGridImage(
   // Keep video thumbnail handling unchanged, including original cache keys.
   final ImageProvider<Object> network = original
       ? feedFullImage(item, url, stillNeeded: stillNeeded)
-      : feedNetworkImage(item, url);
+      : feedImageProvider(item, url);
   if (item.kind == MediaKind.video) return network;
   return ResizeImage(
     network,
@@ -251,7 +275,7 @@ Widget? feedDetailPreview(
     return url == null
         ? null
         : Image(
-            image: feedNetworkImage(item, url),
+            image: feedImageProvider(item, url),
             width: double.infinity,
             fit: BoxFit.cover,
             errorBuilder: (_, __, ___) => const SizedBox.shrink(),
@@ -380,9 +404,7 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
   late Widget _page0Preview;
 
   bool get _supportsGallery =>
-      widget.resolvePages != null &&
-      RegExp(r'^pixiv:[0-9]+$').hasMatch(widget.item.id) &&
-      widget.item.pixivPageCount != 1;
+      widget.resolvePages != null && supportsFeedGallery(widget.item);
 
   @override
   void initState() {
@@ -481,7 +503,7 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
     }
     if (!allowed() || rawPages == null || rawPages.length <= 1) return;
     final normalized = [
-      for (final page in rawPages) pixivOriginalUrl(page),
+      for (final page in rawPages) _pageOriginal(item, page),
     ];
     final providers = List<ImageProvider<Object>?>.generate(
       normalized.length,
@@ -527,7 +549,7 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
       final results =
           await widget.resolvePages!(widget.item, active, refresh: true);
       if (!active() || results == null || index >= results.length) return;
-      final url = pixivOriginalUrl(results[index]);
+      final url = _pageOriginal(widget.item, results[index]);
       if (url == null) return;
       final provider = feedFullImage(widget.item, url,
           foreground: true, stillNeeded: widget.stillNeeded);

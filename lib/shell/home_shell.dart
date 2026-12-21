@@ -44,7 +44,10 @@ class _SelectTabIntent extends Intent {
 class _HomeShellState extends State<HomeShell> {
   int _index = 0;
   bool _openingBrowser = false;
-  late final SourcesStore _sourcesStore = createDefaultSourcesStore();
+  late final SourcesStore _sourcesStore = createDefaultSourcesStore(
+    pluginDetailTagsAllowed: (tags) => _customBlockedTagsStore.loaded &&
+        !tags.any(_customBlockedTagsStore.toRules().isBlocked),
+  );
   late final CustomBlockedTagsStore _customBlockedTagsStore =
       createDefaultCustomBlockedTagsStore();
 

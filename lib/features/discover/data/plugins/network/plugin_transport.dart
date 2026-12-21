@@ -2,10 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data' show BytesBuilder;
 
+import 'package:http/http.dart' as http;
+
 import '../../../model/source_capabilities.dart';
 import '../../feed_source.dart';
 import '../contracts/source_contract.dart';
 import '../manifest/source_manifest.dart';
+
+const pluginDocumentLimit = 2 * 1024 * 1024;
 
 mixin class PluginCancellation {
   final _aborters = <void Function()>{};
@@ -45,16 +49,20 @@ abstract interface class PluginTransport {
   Future<PluginResponse> fetch(PluginRequest request, PluginCancellation token);
 }
 
+abstract interface class PluginVideoTransport {
+  http.Client videoClient(Uri file);
+}
+
 typedef PluginTransportFactory = PluginTransport Function(SourceDescriptor);
 
 /// Imports never use proxy, native image, WebView, account session or install
 /// cookies. The checked DNS result is passed to the socket as an IP, while TLS
 /// still authenticates the original HTTPS URI host.
-final class PinnedPluginTransport implements PluginTransport {
+final class PinnedPluginTransport
+    implements PluginTransport, PluginVideoTransport {
   PinnedPluginTransport(this.descriptor);
 
   final SourceDescriptor descriptor;
-  static const _documentLimit = 2 * 1024 * 1024;
   static const _imageLimit = 24 * 1024 * 1024;
   static const _deadline = Duration(seconds: 16);
   static const _redirections = {301, 302, 303, 307, 308};
@@ -72,26 +80,23 @@ final class PinnedPluginTransport implements PluginTransport {
   );
 
   @override
-  Future<PluginResponse> fetch(
-    PluginRequest request,
-    PluginCancellation token,
-  ) async {
-    token.check();
-    final hosts = request.kind == PluginRequestKind.image
-        ? descriptor.mediaHosts
-        : descriptor.requestHosts;
+  http.Client videoClient(Uri file) {
+    if (pluginHttpsUri(file.toString()) == null ||
+        !descriptor.mediaHosts.contains(file.host) ||
+        file.hasQuery) {
+      throw _denied;
+    }
+    return _PluginFileClient(file);
+  }
 
-    bool accepts(Uri uri) =>
-        pluginHttpsUri(uri.toString()) != null && hosts.contains(uri.host);
-
+  static ({HttpClient client, void Function(Uri, HttpClientResponse) verify})
+      _connect(bool Function(Uri) accepts, PluginCancellation token) {
     final pinned = <String, InternetAddress>{};
     final HttpClient client = HttpClient();
     client.findProxy = (_) => 'DIRECT';
     client.connectionTimeout = _deadline;
     client.idleTimeout = const Duration(seconds: 2);
     client.maxConnectionsPerHost = 1;
-    void abort() => client.close(force: true);
-    token.addAbort(abort);
 
     client.connectionFactory = (uri, proxyHost, proxyPort) async {
       token.check();
@@ -113,6 +118,38 @@ final class PinnedPluginTransport implements PluginTransport {
       return Socket.startConnect(address, uri.port);
     };
 
+    void verify(Uri uri, HttpClientResponse response) {
+      final address = response.connectionInfo?.remoteAddress;
+      final pin = pinned[uri.host];
+      if (address == null ||
+          pin == null ||
+          address.address != pin.address ||
+          !isPluginPublicAddress(address)) {
+        throw _denied;
+      }
+    }
+
+    return (client: client, verify: verify);
+  }
+
+  @override
+  Future<PluginResponse> fetch(
+    PluginRequest request,
+    PluginCancellation token,
+  ) async {
+    token.check();
+    final hosts = request.kind == PluginRequestKind.image
+        ? descriptor.mediaHosts
+        : descriptor.requestHosts;
+
+    bool accepts(Uri uri) =>
+        pluginHttpsUri(uri.toString()) != null && hosts.contains(uri.host);
+
+    final connection = _connect(accepts, token);
+    final client = connection.client;
+    void abort() => client.close(force: true);
+    token.addAbort(abort);
+
     Future<PluginResponse> read() async {
       var uri = request.uri;
       for (var hop = 0; hop <= 3; hop++) {
@@ -129,14 +166,7 @@ final class PinnedPluginTransport implements PluginTransport {
                 : 'application/json,text/html');
         final response = await outgoing.close();
         token.check();
-        final address = response.connectionInfo?.remoteAddress;
-        final pin = pinned[uri.host];
-        if (address == null ||
-            pin == null ||
-            address.address != pin.address ||
-            !isPluginPublicAddress(address)) {
-          throw _denied;
-        }
+        connection.verify(uri, response);
         if (_redirections.contains(response.statusCode)) {
           final target = response.headers.value(HttpHeaders.locationHeader);
           final next = target == null ||
@@ -160,7 +190,7 @@ final class PinnedPluginTransport implements PluginTransport {
           );
         }
         final image = request.kind == PluginRequestKind.image;
-        final limit = image ? _imageLimit : _documentLimit;
+        final limit = image ? _imageLimit : pluginDocumentLimit;
         if (response.contentLength > limit) {
           throw const PluginDocumentError('来源响应超过大小限制。');
         }
@@ -198,6 +228,52 @@ final class PinnedPluginTransport implements PluginTransport {
       token.removeAbort(abort);
       abort();
     }
+  }
+}
+
+/// One exact public file per client. Keep the stream under the downloader's
+/// byte limit and backpressure, without redirects, cookies or caller headers.
+final class _PluginFileClient extends http.BaseClient {
+  _PluginFileClient(this.file);
+  final Uri file;
+  final _token = PluginCancellation();
+  HttpClient? _client;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    if (_token.cancelled ||
+        _client != null ||
+        request.method != 'GET' ||
+        request.url != file) {
+      throw http.ClientException('该文件未获准下载。');
+    }
+    const timeout = PinnedPluginTransport._deadline;
+    try {
+      final connection =
+          PinnedPluginTransport._connect((uri) => uri == file, _token);
+      _client = connection.client;
+      final outgoing = await connection.client.getUrl(file).timeout(timeout);
+      outgoing.followRedirects = false;
+      outgoing.headers.set(HttpHeaders.userAgentHeader, 'Hako/1 Source Reader');
+      final response = await outgoing.close().timeout(timeout);
+      connection.verify(file, response);
+      return http.StreamedResponse(
+        response.timeout(timeout),
+        response.statusCode,
+        contentLength:
+            response.contentLength < 0 ? null : response.contentLength,
+        headers: {'content-type': response.headers.contentType?.mimeType ?? ''},
+      );
+    } on Exception {
+      close();
+      throw http.ClientException('无法连接已核验的视频文件。');
+    }
+  }
+
+  @override
+  void close() {
+    _token.cancel();
+    _client?.close(force: true);
   }
 }
 

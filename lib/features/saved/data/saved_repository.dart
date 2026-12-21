@@ -10,14 +10,34 @@ import 'package:flutter/foundation.dart' show ChangeNotifier;
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../../shared/reusable_links.dart';
 import '../../discover/data/content_rules.dart';
 import '../../discover/model/feed_item.dart';
 import 'saved_database.dart';
-import 'saved_rating_filter.dart' show matchesSavedRating;
+import 'saved_rating_filter.dart'
+    show SavedAccessBlockReason, matchesSavedRating, savedItemBlockReason;
+
+export 'saved_rating_filter.dart' show SavedAccessBlockReason;
+export '../../../shared/reusable_links.dart'
+    show reusableOnlineImageLink, reusableOnlineWorkPage;
 
 part 'recent_collections.dart';
 part 'saved_backup.dart';
 part 'saved_online_image.dart';
+
+/// 从回收站恢复被内容安全规则或状态校验拒绝时抛出的受控异常。
+class RestoreFromTrashFailure extends FormatException {
+  const RestoreFromTrashFailure(this.reason, super.message);
+
+  final SavedAccessBlockReason? reason;
+
+  static String messageFor(SavedAccessBlockReason reason) => switch (reason) {
+        SavedAccessBlockReason.loadingRules => '屏蔽规则尚未加载完成，暂不能恢复。',
+        SavedAccessBlockReason.untrustedTags => '作品标签记录异常，无法确认是否允许恢复。',
+        SavedAccessBlockReason.permanentBlacklist => '这条内容命中永久屏蔽规则，不能恢复。',
+        SavedAccessBlockReason.customBlockedTag => '这条内容命中当前屏蔽词，解除屏蔽后可恢复。',
+      };
+}
 
 enum SaveOutcome {
   /// 新保存了一条记录（仅离线保存还写入文件）。
@@ -80,11 +100,13 @@ class SavedRepository {
   Future<SaveOutcome> save({
     required FeedItem item,
     required Uint8List bytes,
+    void Function()? checkAccess,
   }) {
     return _save(
       item: item,
       hash: sha256.convert(bytes).toString(),
       bytes: bytes,
+      checkAccess: checkAccess,
     );
   }
 
@@ -98,6 +120,7 @@ class SavedRepository {
     required File file,
     required String hash,
     Uint8List? thumbnail,
+    void Function()? checkAccess,
   }) async {
     if (!_sha256Pattern.hasMatch(hash)) {
       throw ArgumentError.value(hash, 'hash', '必须是小写 SHA-256');
@@ -110,6 +133,7 @@ class SavedRepository {
       hash: hash,
       source: file,
       thumbnail: thumbnail,
+      checkAccess: checkAccess,
     );
   }
 
@@ -119,6 +143,7 @@ class SavedRepository {
     Uint8List? bytes,
     File? source,
     Uint8List? thumbnail,
+    void Function()? checkAccess,
   }) {
     return _withLibraryLock(() async {
       Directory? staging;
@@ -164,11 +189,13 @@ class SavedRepository {
 
         final outcome = await database.transaction(() async {
           if (await _isDuplicate(item, hash)) return SaveOutcome.alreadySaved;
+          checkAccess?.call();
           await _publish(mediaTarget, stagedMedia, created);
           if (thumbnail != null) {
             await _publish(thumbTarget, stagedThumbnail, created);
           }
           await _insert(item, hash);
+          checkAccess?.call();
           return SaveOutcome.saved;
         });
         if (!created.contains(mediaTarget)) await _discardTemp(source);
@@ -387,9 +414,33 @@ class SavedRepository {
   Future<void> moveToTrash(SavedItem item) =>
       _withLibraryLock(() => database.moveToTrash(item.id));
 
-  /// 从回收站恢复。
-  Future<void> restoreFromTrash(SavedItem item) =>
-      _withLibraryLock(() => database.restoreFromTrash(item.id));
+  /// 从回收站恢复。在目录锁内重新按 ID 读取真实记录并复核内容规则。
+  Future<void> restoreFromTrash(
+    SavedItem item, {
+    CustomBlockedTagsStore? blockedTagsStore,
+    Iterable<String> blockedTags = const [],
+  }) =>
+      _withLibraryLock(() => database.transaction(() async {
+            final row = await (database.select(database.savedItems)
+                  ..where((t) => t.id.equals(item.id)))
+                .getSingleOrNull();
+            if (row == null) {
+              throw const RestoreFromTrashFailure(null, '回收站记录已不存在，请刷新后重试。');
+            }
+            if (row.deletedAt == null) return;
+            final reason = savedItemBlockReason(
+              row,
+              blockedTagsStore: blockedTagsStore,
+              blockedTags: blockedTags,
+            );
+            if (reason != null) {
+              throw RestoreFromTrashFailure(
+                reason,
+                RestoreFromTrashFailure.messageFor(reason),
+              );
+            }
+            await database.restoreFromTrash(row.id);
+          }));
 
   /// 彻底删除一条记录，并清理对应的本地媒体文件和缩略图。
   Future<void> deletePermanently(SavedItem item) =>

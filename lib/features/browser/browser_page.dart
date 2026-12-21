@@ -1615,7 +1615,7 @@ class _CandidateSheet extends StatefulWidget {
   final List<ImageCandidate> candidates;
   final List<VideoCandidate> videos;
 
-  /// 生成缩略图请求头时参考的页面地址（Referer）。
+  /// 生成缩略图请求头时参考的页面地址（按网页媒体隐私策略计算 Referer）。
   final Uri pageUrl;
   final ValueChanged<VideoCandidate> onPreviewVideo;
   final VoidCallback? onOpenedMedia;
@@ -1642,7 +1642,7 @@ class _CandidateSheetState extends State<_CandidateSheet> {
           dimension: 48,
           child: Image.network(
             url,
-            headers: networkMediaHeaders(
+            headers: browserMediaHeaders(
               mediaUrl: url,
               pageUrl: widget.pageUrl.toString(),
             ),

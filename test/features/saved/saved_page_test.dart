@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/saved/browse_history_page.dart';
 import 'package:hako/features/saved/collections_page.dart';
@@ -15,15 +16,18 @@ import 'package:hako/features/saved/download_manager_page.dart';
 import 'package:hako/features/saved/trash_page.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
+import 'package:hako/features/saved/saved_media_detail.dart';
 import 'package:hako/features/saved/saved_page.dart';
 import 'package:hako/shared/channel/channel_filter_bubble.dart';
 import 'package:hako/shared/channel/channel_media_filter_bar.dart';
+import 'package:hako/shared/media/channel_media_detail.dart';
 
 FeedItem _item({
   required String author,
   required ContentRating rating,
   required String pageUrl,
   MediaKind kind = MediaKind.image,
+  List<String> tags = const ['anime'],
 }) {
   return FeedItem(
     id: 'bluesky:$pageUrl',
@@ -34,7 +38,7 @@ FeedItem _item({
     mediaUrl: '$pageUrl/full.jpg',
     pageUrl: pageUrl,
     authorName: author,
-    tags: const ['anime'],
+    tags: tags,
     publishedAt: DateTime.utc(2026, 12, 8),
   );
 }
@@ -519,8 +523,7 @@ void main() {
         list, const Offset(0, -420), const Duration(milliseconds: 900));
     await tester.pumpAndSettle();
     expect(scroll.offset, greaterThan(300));
-    expect(
-        find.byKey(const ValueKey('channel-kind-image')).hitTestable(),
+    expect(find.byKey(const ValueKey('channel-kind-image')).hitTestable(),
         findsNothing);
     expect(find.byType(ChannelFilterBubble).hitTestable(), findsOneWidget);
     expect(tester.getTopLeft(find.byType(ChannelFilterBubble)).dx, 14);
@@ -529,8 +532,7 @@ void main() {
     await tester.timedDrag(
         list, const Offset(0, 32), const Duration(milliseconds: 700));
     await tester.pumpAndSettle();
-    expect(
-        find.byKey(const ValueKey('channel-kind-image')).hitTestable(),
+    expect(find.byKey(const ValueKey('channel-kind-image')).hitTestable(),
         findsNothing);
     expect(find.byType(ChannelFilterBubble).hitTestable(), findsOneWidget);
 
@@ -574,8 +576,7 @@ void main() {
     await tester.runAsync(() => repository.database.close());
   });
 
-  testWidgets('收藏库卡片右上角：单图显示收藏日期，多图显示 1/图数，视频显示时长且均不显示收藏日期',
-      (tester) async {
+  testWidgets('收藏库卡片右上角：单图显示收藏日期，多图显示 1/图数，视频显示时长且均不显示收藏日期', (tester) async {
     final savedAt = DateTime(2026, 3, 9, 12, 0);
     final db = SavedDatabase(NativeDatabase.memory());
     final dir = Directory.systemTemp.createTempSync('hako-saved-meta-');
@@ -642,5 +643,140 @@ void main() {
     expect(find.text('1/5'), findsOneWidget);
     expect(find.text('02:05'), findsOneWidget);
     await tester.runAsync(db.close);
+  });
+
+  testWidgets('本地记录统一受黑名单、个人屏蔽和加载状态限制，且不删本地文件', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '允许画师',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/ok',
+      ),
+      _item(
+        author: '黑名单画师',
+        rating: ContentRating.adult,
+        pageUrl: 'https://example.test/blocked',
+        tags: const ['#REAL_PERSON'],
+      ),
+      _item(
+        author: '个人屏蔽画师',
+        rating: ContentRating.sensitive,
+        pageUrl: 'https://example.test/custom',
+        tags: const ['blue sky'],
+      ),
+    ]);
+    final rows =
+        (await tester.runAsync(() => repository.database.watchActive().first))!;
+    final blackRow = rows.singleWhere((r) => r.authorName == '黑名单画师');
+    final blocked = (await tester.runAsync(() async => CustomBlockedTagsStore(
+          resolveFile: () async =>
+              File(p.join(repository.filesDirectory.path, 'missing.json')),
+        )))!;
+    addTearDown(blocked.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: SavedPage(repository: repository, customBlockedTagsStore: blocked),
+    ));
+    await _settle(tester);
+    expect(find.text('允许画师'), findsNothing);
+    expect(find.text('黑名单画师'), findsNothing);
+
+    await tester.runAsync(blocked.load);
+    await _settle(tester);
+    expect(find.text('允许画师'), findsOneWidget);
+    expect(find.text('个人屏蔽画师'), findsOneWidget);
+    expect(find.text('黑名单画师'), findsNothing);
+
+    // 切换 includeNsfw 与 nsfwOnly 均不能绕过永久黑名单，也不自动删除文件。
+    await tester.tap(find.byTooltip('NSFW：已隐藏（点击显示）'));
+    await tester.pumpAndSettle();
+    expect(find.text('黑名单画师'), findsNothing);
+    await tester.tap(find.byTooltip('NSFW：显示全部（点击仅看 NSFW）'));
+    await tester.pumpAndSettle();
+    expect(find.text('黑名单画师'), findsNothing);
+    expect(File(repository.filePathOf(blackRow)).existsSync(), isTrue);
+
+    // 揭开后收紧分级或变更规则，揭示状态必须撤销。
+    await tester.tap(find.byTooltip('NSFW：仅看 NSFW（点击隐藏）'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    await tester.tap(find.text('个人屏蔽画师'));
+    await tester.pump();
+    expect(find.byType(ImageFiltered), findsNothing);
+
+    await tester.tap(find.byTooltip('NSFW：已隐藏（点击显示）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('NSFW：显示全部（点击仅看 NSFW）'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('NSFW：仅看 NSFW（点击隐藏）'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageFiltered), findsOneWidget);
+
+    await tester.tap(find.text('个人屏蔽画师'));
+    await tester.pump();
+    expect(find.byType(ImageFiltered), findsNothing);
+    await tester.runAsync(() => blocked.add('#BLUE__SKY'));
+    await _settle(tester);
+    expect(find.text('个人屏蔽画师'), findsNothing);
+    await tester.runAsync(() => blocked.remove('#BLUE__SKY'));
+    await _settle(tester);
+    expect(find.text('个人屏蔽画师'), findsOneWidget);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+
+    // 损坏标签 JSON 也被暂停访问。
+    await tester.runAsync(() =>
+        (repository.database.update(repository.database.savedItems)
+              ..where((t) => t.authorName.equals('允许画师')))
+            .write(const SavedItemsCompanion(tags: Value('not-json'))));
+    await _settle(tester);
+    expect(find.text('允许画师'), findsNothing);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('本地视频详情在运行时新增屏蔽词后拦截播放与导出', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '视频画师',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/video',
+        kind: MediaKind.video,
+        tags: const ['blue sky'],
+      ),
+    ]);
+    final video =
+        (await tester.runAsync(() => repository.database.watchActive().first))!
+            .single;
+    final blocked = CustomBlockedTagsStore.memory();
+    addTearDown(blocked.dispose);
+    var played = 0;
+    var exported = 0;
+    late ChannelMediaDetail detail;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(builder: (context) {
+          detail = buildSavedMediaDetail(
+            context,
+            repository: repository,
+            item: video,
+            customBlockedTagsStore: blocked,
+            onPlayVideo: (_, __) => played++,
+            onExportToLocal: (_, __) async {
+              exported++;
+              return 'ok';
+            },
+          )!;
+          return detail.customActionsWidget!;
+        }),
+      ),
+    ));
+    await blocked.add('blue_sky');
+    detail.onPlayVideo!();
+    await tester.tap(find.byIcon(Icons.download_rounded));
+    await tester.pump();
+    expect(find.text('内容已被屏蔽。'), findsOneWidget);
+    expect(played, 0);
+    expect(exported, 0);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.runAsync(() => repository.database.close());
   });
 }

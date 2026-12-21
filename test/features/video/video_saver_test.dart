@@ -15,6 +15,7 @@ import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/video/video_download_exception.dart';
 import 'package:hako/features/video/video_saver.dart';
+import 'package:hako/shared/media_headers.dart';
 
 const _playlistUrl = 'https://video.example.test/v/playlist.m3u8';
 const _mp4Url = 'https://video.example.test/v/clip.mp4';
@@ -40,15 +41,17 @@ FeedItem _video({
   ContentRating rating = ContentRating.general,
   List<String> tags = const ['anime'],
   MediaKind kind = MediaKind.video,
+  SourceId source = SourceId.bluesky,
+  String pageUrl = 'https://bsky.app/profile/artist/post/1',
 }) {
   return FeedItem(
     id: 'bluesky:$mediaUrl',
-    source: SourceId.bluesky,
+    source: source,
     kind: kind,
     rating: rating,
     mediaUrl: mediaUrl,
     thumbnailUrl: thumbnailUrl,
-    pageUrl: 'https://bsky.app/profile/artist/post/1',
+    pageUrl: pageUrl,
     authorName: '画师甲',
     tags: tags,
     publishedAt: DateTime.utc(2026, 12, 9),
@@ -321,6 +324,137 @@ void main() {
     expect(await database.watchActive().first, isEmpty);
     expect(savedFiles(), isEmpty);
     expectNoTempFiles();
+  });
+
+  test('浏览器网页视频的封面按自身地址与页面独立计算请求头', () async {
+    final captured = <String, Map<String, String>>{};
+    final client = MockClient((request) async {
+      captured[request.url.toString()] =
+          Map<String, String>.of(request.headers);
+      return routes[request.url.path] ?? http.Response('not found', 404);
+    });
+    addTearDown(client.close);
+    final pageUrl = 'https://page.example.test/watch/1?token=page-secret#part';
+    final item = _video(
+      mediaUrl: 'https://video.example.test/v/clip.mp4',
+      thumbnailUrl: 'https://page.example.test/v/thumb.jpg?token=thumb-secret',
+      source: SourceId.browser,
+      pageUrl: pageUrl,
+    );
+
+    final outcome =
+        await VideoSaver(repository: repository, client: client).save(
+      item,
+      headers: browserMediaHeaders(
+        mediaUrl: item.mediaUrl,
+        pageUrl: pageUrl,
+      ),
+    );
+
+    expect(outcome, SaveOutcome.saved);
+    expect(
+      captured['https://video.example.test/v/clip.mp4']?['Referer'],
+      'https://page.example.test/',
+    );
+    // 封面与页面同源：独立计算保留路径并去掉查询、片段和用户信息。
+    expect(
+      captured['https://page.example.test/v/thumb.jpg?token=thumb-secret']
+          ?['Referer'],
+      'https://page.example.test/watch/1',
+    );
+    final referers =
+        captured.values.map((headers) => headers['Referer'] ?? '').join('\n');
+    expect(referers, isNot(contains('secret')));
+    expect(referers, isNot(contains('#')));
+  });
+
+  test('浏览器跨域封面只带页面 origin，私有页面不发送 Referer', () async {
+    final captured = <String, Map<String, String>>{};
+    final client = MockClient((request) async {
+      captured[request.url.toString()] =
+          Map<String, String>.of(request.headers);
+      return routes[request.url.path] ?? http.Response('not found', 404);
+    });
+    addTearDown(client.close);
+    final saver = VideoSaver(repository: repository, client: client);
+
+    final crossOrigin = _video(
+      mediaUrl: 'https://video.example.test/v/clip.mp4',
+      thumbnailUrl: 'https://cdn.example.test/v/thumb.jpg',
+      source: SourceId.browser,
+      pageUrl: 'https://page.example.test/watch/1?token=secret#part',
+    );
+    await saver.save(
+      crossOrigin,
+      headers: browserMediaHeaders(
+        mediaUrl: crossOrigin.mediaUrl,
+        pageUrl: crossOrigin.pageUrl,
+      ),
+    );
+    expect(
+      captured['https://cdn.example.test/v/thumb.jpg']?['Referer'],
+      'https://page.example.test/',
+    );
+    expect(
+      captured['https://cdn.example.test/v/thumb.jpg']?['Referer'],
+      isNot(contains('watch')),
+    );
+
+    final privatePage = _video(
+      mediaUrl: 'https://video.example.test/v/clip.mp4?private=1',
+      thumbnailUrl: 'https://cdn.example.test/v/thumb.jpg?private=1',
+      source: SourceId.browser,
+      pageUrl: 'http://192.168.1.5/watch/1',
+    );
+    await saver.save(
+      privatePage,
+      headers: browserMediaHeaders(
+        mediaUrl: privatePage.mediaUrl,
+        pageUrl: privatePage.pageUrl,
+      ),
+    );
+    expect(
+      captured['https://cdn.example.test/v/thumb.jpg?private=1']
+          ?.containsKey('Referer'),
+      isFalse,
+    );
+  });
+
+  test('非网页来源的封面也不复用视频请求头，而是按封面地址与页面计算', () async {
+    final captured = <String, Map<String, String>>{};
+    final client = MockClient((request) async {
+      captured[request.url.toString()] =
+          Map<String, String>.of(request.headers);
+      return routes[request.url.path] ?? http.Response('not found', 404);
+    });
+    addTearDown(client.close);
+    final item = _video(
+      mediaUrl: 'https://video.example.test/v/clip.mp4',
+      thumbnailUrl: 'https://cdn.example.test/v/thumb.jpg',
+    );
+
+    await VideoSaver(repository: repository, client: client).save(
+      item,
+      headers: const {
+        'Referer': 'https://video.example.test/v/clip.mp4',
+        'User-Agent': 'custom-video-agent',
+      },
+    );
+
+    expect(
+      captured['https://video.example.test/v/clip.mp4']?['Referer'],
+      'https://video.example.test/v/clip.mp4',
+    );
+    final thumbHeaders = captured['https://cdn.example.test/v/thumb.jpg']!;
+    expect(
+      thumbHeaders['Referer'],
+      networkMediaHeaders(
+        mediaUrl: item.thumbnailUrl!,
+        pageUrl: item.pageUrl,
+      )['Referer'],
+    );
+    expect(thumbHeaders['Referer'], item.pageUrl);
+    expect(thumbHeaders['User-Agent'], hakoUserAgent);
   });
 
   test('收藏库按文件保存：文件被移动，不留临时文件，记录可以查到', () async {

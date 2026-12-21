@@ -1,67 +1,5 @@
 part of 'saved_repository.dart';
 
-final _transientUrlPath = RegExp(
-  r'(?:^|[/;])(?:token|secret|credential|session|signed|signature|auth[_-]?key)(?:[/=;]|$)',
-  caseSensitive: false,
-);
-
-/// A saved remote URL must be reusable without queries, credentials, private
-/// names or opaque session links. Never write raw signed CDN URLs to this store.
-String? reusableOnlineImageLink(String? value) {
-  if (value == null ||
-      value.length > 2048 ||
-      _unsafeText.hasMatch(value) ||
-      value.contains(r'\')) {
-    return null;
-  }
-  // Validate raw authority before Uri normalizes escapes or parses a large port.
-  if (!RegExp(r'^https://[a-z0-9.-]+(?::443)?/', caseSensitive: false)
-      .hasMatch(value.trim())) {
-    return null;
-  }
-  final uri = Uri.tryParse(value.trim());
-  if (uri == null ||
-      uri.scheme != 'https' ||
-      uri.port != 443 ||
-      uri.userInfo.isNotEmpty ||
-      uri.hasQuery ||
-      uri.hasFragment ||
-      uri.path.isEmpty ||
-      !RegExp(r'^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$')
-          .hasMatch(uri.host) ||
-      !RegExp(r'[a-z]').hasMatch(uri.host.split('.').last) ||
-      const {'localhost', 'local', 'lan', 'internal', 'invalid', 'onion'}
-          .contains(uri.host.split('.').last)) {
-    return null;
-  }
-  try {
-    final path = Uri.decodeComponent(uri.path);
-    if (_unsafeText.hasMatch(path) ||
-        path.contains('%') ||
-        path.contains(r'\') ||
-        _credentialText.hasMatch(path) ||
-        _transientUrlPath.hasMatch(path)) {
-      return null;
-    }
-  } on FormatException {
-    return null;
-  }
-  return uri.toString();
-}
-
-// Only the exact public work route produced by the custom Gelbooru adapter.
-// Do not relax media, auth, or portable backup URL validation for this.
-String? reusableOnlineWorkPage(String? value) {
-  final ordinary = reusableOnlineImageLink(value);
-  if (ordinary != null || value == null || value.length > 2048) return ordinary;
-  final match = RegExp(
-    r'^(https://[a-zA-Z0-9.-]+/index\.php)\?page=post&s=view&id=([1-9][0-9]{0,17})$',
-  ).firstMatch(value);
-  if (match == null) return null;
-  final path = reusableOnlineImageLink(match.group(1));
-  return path == null ? null : '$path?page=post&s=view&id=${match.group(2)}';
-}
-
 String _onlineReferenceKey(String hash) => 'https://reference.invalid/$hash';
 
 String? _pixivWorkKey(String? page) {
@@ -171,6 +109,7 @@ extension SavedOnlineImages on SavedRepository {
   Future<BookmarkResult> bookmarkImage(
     FeedItem item, {
     String? knownOriginalUrl,
+    String? offlineHash,
     bool Function()? canAccess,
     Iterable<String> blockedTags = const [],
     Iterable<String> Function()? currentBlockedTags,
@@ -184,6 +123,14 @@ extension SavedOnlineImages on SavedRepository {
       final denied = [...blockedTags, ...?currentBlockedTags?.call()];
       bool blocked(String tag) => ContentRules.isBlockedByAny(tag, denied);
       if (item.kind != MediaKind.image ||
+          (offlineHash != null &&
+              (!item.isPluginWork ||
+                  item.pluginAccess?.canSaveLocally != true ||
+                  item.pluginAccess?.workId != item.id)) ||
+          (item.isPluginWork &&
+              (item.pluginAccess?.active != true ||
+                  (offlineHash == null &&
+                      item.pluginAccess?.canBookmark != true))) ||
           item.source == SourceId.hanime ||
           item.source == SourceId.hanimeBookmarks ||
           evidence.any(blocked) ||
@@ -215,6 +162,36 @@ extension SavedOnlineImages on SavedRepository {
       return {...tags.cast<String>(), ...evidence};
     }
 
+    Future<BookmarkResult> resolveExisting(SavedItem row) async {
+      final evidence = checkAccess(row);
+      if (row.deletedAt == null) {
+        return BookmarkResult(row.id, BookmarkStatus.existing);
+      }
+      if (restoreItemId == null) {
+        return BookmarkResult(row.id, BookmarkStatus.trashed);
+      }
+      // Keep the exact ID, local file and memberships. Never promote a
+      // legacy or ambiguous rating into a confirmed explicit rating.
+      final restoredId = row.id;
+      final confirmed = matchesSavedRating(row, NsfwFilter.nsfwOnly);
+      final updated = await (database.update(database.savedItems)
+            ..where((entry) =>
+                entry.id.equals(restoredId) & entry.deletedAt.isNotNull()))
+          .write(SavedItemsCompanion(
+        deletedAt: const Value(null),
+        tags: Value(jsonEncode(evidence.toList())),
+        isR18Confirmed: Value(confirmed &&
+            item.pixivXRestrict != 2 &&
+            !evidence.any(ContentRules.isR18GTag)),
+        pageCount: (item.pixivPageCount ?? 0) > 1
+            ? Value(item.pixivPageCount)
+            : const Value.absent(),
+      ));
+      if (updated != 1) throw BookmarkFailure(BookmarkProblem.stale);
+      checkAccess(row, evidence);
+      return BookmarkResult(row.id, BookmarkStatus.restored);
+    }
+
     return _withLibraryLock(() async {
       checkAccess();
       final page = item.source == SourceId.custom
@@ -228,9 +205,25 @@ extension SavedOnlineImages on SavedRepository {
         // A custom display name or foreign adapter must not alias a real work.
         throw BookmarkFailure(BookmarkProblem.invalid);
       }
-      final media = reusableOnlineImageLink(item.mediaUrl);
+      if (offlineHash != null) {
+        return database.transaction(() async {
+          final row = await _findByHash(offlineHash);
+          if (row == null || row.isOnlineReference == true) {
+            throw BookmarkFailure(BookmarkProblem.stale);
+          }
+          if (restoreItemId != null && row.id != restoreItemId) {
+            throw BookmarkFailure(BookmarkProblem.stale);
+          }
+          return resolveExisting(row);
+        });
+      }
+      final pluginMedia = item.pluginAccess?.reusableMediaUrl;
+      final pluginPreview = item.pluginAccess?.reusablePreviewUrl;
+      final media = reusableOnlineImageLink(pluginMedia) ??
+          reusableOnlineImageLink(item.mediaUrl);
       var original = reusableOnlineImageLink(knownOriginalUrl) ?? media;
-      var preview = reusableOnlineImageLink(item.thumbnailUrl);
+      var preview = reusableOnlineImageLink(pluginPreview) ??
+          reusableOnlineImageLink(item.thumbnailUrl);
       if (pixivId != null) {
         for (final url in {original, media}.whereType<String>()) {
           final uri = Uri.parse(url);
@@ -279,35 +272,10 @@ extension SavedOnlineImages on SavedRepository {
           // or a fresh insert if this row was deleted in the meantime.
           throw BookmarkFailure(BookmarkProblem.stale);
         }
-        final evidence = checkAccess(row);
         if (row != null) {
-          if (row.deletedAt == null) {
-            return BookmarkResult(row.id, BookmarkStatus.existing);
-          }
-          if (restoreItemId == null) {
-            return BookmarkResult(row.id, BookmarkStatus.trashed);
-          }
-          // Keep the exact ID, local file and memberships. Never promote a
-          // legacy or ambiguous rating into a confirmed explicit rating.
-          final restoredId = row.id;
-          final confirmed = matchesSavedRating(row, NsfwFilter.nsfwOnly);
-          final updated = await (database.update(database.savedItems)
-                ..where((entry) =>
-                    entry.id.equals(restoredId) & entry.deletedAt.isNotNull()))
-              .write(SavedItemsCompanion(
-            deletedAt: const Value(null),
-            tags: Value(jsonEncode(evidence.toList())),
-            isR18Confirmed: Value(confirmed &&
-                item.pixivXRestrict != 2 &&
-                !evidence.any(ContentRules.isR18GTag)),
-            pageCount: (item.pixivPageCount ?? 0) > 1
-                ? Value(item.pixivPageCount)
-                : const Value.absent(),
-          ));
-          if (updated != 1) throw BookmarkFailure(BookmarkProblem.stale);
-          checkAccess(row, evidence);
-          return BookmarkResult(row.id, BookmarkStatus.restored);
+          return resolveExisting(row);
         }
+        final evidence = checkAccess();
         final id = await database.insertItem(SavedItemsCompanion.insert(
           sha256: key,
           pageUrl: stablePage ?? '',

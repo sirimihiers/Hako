@@ -40,7 +40,14 @@ Object? jsonRuleValue(Object? root, String path) {
 PluginRow _mapping(Object? node, Map<String, String> fields) => PluginRow({
       for (final field in fields.entries)
         field.key: jsonRuleValue(node, field.value),
-    });
+    }, downloadLinks: [
+      if (node is Map &&
+          node['downloadable'] != false &&
+          node['can_download'] != false) ...[
+        node['download_url'],
+        node['file_url']
+      ],
+    ]);
 
 RuleResult parseJsonRules(SourceRules rules, PluginResponse response) {
   final value = _decode(response);

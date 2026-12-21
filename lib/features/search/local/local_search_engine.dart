@@ -103,13 +103,11 @@ List<String> visibleLocalTags(
   required NsfwFilter nsfwFilter,
   CustomBlockedTagsStore? blockedTagsStore,
 }) {
-  if (blockedTagsStore?.loaded == false) return const [];
-  final blocked = blockedTagsStore?.tags ?? const <String>[];
-  final allowed = items.where((item) =>
-      matchesSavedRating(item, nsfwFilter,
-          blockedTagsStore: blockedTagsStore) &&
-      !savedTagsOf(item)
-          .any((tag) => ContentRules.isBlockedByAny(tag, blocked)));
+  final allowed = items.where((item) => matchesSavedRating(
+        item,
+        nsfwFilter,
+        blockedTagsStore: blockedTagsStore,
+      ));
   return localPopularTags(allowed.toList(), includeFallback: false);
 }
 

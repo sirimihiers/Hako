@@ -92,7 +92,8 @@ Widget? onlineVideoAction(
   CustomBlockedTagsStore? customBlockedTagsStore,
   required bool Function() canAccess,
 }) =>
-    item.source == SourceId.danbooru
+    item.source == SourceId.danbooru ||
+            (item.isPluginWork && item.pluginAccess?.canSaveLocally == true)
         ? VideoDownloadAction(item: item, canAccess: canAccess)
         : onlineBookmarkButton(item, store,
             customBlockedTagsStore: customBlockedTagsStore,

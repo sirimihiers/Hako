@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../shared/channel_style.dart';
@@ -8,6 +9,8 @@ import '../browser/source_web_session.dart';
 import '../discover/data/custom_booru_source.dart';
 import '../discover/data/pixiv_session_check.dart';
 import '../discover/data/pixiv_webview_fetcher.dart';
+import '../discover/data/plugins/install/source_installations.dart';
+import '../discover/data/plugins/network/plugin_transport.dart';
 import '../discover/sources_store.dart';
 import 'widgets/settings_components.dart';
 
@@ -45,6 +48,9 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
   String? _artistInputError;
   SourceSessionSite? _clearingSession;
   bool _handlingPop = false;
+  bool _pluginBusy = false;
+  String? _pluginError;
+  late final TextEditingController _pluginAddress;
 
   @override
   void initState() {
@@ -65,6 +71,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     _pixivRanking = p.enablePixivRanking;
     _pixivRankingR18 = p.enablePixivRankingR18;
     _pixivRankingMode = p.pixivRankingMode;
+    _pluginAddress = TextEditingController();
   }
 
   @override
@@ -74,6 +81,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     _blueskyHandles.dispose();
     _artistUrlInput.dispose();
     _xMirrorHost.dispose();
+    _pluginAddress.dispose();
     super.dispose();
   }
 
@@ -376,6 +384,213 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     await _persistCustomSources();
   }
 
+  String _pluginChangeLabel(SourceInstallChange change) => switch (change) {
+        SourceInstallChange.added => '新增',
+        SourceInstallChange.updated => '更新',
+        SourceInstallChange.unchanged => '没有变化',
+      };
+
+  Future<void> _installPluginPreview(SourceInstallPreview preview) async {
+    if (!mounted) return;
+    final manifest = preview.manifest;
+    final confirmed = await showChannelConfirmDialog(
+      context,
+      title: '${_pluginChangeLabel(preview.change)}来源插件？',
+      message:
+          '${manifest.name} v${manifest.version}\n协议：${manifest.descriptor.protocol.name}\n频道：${manifest.descriptor.channels.map((channel) => channel.id).join('、')}\n仅允许公开 HTTPS 请求，不会读取应用内登录态。',
+      confirmLabel: preview.change == SourceInstallChange.updated ? '更新' : '安装',
+    );
+    if (!mounted || !confirmed) return;
+    setState(() {
+      _pluginBusy = true;
+      _pluginError = null;
+    });
+    try {
+      await widget.store.installPlugin(preview, enableNew: true);
+      if (mounted) {
+        _showSaveFeedback(
+            '已${_pluginChangeLabel(preview.change)} ${manifest.name}。');
+      }
+    } on Exception catch (_) {
+      if (mounted) setState(() => _pluginError = '插件写入失败，请重试。');
+    } finally {
+      if (mounted) setState(() => _pluginBusy = false);
+    }
+  }
+
+  Future<void> _importPluginFile() async {
+    if (_pluginBusy) return;
+    final file = await openFile(
+      acceptedTypeGroups: const [
+        XTypeGroup(
+          label: 'Hako 来源插件',
+          extensions: ['hakosource', 'json'],
+        ),
+      ],
+    );
+    if (file == null || !mounted) return;
+    setState(() {
+      _pluginBusy = true;
+      _pluginError = null;
+    });
+    try {
+      final preview =
+          await widget.store.previewPlugin(await file.readAsBytes());
+      if (mounted) setState(() => _pluginBusy = false);
+      await _installPluginPreview(preview);
+    } on Exception catch (_) {
+      if (mounted) {
+        setState(() {
+          _pluginBusy = false;
+          _pluginError = '来源文件无效或不受支持。';
+        });
+      }
+    }
+  }
+
+  Future<void> _probePluginAddress() async {
+    if (_pluginBusy) return;
+    final address = _pluginAddress.text.trim();
+    if (address.isEmpty) {
+      setState(() => _pluginError = '请输入公开 HTTPS 站点地址。');
+      return;
+    }
+    setState(() {
+      _pluginBusy = true;
+      _pluginError = null;
+    });
+    final token = PluginCancellation();
+    try {
+      final preview = await widget.store.detectPlugin(address, token);
+      if (mounted) setState(() => _pluginBusy = false);
+      await _installPluginPreview(preview);
+    } on Exception catch (_) {
+      token.cancel();
+      if (mounted) {
+        setState(() {
+          _pluginBusy = false;
+          _pluginError = '未识别到可用的 Booru 接口，请改用来源文件。';
+        });
+      }
+    }
+  }
+
+  Future<void> _togglePlugin(InstalledSource entry, bool enabled) async {
+    try {
+      await widget.store.enablePlugin(entry.current.id, enabled);
+    } on Exception catch (_) {
+      if (mounted) setState(() => _pluginError = '插件状态未能更新。');
+    }
+  }
+
+  Future<void> _rollbackPlugin(InstalledSource entry) async {
+    if (entry.previous == null) return;
+    await widget.store.rollbackPlugin(entry.current.id);
+  }
+
+  Future<void> _uninstallPlugin(InstalledSource entry) async {
+    final confirmed = await showChannelConfirmDialog(
+      context,
+      title: '卸载来源插件？',
+      message: '将移除 ${entry.current.name} 的注册和本地版本记录，不影响收藏库已有记录。',
+      confirmLabel: '卸载',
+      destructive: true,
+    );
+    if (!mounted || !confirmed) return;
+    await widget.store.uninstallPlugin(entry.current.id);
+  }
+
+  Widget _buildPluginSection(BuildContext context) {
+    final theme = Theme.of(context);
+    return ListenableBuilder(
+      listenable: widget.store,
+      builder: (context, _) {
+        final entries = widget.store.installedPlugins.toList(growable: false);
+        return SettingsCard(
+          code: 'Plugin.',
+          title: '来源插件',
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '导入 .hakosource 文件，或探测公开 Booru 站点。图片可离线收藏或导出原图。站点提供下载链接的视频可加入下载管理。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      _ChannelCapsuleChip(
+                        label: _pluginBusy ? '处理中…' : '从文件导入',
+                        onTap: () {
+                          if (!_pluginBusy) _importPluginFile();
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _pluginAddress,
+                    enabled: !_pluginBusy,
+                    onTapOutside: (_) =>
+                        FocusManager.instance.primaryFocus?.unfocus(),
+                    decoration: _fieldDecoration(
+                      context,
+                      isDark: theme.brightness == Brightness.dark,
+                      labelText: '探测 Booru 站点地址',
+                      hintText: '例如 https://danbooru.example',
+                    ),
+                    onSubmitted: (_) => _probePluginAddress(),
+                  ),
+                  const SizedBox(height: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: _pluginBusy ? null : _probePluginAddress,
+                    icon: const Icon(Icons.search),
+                    label: const Text('探测并安装'),
+                  ),
+                  if (_pluginError != null) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      _pluginError!,
+                      style: const TextStyle(color: channelDanger),
+                    ),
+                  ],
+                  if (entries.isEmpty) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      '尚未安装来源插件。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    for (final entry in entries)
+                      _PluginInstallRow(
+                        entry: entry,
+                        onToggle: (value) => _togglePlugin(entry, value),
+                        onRollback: entry.previous == null
+                            ? null
+                            : () => _rollbackPlugin(entry),
+                        onUninstall: () => _uninstallPlugin(entry),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -507,8 +722,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
               _SourceCard(
                 code: 'Media.',
                 title: 'Danbooru（二次元插画 & 动图视频）',
-                description:
-                    '免登录读取高质量插画、MP4 / WebM 动图与完整分级标签（匿名查询最多填 2 个标签）。',
+                description: '免登录读取高质量插画、MP4 / WebM 动图与完整分级标签（匿名查询最多填 2 个标签）。',
                 enabled: _danbooruEnabled,
                 onToggle: (v) => setState(() => _danbooruEnabled = v),
                 child: Column(
@@ -580,6 +794,8 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
                 onDelete: _deleteCustomSource,
               ),
               const SizedBox(height: 16),
+              _buildPluginSection(context),
+              const SizedBox(height: 16),
               Tooltip(
                 message: '保存并刷新发现页',
                 child: FilledButton(
@@ -640,6 +856,77 @@ InputDecoration _fieldDecoration(
     ),
     isDense: true,
   );
+}
+
+class _PluginInstallRow extends StatelessWidget {
+  const _PluginInstallRow({
+    required this.entry,
+    required this.onToggle,
+    required this.onRollback,
+    required this.onUninstall,
+  });
+
+  final InstalledSource entry;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback? onRollback;
+  final VoidCallback onUninstall;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final descriptor = entry.current.descriptor;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color:
+              theme.colorScheme.surfaceContainerHighest.withValues(alpha: .32),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 8, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(entry.current.name,
+                        style: theme.textTheme.titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${descriptor.protocol.name} · v${entry.current.version} · ${descriptor.channels.map((channel) => channel.id).join('、')}',
+                      style: channelMono(context, size: 10),
+                    ),
+                  ],
+                ),
+              ),
+              Switch.adaptive(value: entry.enabled, onChanged: onToggle),
+              PopupMenuButton<String>(
+                tooltip: '插件操作',
+                onSelected: (value) {
+                  if (value == 'rollback') onRollback?.call();
+                  if (value == 'uninstall') onUninstall();
+                },
+                itemBuilder: (context) => [
+                  PopupMenuItem<String>(
+                    value: 'rollback',
+                    enabled: onRollback != null,
+                    child: const Text('回退上一版本'),
+                  ),
+                  const PopupMenuItem<String>(
+                    value: 'uninstall',
+                    child: Text('卸载'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _CustomSourcesSection extends StatelessWidget {

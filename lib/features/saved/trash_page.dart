@@ -5,18 +5,34 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../shared/channel_style.dart';
 import '../../shared/glass_top_bar.dart';
+import '../discover/data/content_rules.dart';
 import '../discover/model/feed_item.dart';
 import 'data/saved_database.dart';
+import 'data/saved_rating_filter.dart';
 import 'data/saved_repository.dart';
 
 /// 回收站页：列出已软删除的作品，支持逐条恢复、彻底删除和一键清空。
 class TrashPage extends StatelessWidget {
-  const TrashPage({super.key, required this.repository});
+  const TrashPage({
+    super.key,
+    required this.repository,
+    this.customBlockedTagsStore,
+  });
 
   final SavedRepository repository;
+  final CustomBlockedTagsStore? customBlockedTagsStore;
 
   @override
   Widget build(BuildContext context) {
+    final store = customBlockedTagsStore;
+    if (store == null) return _buildContent(context);
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
 
@@ -62,6 +78,15 @@ class TrashPage extends StatelessWidget {
                       final topInset = channelTopInset(bodyContext);
                       final bottomInset =
                           MediaQuery.paddingOf(bodyContext).bottom;
+                      if (snapshot.hasError) {
+                        return Padding(
+                          padding: EdgeInsets.only(top: topInset),
+                          child: const ChannelEmptyCard(
+                            code: 'Trash // ERROR',
+                            message: '无法读取回收站，请稍后再试。',
+                          ),
+                        );
+                      }
                       if (items == null) {
                         return Padding(
                           padding: EdgeInsets.only(top: topInset),
@@ -75,8 +100,7 @@ class TrashPage extends StatelessWidget {
                           padding: EdgeInsets.only(top: topInset),
                           child: const ChannelEmptyCard(
                             code: 'Trash // CLEAN',
-                            message:
-                                '回收站是空的。\n在作品详情里点「移入回收站」后，内容会先暂存在这里。',
+                            message: '回收站是空的。\n在作品详情里点「移入回收站」后，内容会先暂存在这里。',
                           ),
                         );
                       }
@@ -91,19 +115,18 @@ class TrashPage extends StatelessWidget {
                         separatorBuilder: (_, __) => const SizedBox(height: 10),
                         itemBuilder: (context, index) {
                           final item = items[index];
+                          final blockReason = savedItemBlockReason(
+                            item,
+                            blockedTagsStore: customBlockedTagsStore,
+                          );
                           return _TrashCard(
                             item: item,
                             repository: repository,
                             isDark: isDark,
-                            onRestore: () async {
-                              await repository.restoreFromTrash(item);
-                              if (!context.mounted) return;
-                              ScaffoldMessenger.of(context)
-                                ..hideCurrentSnackBar()
-                                ..showSnackBar(
-                                  const SnackBar(content: Text('已恢复到收藏库。')),
-                                );
-                            },
+                            blockReason: blockReason,
+                            onRestore: blockReason != null
+                                ? null
+                                : () => _restoreItem(context, item),
                             onDeleteForever: () =>
                                 _confirmDeleteItem(context, item),
                           );
@@ -118,6 +141,27 @@ class TrashPage extends StatelessWidget {
         },
       ),
     );
+  }
+
+  Future<void> _restoreItem(BuildContext context, SavedItem item) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      await repository.restoreFromTrash(
+        item,
+        blockedTagsStore: customBlockedTagsStore,
+      );
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('已恢复到收藏库。')));
+    } on RestoreFromTrashFailure catch (error) {
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(error.message)));
+    } catch (_) {
+      messenger
+        ?..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text('恢复失败，请稍后重试。')));
+    }
   }
 
   Future<void> _confirmDeleteItem(BuildContext context, SavedItem item) async {
@@ -158,6 +202,7 @@ class _TrashCard extends StatelessWidget {
     required this.item,
     required this.repository,
     required this.isDark,
+    required this.blockReason,
     required this.onRestore,
     required this.onDeleteForever,
   });
@@ -165,18 +210,14 @@ class _TrashCard extends StatelessWidget {
   final SavedItem item;
   final SavedRepository repository;
   final bool isDark;
-  final VoidCallback onRestore;
+  final SavedAccessBlockReason? blockReason;
+  final VoidCallback? onRestore;
   final VoidCallback onDeleteForever;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isVideo = item.kind == MediaKind.video.name;
-    final rating = ContentRating.values.byName(item.rating);
-    final blurred = ratingRequiresBlur(rating);
-    final path = isVideo
-        ? repository.thumbnailPathOf(item)
-        : repository.filePathOf(item);
+    final blocked = blockReason != null;
     final deletedAt = item.deletedAt?.toLocal();
     final deletedLabel = deletedAt == null
         ? ''
@@ -185,25 +226,122 @@ class _TrashCard extends StatelessWidget {
             '${deletedAt.hour.toString().padLeft(2, '0')}:'
             '${deletedAt.minute.toString().padLeft(2, '0')}';
 
-    Widget thumb = item.isOnlineReference == true
-        ? const Center(child: Icon(Icons.link, size: 22))
-        : Image.file(
-            File(path),
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => ColoredBox(
-              color: theme.colorScheme.surfaceContainerHighest,
-              child: Icon(
-                isVideo ? Icons.videocam_outlined : Icons.broken_image_outlined,
-                size: 22,
-              ),
-            ),
-          );
-    if (blurred) {
-      thumb = ClipRect(
-        child: ImageFiltered(
-          imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: thumb,
+    Widget thumb;
+    Widget info;
+    if (blocked) {
+      final reason = blockReason!;
+      final (title, detail) = switch (reason) {
+        SavedAccessBlockReason.permanentBlacklist => (
+            '已屏蔽的记录',
+            '命中永久规则，不可恢复',
+          ),
+        SavedAccessBlockReason.customBlockedTag => (
+            '已隐藏的记录',
+            '命中屏蔽词，解除后可恢复',
+          ),
+        SavedAccessBlockReason.untrustedTags => (
+            '标签异常的记录',
+            '无法核验标签，暂不可恢复',
+          ),
+        SavedAccessBlockReason.loadingRules => (
+            '正在核对规则…',
+            '请等待屏蔽规则加载完成',
+          ),
+      };
+      thumb = ColoredBox(
+        color: theme.colorScheme.surfaceContainerHighest,
+        child: const Center(
+          child: Icon(Icons.visibility_off_outlined, size: 22),
         ),
+      );
+      info = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 3),
+          Text(
+            detail,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: channelMono(context, size: 10),
+          ),
+        ],
+      );
+    } else {
+      final isVideo = item.kind == MediaKind.video.name;
+      final rating = ContentRating.values.asNameMap()[item.rating] ??
+          ContentRating.sensitive;
+      final blurred = ratingRequiresBlur(rating);
+      final path = isVideo
+          ? repository.thumbnailPathOf(item)
+          : repository.filePathOf(item);
+      thumb = item.isOnlineReference == true
+          ? const Center(child: Icon(Icons.link, size: 22))
+          : Image.file(
+              File(path),
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => ColoredBox(
+                color: theme.colorScheme.surfaceContainerHighest,
+                child: Icon(
+                  isVideo
+                      ? Icons.videocam_outlined
+                      : Icons.broken_image_outlined,
+                  size: 22,
+                ),
+              ),
+            );
+      if (blurred) {
+        thumb = ClipRect(
+          child: ImageFiltered(
+            imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+            child: thumb,
+          ),
+        );
+      }
+      final sourceLabel = SourceId.values.asNameMap()[item.source]?.label ??
+          SourceId.custom.label;
+      info = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                isVideo ? 'Vid.' : 'Pic.',
+                style: channelMono(
+                  context,
+                  size: 10,
+                  fontWeight: FontWeight.w700,
+                  color: channelAccent,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  item.authorName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          Text(
+            '$sourceLabel · 删除于 $deletedLabel',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: channelMono(context, size: 10),
+          ),
+        ],
       );
     }
 
@@ -232,47 +370,15 @@ class _TrashCard extends StatelessWidget {
               child: SizedBox(width: 56, height: 56, child: thumb),
             ),
             const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Text(
-                        isVideo ? 'Vid.' : 'Pic.',
-                        style: channelMono(
-                          context,
-                          size: 10,
-                          fontWeight: FontWeight.w700,
-                          color: channelAccent,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          item.authorName,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${SourceId.values.byName(item.source).label} · 删除于 $deletedLabel',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: channelMono(context, size: 10),
-                  ),
-                ],
-              ),
-            ),
+            Expanded(child: info),
             IconButton(
-              tooltip: '恢复',
-              icon: const Icon(Icons.restore, color: channelAccent),
+              tooltip: blocked ? '不可恢复' : '恢复',
+              icon: Icon(
+                Icons.restore,
+                color: blocked
+                    ? theme.colorScheme.onSurfaceVariant.withValues(alpha: 0.4)
+                    : channelAccent,
+              ),
               onPressed: onRestore,
             ),
             IconButton(

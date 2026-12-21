@@ -149,7 +149,8 @@ void main() {
         '耽美',
       ]) {
         expect(
-          prefs.allows(_item(rating: ContentRating.adult, tags: [tag, '1girl'])),
+          prefs
+              .allows(_item(rating: ContentRating.adult, tags: [tag, '1girl'])),
           isFalse,
           reason: tag,
         );
@@ -161,7 +162,14 @@ void main() {
       );
 
       // 条件男性标签：无女性标签时拦截
-      for (final maleTag in ['1boy', 'multiple_boys', 'male', 'boy', '男', '男性']) {
+      for (final maleTag in [
+        '1boy',
+        'multiple_boys',
+        'male',
+        'boy',
+        '男',
+        '男性'
+      ]) {
         expect(
           prefs.allows(_item(rating: ContentRating.sensitive, tags: [maleTag])),
           isFalse,
@@ -368,20 +376,59 @@ void main() {
   });
 
   group('标签黑名单', () {
-    test('大小写和首尾空白不影响匹配', () {
+    test('大小写、首尾空白、前导 #、下划线和连续空白均等价匹配', () {
       expect(ContentRules.isBlockedTag('  Loli '), isTrue);
+      expect(ContentRules.isBlockedTag('#Loli'), isTrue);
       expect(ContentRules.isBlockedTag('COSPLAY'), isTrue);
+      expect(ContentRules.isBlockedTag('real_person'), isTrue);
+      expect(ContentRules.isBlockedTag('  #REAL__PERSON  '), isTrue);
+      expect(ContentRules.isBlockedTag('real   person'), isTrue);
+      expect(ContentRules.isBlockedTag('###'), isFalse);
     });
 
     test('只做完整匹配，普通词不会被误伤', () {
       expect(ContentRules.isBlockedTag('childhood'), isFalse);
       expect(ContentRules.isBlockedTag('photoshop'), isFalse);
       expect(ContentRules.isBlockedTag('anime'), isFalse);
+      expect(ContentRules.isBlockedTag('real_personality'), isFalse);
+      expect(ContentRules.isBlockedTag('cosplayer'), isFalse);
+    });
+
+    test('个人屏蔽词在各入口统一规范化且不误伤子串', () async {
+      const custom = ContentRules(customBlockedTags: {'blue_sky', 'my tag'});
+      expect(custom.isBlockedByCustom('#BLUE   SKY'), isTrue);
+      expect(custom.isBlockedByCustom('blue sky'), isTrue);
+      expect(custom.isBlockedByCustom('#my__tag'), isTrue);
+      expect(custom.isBlockedByCustom('blue_skyline'), isFalse);
+      expect(custom.isBlockedByCustom('sky'), isFalse);
+      expect(
+        ContentRules.isBlockedByAny('#BLUE__SKY', const ['blue sky']),
+        isTrue,
+      );
+      expect(
+        ContentRules.isBlockedByAny('real_person', const []),
+        isTrue,
+      );
+      expect(
+        ContentRules.isBlockedByAny('blue_skyline', const ['blue sky']),
+        isFalse,
+      );
+
+      final store = CustomBlockedTagsStore.memory(initial: ['blue sky']);
+      addTearDown(store.dispose);
+      expect(store.blocksTag('#BLUE__SKY'), isTrue);
+      expect(store.blocksTag('#REAL_PERSON'), isTrue);
+      expect(store.blocksTag('blue_skyline'), isFalse);
+      expect(
+        await store.add('#REAL_PERSON'),
+        CustomTagAddResult.alreadyPermanent,
+      );
     });
 
     test('命中黑名单的标签会让整条内容不可见', () {
       expect(rules.isVisible(_item(tags: ['anime', 'loli'])), isFalse);
       expect(rules.isVisible(_item(tags: ['anime', '写真'])), isFalse);
+      expect(rules.isVisible(_item(tags: ['anime', '#real_person'])), isFalse);
       expect(rules.isVisible(_item(tags: ['anime', 'original'])), isTrue);
     });
   });

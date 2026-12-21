@@ -152,6 +152,68 @@ void main() {
     expect(_ids(controller), ['slow-new', 'first-new']);
   });
 
+  test('部分残缺但不阻断续页：状态降级、保留下一页并继续加载', () async {
+    final source = _Source('partial');
+    final controller = FeedController(sources: [source]);
+    addTearDown(controller.dispose);
+    final initial = controller.refresh();
+    source.succeed(
+      [_item('first')],
+      cursor: 'next',
+      availability: FeedAvailability.incomplete,
+    );
+    await initial;
+    expect(controller.errors, isEmpty);
+    expect(controller.hasMore, isTrue);
+    expect(
+      controller.statusForSource(source.key),
+      const SourceStatus(
+        sourceKey: 'partial',
+        health: SourceHealthStatus.degraded,
+        hasMore: true,
+        itemCount: 1,
+      ),
+    );
+
+    final more = controller.loadMore();
+    expect(source.cursors, [null, 'next']);
+    source.succeed([_item('second', day: 2)]);
+    await more;
+    expect(_ids(controller), ['second', 'first']);
+    expect(controller.hasMore, isFalse);
+    expect(controller.errors, isEmpty);
+  });
+
+  test('partialFailure 保留旧结果并停止续页，重试同一游标恢复', () async {
+    final source = _Source('blocked');
+    final controller = FeedController(sources: [source]);
+    addTearDown(controller.dispose);
+    final initial = controller.refresh();
+    source.succeed([_item('first')], cursor: 'next');
+    await initial;
+
+    final more = controller.loadMore();
+    source.succeed(
+      [_item('second', day: 2)],
+      cursor: 'after',
+      availability: FeedAvailability.incomplete,
+      partialFailure: const FeedSourceException('部分结果无法核验'),
+    );
+    await more;
+    expect(_ids(controller), ['second', 'first']);
+    expect(controller.errors.keys, [source.key]);
+    expect(controller.hasMore, isFalse);
+    expect(controller.statusForSource(source.key).errorMessage, '部分结果无法核验');
+
+    final retry = controller.retrySource(source.key);
+    expect(source.cursors, [null, 'next', 'next']);
+    source.succeed([_item('second', day: 2)]);
+    await retry;
+    expect(controller.errors, isEmpty);
+    expect(_ids(controller), ['second', 'first']);
+    expect(controller.hasMore, isFalse);
+  });
+
   test('翻页失败重试使用同一游标，已有内容与健康频道保留', () async {
     final first = _Source('first');
     final second = _Source('second');
@@ -581,12 +643,14 @@ class _Source extends FeedSource {
     int? index,
     List<FeedSafetyEvidence> detached = const [],
     FeedAvailability? availability,
+    FeedSourceException? partialFailure,
   }) {
     _requests[index ?? _requests.length - 1].complete(
       FeedPage(
         items: items,
         nextCursor: cursor,
         availability: availability,
+        partialFailure: partialFailure,
         detachedEvidence: detached,
       ),
     );

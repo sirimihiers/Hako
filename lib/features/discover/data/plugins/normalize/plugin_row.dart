@@ -1,16 +1,21 @@
 import 'dart:convert';
 
 import '../../../model/feed_item.dart';
+import '../../content_policy.dart';
 import '../contracts/source_contract.dart';
 import '../manifest/source_manifest.dart';
 
 /// The renderer receives only on-device media handles, never a raw remote
 /// resource URL which could bypass the plugin transport after a redirect.
 final class PluginRow {
-  PluginRow(Map<String, Object?> values, {this.trustedBooruRating})
+  PluginRow(Map<String, Object?> values,
+      {this.trustedBooruRating, this.downloadLinks = const []})
       : values = Map.unmodifiable(values);
   final Map<String, Object?> values;
   final ContentRating? trustedBooruRating;
+
+  /// Original file links published by this work, independent of rule mappings.
+  final List<Object?> downloadLinks;
 }
 
 final class RuleResult {
@@ -30,16 +35,77 @@ String? pluginText(Object? raw, {int max = 256}) {
       : value;
 }
 
-List<String>? pluginTags(Object? value) {
-  final pieces = value is List
-      ? value
-      : value is String
-          ? value.trim().split(RegExp(r'[,\s]+'))
-          : const [];
-  if (pieces.length > 256 || pieces.isEmpty) return null;
-  final normalized = pieces.map((tag) => pluginText(tag, max: 120)).toList();
-  if (normalized.contains(null)) return null;
-  return List.unmodifiable(normalized.whereType<String>().toSet());
+List<String>? pluginTags(Object? value, {bool whitespaceSeparated = false}) {
+  if (value is List) {
+    return _normalizePluginTagList(value);
+  }
+  if (value is! String) return null;
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return null;
+  if (whitespaceSeparated) {
+    return _normalizePluginTagList(trimmed.split(RegExp(r'\s+')));
+  }
+  if (trimmed.contains(',')) {
+    final groups = trimmed.split(',');
+    if (groups.length > 256) return null;
+    final result = <String>[];
+    final seen = <String>{};
+    for (final group in groups) {
+      final text = pluginText(group, max: 120);
+      if (text == null) return null;
+      if (!ContentRules.isBlockedTag(text) && text.contains(RegExp(r'\s'))) {
+        final tokens = text.split(RegExp(r'\s+'));
+        if (tokens.any(ContentRules.isBlockedTag) ||
+            _containsBlockedPhrase(tokens)) {
+          return null;
+        }
+      }
+      if (seen.add(text)) result.add(text);
+    }
+    return List.unmodifiable(result);
+  }
+  final pieces = trimmed.split(RegExp(r'\s+'));
+  if (pieces.length > 1 && ContentRules.isBlockedTag(trimmed)) {
+    final whole = pluginText(trimmed, max: 120);
+    return whole == null ? null : List.unmodifiable([whole]);
+  }
+  if (pieces.length > 1 && _containsBlockedPhrase(pieces)) {
+    return null;
+  }
+  return _normalizePluginTagList(pieces);
+}
+
+List<String>? _normalizePluginTagList(List<Object?> pieces) {
+  if (pieces.isEmpty || pieces.length > 256) return null;
+  final result = <String>[];
+  final seen = <String>{};
+  for (final tag in pieces) {
+    final text = pluginText(tag, max: 120);
+    if (text == null) return null;
+    if (seen.add(text)) result.add(text);
+  }
+  return List.unmodifiable(result);
+}
+
+bool _containsBlockedPhrase(List<String> tokens) {
+  final normalized = [
+    for (final token in tokens) ContentRules.normalizeBlockTag(token),
+  ];
+  for (final blocked in ContentRules.blockedTags) {
+    final phrase = blocked.split(' ');
+    if (phrase.length < 2 || phrase.length > normalized.length) continue;
+    for (var i = 0; i <= normalized.length - phrase.length; i++) {
+      var matched = true;
+      for (var j = 0; j < phrase.length; j++) {
+        if (normalized[i + j] != phrase[j]) {
+          matched = false;
+          break;
+        }
+      }
+      if (matched) return true;
+    }
+  }
+  return false;
 }
 
 ContentRating? pluginRating(Object? raw) =>
@@ -56,7 +122,14 @@ Uri? pluginLink(Object? value, Uri base, Set<String> hosts) {
   final relative = Uri.tryParse(text);
   if (relative == null) return null;
   final uri = pluginHttpsUri(base.resolveUri(relative).toString());
-  if (uri == null || !hosts.contains(uri.host)) return null;
+  if (uri == null ||
+      !hosts.contains(uri.host) ||
+      RegExp(
+        r'(?:auth|token|secret|credential|password|session|cookie|api[-_]?key|signature|client[-_]?id)',
+        caseSensitive: false,
+      ).hasMatch(uri.query)) {
+    return null;
+  }
   return uri;
 }
 

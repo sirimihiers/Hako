@@ -9,6 +9,8 @@ enum SourcePluginProtocol { builtin, booru, json, html }
 
 enum SourcePluginFeature { browse, search, detail, bookmark }
 
+enum SourcePluginMediaKind { image, video }
+
 /// Stable external channels belong to an installed plugin, not to SourceId.
 final class SourceChannel {
   SourceChannel(this.id, Iterable<SourcePluginFeature> features)
@@ -68,6 +70,7 @@ final class SourceDescriptor {
 /// Only the host may grant features which have an end-to-end policy path.
 SourceCapabilities pluginCapabilities({
   required SourceChannel channel,
+  required SourcePluginMediaKind mediaKind,
   required SourcePaginationMode pagination,
   required bool implementsSearch,
   required bool implementsDetail,
@@ -80,10 +83,13 @@ SourceCapabilities pluginCapabilities({
       supportsRemoteTagSearch: implementsSearch &&
           channel.features.contains(SourcePluginFeature.search),
       supportsServerRating: false,
+      supportsImageMedia: mediaKind == SourcePluginMediaKind.image,
       supportsLazyOriginalResolution: implementsDetail &&
+          mediaKind == SourcePluginMediaKind.image &&
           channel.features.contains(SourcePluginFeature.detail),
-      isOnlineOnly: true,
-      supportsLocalSave: false,
+      supportsVideoMedia: mediaKind == SourcePluginMediaKind.video,
+      isOnlineOnly: false,
+      supportsLocalSave: true,
       supportsOnlineBookmarks: allowsBookmark &&
           channel.features.contains(SourcePluginFeature.bookmark),
       supportsPartialAvailability: true,
@@ -124,6 +130,7 @@ final class PluginPage {
     Iterable<FeedSafetyEvidence> detachedEvidence = const [],
     this.cursor,
     this.failure,
+    this.incomplete = false,
   })  : items = List.unmodifiable(items),
         detachedEvidence = List.unmodifiable(detachedEvidence);
 
@@ -132,12 +139,15 @@ final class PluginPage {
   final String? cursor;
   final FeedSourceException? failure;
 
+  /// 页面含无法核验的残缺条目：标记结果不完整，但不阻断续页。
+  final bool incomplete;
+
   FeedPage toFeedPage() => FeedPage(
         items: items,
         detachedEvidence: detachedEvidence,
         nextCursor: cursor,
         partialFailure: failure,
-        availability: failure != null
+        availability: failure != null || incomplete
             ? FeedAvailability.incomplete
             : items.isEmpty && detachedEvidence.isEmpty
                 ? FeedAvailability.upstreamEmpty

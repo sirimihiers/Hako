@@ -102,6 +102,9 @@ class FeedController extends ChangeNotifier {
         _permanentlyBlockedItemIds.contains(item.id)) {
       return false;
     }
+    if (item.pluginAccess != null && !item.pluginAccess!.active) {
+      return false;
+    }
     return !_safetyTagsFor(item).any(_isBlockedTag) &&
         !item.tags.any(_isBlockedTag) &&
         !additionalTags.any(_isBlockedTag);

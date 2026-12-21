@@ -59,26 +59,45 @@ RuleResult parseBooruPlugin(
         parseCustomGelbooruPosts([object], config: config),
     })
         .firstOrNull;
+    if (parsed != null &&
+        (parsed.kind == MediaKind.video) !=
+            (manifest.mediaKind == SourcePluginMediaKind.video)) {
+      continue;
+    }
     final fieldsValid =
         tagFields.isNotEmpty && tagFields.every((value) => value is String);
-    rows.add(PluginRow({
-      'id': id,
-      'tags': fieldsValid ? tagFields.join(' ') : null,
-      'rating': object['rating'],
-      if (parsed != null) ...{
-        if (parsed.kind == MediaKind.image) 'media': parsed.mediaUrl,
-        if (parsed.kind == MediaKind.image) 'preview': parsed.thumbnailUrl,
-        'page': parsed.pageUrl,
-        'title': parsed.title,
-        'creator': parsed.displayAuthorName,
-        'origin': parsed.originSourceUrl,
-        'publishedAt': parsed.hasVerifiedPublishedAt
-            ? parsed.publishedAt.toIso8601String()
-            : null,
-        'width': parsed.width,
-        'height': parsed.height,
+    final tags = fieldsValid
+        ? pluginTags(tagFields.join(' '), whitespaceSeparated: true)
+        : null;
+    rows.add(PluginRow(
+      {
+        'id': id,
+        'tags': tags,
+        'rating': object['rating'],
+        if (parsed != null) ...{
+          'media': parsed.mediaUrl,
+          if (parsed.thumbnailUrl != null) 'preview': parsed.thumbnailUrl,
+          'page': parsed.pageUrl,
+          'title': parsed.title,
+          'creator': parsed.displayAuthorName,
+          'origin': parsed.originSourceUrl,
+          'publishedAt': parsed.hasVerifiedPublishedAt
+              ? parsed.publishedAt.toIso8601String()
+              : null,
+          'width': parsed.width,
+          'height': parsed.height,
+        },
       },
-    }, trustedBooruRating: rating == null ? null : parsed?.rating));
+      trustedBooruRating: rating == null ? null : parsed?.rating,
+      downloadLinks: [
+        if (object['is_banned'] != true &&
+            object['is_deleted'] != true &&
+            object['is_flagged'] != true &&
+            object['downloadable'] != false &&
+            object['can_download'] != false)
+          object['file_url'],
+      ],
+    ));
   }
   final first = type == CustomSourceType.gelbooru ? 0 : 1;
   return RuleResult(rows,

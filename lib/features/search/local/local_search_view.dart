@@ -10,6 +10,7 @@ import '../../discover/model/feed_item.dart';
 import '../../discover/source_filter.dart';
 import '../../discover/sources_store.dart';
 import '../../saved/data/saved_database.dart';
+import '../../saved/data/saved_rating_filter.dart';
 import '../../saved/data/saved_repository.dart';
 import '../../saved/saved_page.dart';
 import '../widgets/search_chrome.dart';
@@ -60,6 +61,7 @@ class LocalSearchView extends StatefulWidget {
     required this.onMediaFilterChanged,
     this.onCollectionsChanged,
     this.onItemsLoaded,
+    this.onVisibleItemsChanged,
   });
 
   final SavedRepository repository;
@@ -80,6 +82,7 @@ class LocalSearchView extends StatefulWidget {
   final ValueChanged<MediaKind?> onMediaFilterChanged;
   final ValueChanged<List<CollectionSummary>>? onCollectionsChanged;
   final ValueChanged<List<SavedItem>>? onItemsLoaded;
+  final ValueChanged<List<SavedItem>>? onVisibleItemsChanged;
 
   @override
   State<LocalSearchView> createState() => _LocalSearchViewState();
@@ -123,6 +126,15 @@ class _LocalSearchViewState extends State<LocalSearchView> {
 
   @override
   Widget build(BuildContext context) {
+    final store = widget.blockedTagsStore;
+    if (store == null) return _buildContent(context);
+    return ListenableBuilder(
+      listenable: store,
+      builder: (context, _) => _buildContent(context),
+    );
+  }
+
+  Widget _buildContent(BuildContext context) {
     final bottomInset = MediaQuery.paddingOf(context).bottom;
     return StreamBuilder<List<CollectionSummary>>(
       stream: _collections,
@@ -135,14 +147,21 @@ class _LocalSearchViewState extends State<LocalSearchView> {
             // 切换收藏夹后，StreamBuilder 在等待新数据时仍可能携带旧夹的快照。
             // 保留搜索框和滚动视图，但不基于旧结果提示可恢复的类型。
             final loading = snapshot.connectionState == ConnectionState.waiting;
-            final allItems = loading || snapshot.hasError
+            final rawItems = loading || snapshot.hasError
                 ? const <SavedItem>[]
                 : snapshot.data ?? const <SavedItem>[];
+            final allowedItems = rawItems
+                .where((item) => matchesSavedRating(
+                      item,
+                      widget.nsfwFilter,
+                      blockedTagsStore: widget.blockedTagsStore,
+                    ))
+                .toList(growable: false);
             if (widget.collectionId == null && !loading && snapshot.hasData) {
-              widget.onItemsLoaded?.call(allItems);
+              widget.onItemsLoaded?.call(allowedItems);
             }
             final localSourceOptions = collectLocalSourceOptions(
-              allItems,
+              allowedItems,
               prefs: widget.sourcesStore?.prefs,
             );
             final localQuery = LocalSearchQuery.parse(widget.searchText);
@@ -158,14 +177,17 @@ class _LocalSearchViewState extends State<LocalSearchView> {
                   aspectFilter: widget.aspectFilter,
                   selectedSourceKeys: widget.selectedSourceKeys,
                 );
-            final matched = allItems
+            final matched = allowedItems
                 .where((item) => matches(item, widget.mediaFilter))
                 .toList();
             // 仅空结果需要复核，除类型以外沿用同一份筛选条件与安全规则。
             final canClearType = matched.isEmpty &&
                 widget.mediaFilter != null &&
-                allItems.any((item) => matches(item, null));
+                allowedItems.any((item) => matches(item, null));
             sortSavedItems(matched, sortOrder: widget.sortOrder);
+            widget.onVisibleItemsChanged?.call(
+              loading || snapshot.hasError ? const <SavedItem>[] : matched,
+            );
             final tagChips = widget.searchText.trim().isEmpty
                 ? visibleLocalTags(matched,
                     nsfwFilter: widget.nsfwFilter,
@@ -175,7 +197,7 @@ class _LocalSearchViewState extends State<LocalSearchView> {
             final headerSlivers = widget.headerBuilder(
               LocalSearchSnapshot(
                 collections: collections,
-                allItems: allItems,
+                allItems: allowedItems,
                 matched: matched,
                 tagChips: tagChips,
                 sourceOptions: localSourceOptions,
@@ -185,7 +207,7 @@ class _LocalSearchViewState extends State<LocalSearchView> {
 
             final showFilterBar = !loading &&
                 snapshot.hasData &&
-                (allItems.isNotEmpty || hasActiveFilter);
+                (allowedItems.isNotEmpty || hasActiveFilter);
             final scrollView = CustomScrollView(
               key: const PageStorageKey('search-local'),
               controller: widget.scroll,
@@ -218,13 +240,17 @@ class _LocalSearchViewState extends State<LocalSearchView> {
                   const SliverToBoxAdapter(
                     child: Center(child: CircularProgressIndicator.adaptive()),
                   )
-                else if (allItems.isEmpty)
+                else if (allowedItems.isEmpty)
                   SliverToBoxAdapter(
                     child: ChannelEmptyCard(
-                      code: 'Tags // EMPTY',
-                      message: widget.collectionId == null
-                          ? '收藏库里还没有内容。\n可以切到「在线搜索」查找作品并收藏。'
-                          : '这个收藏夹还是空的。',
+                      code: rawItems.isEmpty
+                          ? 'Tags // EMPTY'
+                          : 'Tags // NO MATCH',
+                      message: rawItems.isEmpty
+                          ? (widget.collectionId == null
+                              ? '收藏库里还没有内容。\n可以切到「在线搜索」查找作品并收藏。'
+                              : '这个收藏夹还是空的。')
+                          : '没有符合当前条件的作品。',
                     ),
                   )
                 else if (matched.isEmpty)

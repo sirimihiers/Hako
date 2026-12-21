@@ -2248,6 +2248,80 @@ void main() {
 
     await tester.runAsync(() => repository.database.close());
   });
+
+  testWidgets('本地搜索不通过来源或标签建议泄露隐藏记录，并在规则变更和筛选变化时撤销揭示', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '可见敏感记录',
+        pageUrl: 'https://bsky.app/visible',
+        source: SourceId.bluesky,
+        rating: ContentRating.sensitive,
+        tags: const ['blue sky'],
+      ),
+      _item(
+        author: '黑名单来源记录',
+        pageUrl: 'https://danbooru.donmai.us/posts/1',
+        source: SourceId.danbooru,
+        rating: ContentRating.general,
+        tags: const ['#REAL_PERSON', 'hidden_tag'],
+      ),
+    ]);
+    final blocked = CustomBlockedTagsStore.memory();
+    addTearDown(blocked.dispose);
+
+    await tester.pumpWidget(MaterialApp(
+      home: SearchPage(
+        repository: repository,
+        customBlockedTagsStore: blocked,
+      ),
+    ));
+    await _settle(tester);
+    await _switchToLocal(tester);
+    await _settle(tester);
+
+    expect(find.text('可见敏感记录'), findsOneWidget);
+    expect(find.text('黑名单来源记录'), findsNothing);
+    expect(find.text('Danbooru'), findsNothing);
+    expect(find.text('#hidden_tag'), findsNothing);
+
+    // 筛选面板同样不能暴露隐藏记录来源。
+    await tester.tap(find.byIcon(Icons.tune));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('来源').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Danbooru'), findsNothing);
+    Navigator.of(tester.element(find.text('应用筛选'))).pop();
+    await tester.pumpAndSettle();
+
+    // 揭开后通过搜索词让记录消失再恢复，必须重新模糊。
+    bool blurred() =>
+        tester.widget<SavedChannelCard>(find.byType(SavedChannelCard)).blurred;
+    expect(blurred(), isTrue);
+    await tester.tap(find.text('可见敏感记录'));
+    await tester.pumpAndSettle();
+    expect(blurred(), isFalse);
+    await tester.enterText(find.byType(TextField), 'no-match-term');
+    await tester.pumpAndSettle();
+    expect(find.byType(SavedChannelCard), findsNothing);
+    await tester.tap(find.byTooltip('清空搜索'));
+    await tester.pumpAndSettle();
+    expect(blurred(), isTrue);
+
+    // 揭开后变更屏蔽规则再解除，必须重新模糊。
+    await tester.tap(find.text('可见敏感记录'));
+    await tester.pumpAndSettle();
+    expect(blurred(), isFalse);
+    await blocked.add('#BLUE__SKY');
+    await _settle(tester);
+    expect(find.byType(SavedChannelCard), findsNothing);
+    await blocked.remove('#BLUE__SKY');
+    await _settle(tester);
+    expect(blurred(), isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => repository.database.close());
+  });
 }
 
 class _SearchStubHttpClient implements HttpClient {

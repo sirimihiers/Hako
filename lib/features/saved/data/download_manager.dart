@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../discover/model/feed_item.dart';
+import '../../discover/model/plugin_work_access.dart';
 
 enum DownloadTaskStatus {
   queued,
@@ -42,6 +43,7 @@ class DownloadTask {
     this.savedItemId,
     this.interruptedByRestart = false,
     this.videoQuality,
+    this.pluginAccess,
   });
 
   final String id;
@@ -50,6 +52,11 @@ class DownloadTask {
 
   /// 站点确认的下载档位，旧任务为空。绝不持久化临时播放/下载地址。
   final String? videoQuality;
+
+  /// Never serialize a plugin grant. A restored task cannot authorize a URL.
+  final PluginWorkAccess? pluginAccess;
+  bool get needsPluginAccess =>
+      itemId.startsWith('plugin:') && pluginAccess?.canSaveLocally != true;
   final String pageUrl;
   final MediaKind kind;
   final String title;
@@ -93,6 +100,8 @@ class DownloadTask {
     return DownloadTask(
       id: id,
       itemId: itemId,
+      pluginAccess:
+          status == DownloadTaskStatus.completed ? null : pluginAccess,
       videoQuality: videoQuality,
       mediaUrl: mediaUrl,
       pageUrl: pageUrl,
@@ -432,6 +441,13 @@ class DownloadManager extends ChangeNotifier {
 
   /// 上次退出时仍在下载的任务不盲目续传：转为已暂停并标记中断。
   DownloadTask _restoredTask(DownloadTask task) {
+    if (task.needsPluginAccess &&
+        (task.isActive || task.status == DownloadTaskStatus.paused)) {
+      return task.copyWith(
+          status: DownloadTaskStatus.failed,
+          errorMessage: '插件授权已失效，请回到作品重新下载。',
+          updatedAt: _clock());
+    }
     if (task.status != DownloadTaskStatus.downloading) return task;
     return task.copyWith(
       status: DownloadTaskStatus.paused,
@@ -484,6 +500,11 @@ class DownloadManager extends ChangeNotifier {
     await load();
     final executor = _executor;
     void checkAccess() {
+      if (item.isPluginWork &&
+          (item.kind != MediaKind.video ||
+              item.pluginAccess?.canSaveLocally != true)) {
+        throw const DownloadTaskFailure('请从插件作品页重新下载。');
+      }
       if (canAccess?.call() == false) {
         throw const DownloadTaskFailure('当前作品已不可用。');
       }
@@ -509,6 +530,7 @@ class DownloadManager extends ChangeNotifier {
       id: _nextId(now),
       videoQuality: videoQuality,
       itemId: item.id,
+      pluginAccess: item.pluginAccess,
       mediaUrl: item.mediaUrl,
       pageUrl: item.pageUrl,
       kind: item.kind,
@@ -548,7 +570,7 @@ class DownloadManager extends ChangeNotifier {
 
   DownloadTask? _activeTaskFor(String mediaUrl) {
     for (final task in _tasks) {
-      if (task.mediaUrl != mediaUrl) continue;
+      if (task.mediaUrl != mediaUrl || task.needsPluginAccess) continue;
       if (task.status == DownloadTaskStatus.queued ||
           task.status == DownloadTaskStatus.downloading ||
           task.status == DownloadTaskStatus.paused) {

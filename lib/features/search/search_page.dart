@@ -18,6 +18,7 @@ import '../discover/source_filter.dart';
 import '../discover/saved_source_names.dart';
 import '../discover/sources_store.dart';
 import '../saved/data/saved_database.dart';
+import '../saved/data/saved_rating_filter.dart';
 import '../saved/data/saved_repository.dart';
 import '../saved/saved_page.dart';
 import 'filter/search_filter_sheet.dart';
@@ -286,7 +287,7 @@ class _SearchPageState extends State<SearchPage>
       try {
         final items = await repo.database.watchActive().first;
         if (mounted) {
-          _latestLocalItems = items;
+          _latestLocalItems = _filterAllowedLocalItems(items);
         }
       } catch (_) {
         // 本地库不可用时沿用空缓存，交由主界面 FutureBuilder 展示错误。
@@ -326,10 +327,26 @@ class _SearchPageState extends State<SearchPage>
     if (oldWidget.customBlockedTagsStore != widget.customBlockedTagsStore) {
       oldWidget.customBlockedTagsStore?.removeListener(_onBlockedTagsChanged);
       widget.customBlockedTagsStore?.addListener(_onBlockedTagsChanged);
+      _revealedSaved.value.clear();
+      _latestLocalItems = _latestLocalItems == null
+          ? null
+          : _filterAllowedLocalItems(_latestLocalItems!);
     }
   }
 
+  List<SavedItem> _filterAllowedLocalItems(List<SavedItem> items) => items
+      .where((item) => matchesSavedRating(
+            item,
+            _nsfwFilter,
+            blockedTagsStore: widget.customBlockedTagsStore,
+          ))
+      .toList(growable: false);
+
   void _onBlockedTagsChanged() {
+    _revealedSaved.value.clear();
+    if (_latestLocalItems != null) {
+      _latestLocalItems = _filterAllowedLocalItems(_latestLocalItems!);
+    }
     if (mounted) setState(() => _suggestionBatch = 0);
   }
 
@@ -586,6 +603,7 @@ class _SearchPageState extends State<SearchPage>
     _queryController.clear();
     // 清空一个模式不能顺带取消另一边的榜单、分页、输入或本地筛选。
     if (_mode == SearchMode.local || privacyBoundary) {
+      _revealedSaved.value.clear();
       _localInput = TextEditingValue.empty;
       _selectedLocalSources.clear();
       _localMedia = null;
@@ -751,7 +769,9 @@ class _SearchPageState extends State<SearchPage>
     final epoch = _privacyEpoch;
     final initialMode = _mode;
     final isOnline = _mode == SearchMode.online;
-    final localItems = _latestLocalItems ?? const <SavedItem>[];
+    final localItems = _filterAllowedLocalItems(
+      _latestLocalItems ?? const <SavedItem>[],
+    );
     final availableSources = isOnline
         ? _onlineSourceOptions()
         : collectLocalSourceOptions(
@@ -894,6 +914,10 @@ class _SearchPageState extends State<SearchPage>
         nsfwTopBarAction(
           filter: _nsfwFilter,
           onChanged: (next) {
+            if (!(_nsfwFilter == NsfwFilter.sfwOnly &&
+                next == NsfwFilter.includeNsfw)) {
+              _revealedSaved.value.clear();
+            }
             _session.resetPresentation();
             setState(() => _nsfwFilter = next);
           },
@@ -1005,7 +1029,10 @@ class _SearchPageState extends State<SearchPage>
       onRemoveIncludeTag: _removeIncludeTag,
       onRemoveExcludeTag: _removeExcludeTag,
       onResetFilters: _resetFilters,
-      onNsfwReset: () => setState(() => _nsfwFilter = NsfwFilter.sfwOnly),
+      onNsfwReset: () {
+        _revealedSaved.value.clear();
+        setState(() => _nsfwFilter = NsfwFilter.sfwOnly);
+      },
     ).build(bodyContext);
   }
 
@@ -1035,7 +1062,13 @@ class _SearchPageState extends State<SearchPage>
       onReset: _resetFilters,
       onMediaFilterChanged: (kind) => setState(() => _localMedia = kind),
       onCollectionsChanged: (collections) => _latestCollections = collections,
-      onItemsLoaded: (items) => _latestLocalItems = items,
+      onItemsLoaded: (items) =>
+          _latestLocalItems = _filterAllowedLocalItems(items),
+      onVisibleItemsChanged: (visible) {
+        if (_revealedSaved.value.isNotEmpty) {
+          _revealedSaved.value.retainAll(visible.map((item) => item.id));
+        }
+      },
     );
   }
 
@@ -1064,7 +1097,10 @@ class _SearchPageState extends State<SearchPage>
         motionTag: savedMotionTag(context, item, revealed),
         onRenderedFrame: (frame) => renderedFrame = frame,
         onTapWithBlurredMedia: (blurred) {
-          if (requiresBlur && blurred) {
+          if (!matchesSavedRating(item, _nsfwFilter,
+              blockedTagsStore: widget.customBlockedTagsStore)) {
+            _revealedSaved.revokeSilently(item.id);
+          } else if (requiresBlur && blurred) {
             _revealedSaved.reveal(item.id);
           } else {
             showSavedItemDetail(

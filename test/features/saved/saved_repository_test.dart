@@ -3,10 +3,12 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
@@ -298,5 +300,89 @@ void main() {
       'https://bsky.app/profile/a/post/2',
       'https://bsky.app/profile/a/post/1',
     ]);
+  });
+
+  test('restoreFromTrash 在锁内复核数据库真实记录并拒绝违规或未就绪恢复', () async {
+    await repository.save(
+      item: _item(tags: const ['blue sky']),
+      bytes: _bytes('restore-check'),
+    );
+    final stale = (await database.watchActive().first).single;
+    final folder = await database.createCollection('保持归属');
+    await repository.setItemCollections(stale.id, {folder});
+    await repository.moveToTrash(stale);
+
+    final unloaded = CustomBlockedTagsStore(
+      resolveFile: () async => File(p.join(tempDir.path, 'missing.json')),
+    );
+    addTearDown(unloaded.dispose);
+    await expectLater(
+      repository.restoreFromTrash(stale, blockedTagsStore: unloaded),
+      throwsA(isA<RestoreFromTrashFailure>().having(
+        (error) => error.reason,
+        'reason',
+        SavedAccessBlockReason.loadingRules,
+      )),
+    );
+
+    final blocked = CustomBlockedTagsStore.memory(initial: ['blue_sky']);
+    addTearDown(blocked.dispose);
+    await expectLater(
+      repository.restoreFromTrash(stale, blockedTagsStore: blocked),
+      throwsA(isA<RestoreFromTrashFailure>().having(
+        (error) => error.reason,
+        'reason',
+        SavedAccessBlockReason.customBlockedTag,
+      )),
+    );
+    await expectLater(
+      repository.restoreFromTrash(stale, blockedTags: const ['#BLUE__SKY']),
+      throwsA(isA<RestoreFromTrashFailure>().having(
+        (error) => error.reason,
+        'reason',
+        SavedAccessBlockReason.customBlockedTag,
+      )),
+    );
+
+    // 传入旧的干净内存对象，数据库里已被改为黑名单或损坏标签。
+    await (database.update(database.savedItems)
+          ..where((t) => t.id.equals(stale.id)))
+        .write(const SavedItemsCompanion(tags: Value('["#REAL_PERSON"]')));
+    await expectLater(
+      repository.restoreFromTrash(stale),
+      throwsA(isA<RestoreFromTrashFailure>().having(
+        (error) => error.reason,
+        'reason',
+        SavedAccessBlockReason.permanentBlacklist,
+      )),
+    );
+
+    await (database.update(database.savedItems)
+          ..where((t) => t.id.equals(stale.id)))
+        .write(const SavedItemsCompanion(tags: Value('not-json')));
+    await expectLater(
+      repository.restoreFromTrash(stale),
+      throwsA(isA<RestoreFromTrashFailure>().having(
+        (error) => error.reason,
+        'reason',
+        SavedAccessBlockReason.untrustedTags,
+      )),
+    );
+    expect((await database.getDeleted()).single.id, stale.id);
+
+    await (database.update(database.savedItems)
+          ..where((t) => t.id.equals(stale.id)))
+        .write(const SavedItemsCompanion(tags: Value('["blue sky"]')));
+    await blocked.remove('blue_sky');
+    await repository.restoreFromTrash(stale, blockedTagsStore: blocked);
+    final restored = (await database.watchActive().first).single;
+    expect(restored.id, stale.id);
+    expect(await database.getCollectionIdsForItem(stale.id), {folder});
+
+    await repository.deletePermanently(restored);
+    await expectLater(
+      repository.restoreFromTrash(stale),
+      throwsA(isA<RestoreFromTrashFailure>()),
+    );
   });
 }

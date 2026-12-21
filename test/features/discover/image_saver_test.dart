@@ -12,6 +12,8 @@ import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 
+import '../../support/plugin_save_fixture.dart';
+
 FeedItem _imageItem({
   String mediaUrl = 'https://cdn.example.test/art/1.png',
   String pageUrl = 'https://example.test/posts/1',
@@ -173,5 +175,18 @@ void main() {
       );
     }
     expect(await db.watchActive().first, isEmpty);
+  });
+
+  test('插件图片通过受控句柄读取字节并保存可复用地址', () async {
+    final fixture = PluginFixture();
+    addTearDown(fixture.store.dispose);
+    final item = await fixture.install('image');
+    final saver = FeedImageSaver(repository: repo);
+    addTearDown(saver.close);
+    expect(await saver.save(item), SaveOutcome.saved);
+    final row = (await db.watchActive().first).single;
+    expect(row.mediaUrl, 'https://image.example/original.png');
+    expect(File(repo.filePathOf(row)).readAsBytesSync(), samplePluginImage);
+    expect(fixture.requests.map((uri) => uri.path), ['/list', '/original.png']);
   });
 }

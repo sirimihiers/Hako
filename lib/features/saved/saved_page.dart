@@ -81,7 +81,11 @@ class _SavedPageState extends State<SavedPage> {
     if (repo == null) return;
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-          builder: (context) => TrashPage(repository: repo)),
+        builder: (context) => TrashPage(
+          repository: repo,
+          customBlockedTagsStore: widget.customBlockedTagsStore,
+        ),
+      ),
     );
   }
 
@@ -131,9 +135,9 @@ class _SavedPageState extends State<SavedPage> {
           if (snapshot.hasError) {
             return Padding(
               padding: EdgeInsets.only(top: channelTopInset(context)),
-              child: ChannelEmptyCard(
+              child: const ChannelEmptyCard(
                 code: 'Archive // ERROR',
-                message: '收藏库打开失败：${snapshot.error}',
+                message: '收藏库打开失败，请稍后重试。',
               ),
             );
           }
@@ -208,10 +212,31 @@ class _SavedFeedState extends State<_SavedFeed> {
   void initState() {
     super.initState();
     _itemsStream = widget.repository.database.watchActive();
+    widget.customBlockedTagsStore?.addListener(_onBlockedRulesChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _SavedFeed oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.customBlockedTagsStore != widget.customBlockedTagsStore) {
+      oldWidget.customBlockedTagsStore?.removeListener(_onBlockedRulesChanged);
+      widget.customBlockedTagsStore?.addListener(_onBlockedRulesChanged);
+      _revealed.value.clear();
+    }
+    if (oldWidget.nsfwFilter != widget.nsfwFilter &&
+        !(oldWidget.nsfwFilter == NsfwFilter.sfwOnly &&
+            widget.nsfwFilter == NsfwFilter.includeNsfw)) {
+      _revealed.value.clear();
+    }
+  }
+
+  void _onBlockedRulesChanged() {
+    _revealed.value.clear();
   }
 
   @override
   void dispose() {
+    widget.customBlockedTagsStore?.removeListener(_onBlockedRulesChanged);
     _revealed.dispose();
     super.dispose();
   }
@@ -372,6 +397,9 @@ class _SavedFeedState extends State<_SavedFeed> {
                   onTapWithBlurredMedia: (blurred) {
                     if (_selected.isNotEmpty || _busy) {
                       _toggle(item.id);
+                    } else if (!matchesSavedRating(item, widget.nsfwFilter,
+                        blockedTagsStore: widget.customBlockedTagsStore)) {
+                      _revealed.revokeSilently(item.id);
                     } else if (requiresBlur && blurred) {
                       _revealed.reveal(item.id);
                     } else {
@@ -509,7 +537,10 @@ class _SavedFeedState extends State<_SavedFeed> {
                 items.add(item);
               }
             }
-            // 刷新、分级或屏蔽变化后，不能再对看不见的作品做批量操作。
+            // 刷新、分级或屏蔽变化后，清除不可见项的揭示与多选状态。
+            if (_revealed.value.isNotEmpty) {
+              _revealed.value.retainAll(items.map((row) => row.id));
+            }
             final selected = _selected.isEmpty
                 ? const <SavedItem>[]
                 : items
