@@ -122,9 +122,9 @@ V3 的发现与搜索共用在线图片收藏回执：新增、已有、回收�
 
 内置图源的在线收藏只写入可复用的作品链接、图片地址和筛选元数据，从收藏库按需联网查看。插件图片收藏会把选中的原图写入 `saved_files/`，不持久化内部句柄或临时查询参数。旧文件、浏览器明确下载与本地导入保持原状。存储核对不会把在线引用算成缺失文件，备份中的可移植在线引用不含媒体载荷。
 
-### 5.2 Drift Schema（`SavedDatabase`, `schemaVersion = 4`）
-- 开启外键约束：`PRAGMA foreign_keys = ON`。
-- **`SavedItems`**：`id`（自增主键）、`sha256`（唯一）、`mediaUrl`（唯一，含回收站条目占位，避免重复下载）、`pageUrl`、`source`（`SourceId.name`）、`authorName`、`kind`（`MediaKind.name`）、`rating`（`ContentRating.name`）、`width`、`height`、`tags`（JSON 字符串数组）、`savedAt`、`deletedAt`（非空表示软删除在回收站）。v4 添加可空的 `isOnlineReference`、`onlineImageUrl`、`onlinePreviewUrl`；旧记录保持原样。
+### 5.2 Drift Schema（`SavedDatabase`, `schemaVersion = 6`）
+- 开启外键约束：`PRAGMA foreign_keys = ON`；`onCreate` 与 `onUpgrade` 将 DDL 与 `PRAGMA user_version` 纳入同一事务原子提交。
+- **`SavedItems`**：`id`（自增主键）、`sha256`（唯一）、`mediaUrl`（唯一，含回收站条目占位，避免重复下载）、`pageUrl`、`source`（`SourceId.name`）、`authorName`、`kind`（`MediaKind.name`）、`rating`（`ContentRating.name`）、`isR18Confirmed`（v3）、`width`、`height`、`tags`（JSON 字符串数组）、`savedAt`、`deletedAt`（非空表示软删除在回收站）。v4 添加可空的 `isOnlineReference`、`onlineImageUrl`、`onlinePreviewUrl`；v5 添加 `durationSeconds`、`pageCount`；v6 为 `collection_items(item_id)`、`saved_items(deleted_at, saved_at DESC, id DESC)`、`saved_items(page_url)` 建立索引。
 - **`Collections`**：`id`、`name`（非空且唯一）、`createdAt`。
 - **`CollectionItems`**：`collectionId`（外键级联删除）、`itemId`（外键级联删除）、`addedAt`，联合主键 `{collectionId, itemId}`。
 
@@ -135,6 +135,9 @@ V3 的发现与搜索共用在线图片收藏回执：新增、已有、回收�
 | `hako/source_sessions` | `read` / `write` | Android Keystore 保护 AES-GCM 密钥，密文存入 `noBackupFilesDir` | Keychain，仅设备解锁且限本机 | Windows 使用当前用户 DPAPI，其他未实现平台显示存储不可用 |
 | `hako/local_media_export` | `saveToGallery` | Android 10+ 写 `MediaStore`（`Pictures/Hako`、`Movies/Hako`）；低版本写公共目录并触发 `MediaScannerConnection` | 请求 `PHPhotoLibrary.requestAuthorization(for: .addOnly)` 后通过 `PHAssetChangeRequest` 写入相册 | 未注册通道；Dart 层 `LocalMediaExporter` 自动回退复制到系统下载目录（`getDownloadsDirectory()` / `HOME` / `USERPROFILE`） |
 | `hako/network_proxy` | `getProxy` | 优先读取 `ConnectivityManager.defaultProxy`，回退 `http.proxyHost` / `http.proxyPort` | 读取 `CFNetworkCopySystemProxySettings()` 的 HTTP 代理开关与端口 | 未注册通道；捕获 `MissingPluginException` 返回 `null`，依靠手动代理或直连 |
+| `hako/backup_document` | `export` / `import` / `exportDiagnosticLog` | 使用 Storage Access Framework 选择文档：`export` / `import` 仅传应用私有 `saved_tmp/backup-picker-*/Hako.hakobak` 路径流式拷贝；`exportDiagnosticLog` 直接将 UTF-8 `ByteArray`（上限 256 KiB）写入所选文本文档 | 未注册（当前仅 Android 提供文件选择器入口） | 未注册（当前仅 Android 提供文件选择器入口） |
+| `hako/device_auth` | `isAvailable` / `authenticate` | 通过 `KeyguardManager.isDeviceSecure` 与 `KeyguardManager.createConfirmDeviceCredentialIntent` 调起系统设备凭据确认界面（不存明文 PIN） | 未注册（仅走应用内 PIN 验证） | 未注册（仅走应用内 PIN 验证） |
+| `hako/x_public_links` | `open` | 校验白名单正则（仅允许 `https://x.com/` 公开主页、`/media` 或列表页）后通过 `ACTION_VIEW` + `CATEGORY_BROWSABLE` 打开外部浏览器 | 相同正则校验后通过 `UIApplication.shared.open` 打开 | 未注册 |
 
 ### 平台差异关键约束
 1. **iOS 26+ 液态玻璃边界**：`PlatformVersion.isIOS26OrLater` 是唯一合法判断入口；禁用 `shouldUseNativeGlass`（它在 macOS 26+ 上也为 `true`，会导致在 macOS 上跑 `flutter test` 时误挂载原生平台视图）。

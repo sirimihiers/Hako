@@ -16,9 +16,10 @@
 
 | Token | 浅色模式 | 深色模式 | 用途 |
 | --- | --- | --- | --- |
-| `channelAccent` | `#26C6B9` | `#26C6B9` | 主强调色、主按钮、筛选气泡激活态、选定标签、底栏激活态 |
-| `_channelAccentLight` / `_channelAccentDark` | `#149389`（文字/图标） | `#66E6DA`（文字/图标） | 青绿在浅/深底上的高对比文本与徽章渐变端点 |
-| `channelDanger` | `#D93B58` | `#D93B58` | 危险操作（彻底删除、清空回收站）、排除标签（`-#tag`）、仅 NSFW 警示条 |
+| `channelAccent` | `#26C6B9` | `#26C6B9` | 主强调色、主按钮、筛选气泡激活态、选定标签、开关激活轨道 |
+| `HakoColors.onAccent` | `#101417` | `#101417` | `channelAccent`（`#26C6B9`）实底上的高对比前景色（8.69:1 AAA，亦用于主按钮、选中 Chip、Checkbox 与 Switch 滑块） |
+| `HakoColors.accentText` | `#0B7A71` | `#66E6DA` | 青绿文字/图标前景色（浅底 `#FFFFFF` 5.20:1、16% 青绿指示底 4.59:1；深卡 `#22252B` 10.16:1、22% 指示底 6.59:1） |
+| `channelDanger` / `HakoColors.dangerFill` / `HakoColors.dangerText` | `#D93B58`（描边/浅着色底）/ `#C9324E`（白字实底）/ `#B82642`（文字） | `#D93B58`（描边/浅着色底）/ `#C9324E`（白字实底）/ `#F5768C`（文字） | 危险确认按钮（白字叠 `#C9324E` 5.19:1）、NSFW 胶囊（`#C9324E` @ 92% 叠白底 4.62:1）、排除标签与状态文本（亮卡 `#FFFFFF` 及 14% 红底 ≥ 5.09:1；暗卡 `#22252B` 及 22% 红底 ≥ 4.69:1） |
 | `channelBackground` | `#C8CCCF` | `#14161A` | 页面底层底色与非玻璃端 AppBar 背景色 |
 | `channelBackgroundGradient` | `#BEC3C7 -> #D5D9DC -> #E3E5E7` | `#101215 -> #171A1F -> #1F2329` | `ChannelBackdrop` 景深渐变 |
 | `channelCardColor` | `Colors.white` (`#FFFFFF`) | `#22252B` | 卡片、弹窗、底部表单、筛选面板底色 |
@@ -43,12 +44,12 @@
 | 组件 / 辅助函数 | 所在文件 | 职责与规范约束 |
 | --- | --- | --- |
 | `ChannelBackdrop` | `lib/design_system/backgrounds/channel_backdrop.dart` | 固定底层装饰：冷灰渐变 + 透视网格 + 双排星号分叉线 + 斜线列 + 3D 描边文字（如 `HAKO` / `ARCHIVE` / `TRASH`）+ 左下角等宽终端状态字幕，不随内容滚动 |
-| `ChannelMediaCard` | `lib/shared/media/channel_media_card.dart` | 瀑布流媒体卡片：顶部 `Pic./Vid.` 与角标、`clampChannelAspectRatio`（`0.62 ~ 1.55`）限制极端长图/扁图高度、左上角 `ChannelAvatar` 浮层、底边羽化、`assets/images/source_emblem.png` 来源底栏、自动监听 `sensitiveBlurEnabled` 施加 `ImageFilter.blur(sigmaX: 16, sigmaY: 16)` |
+| `ChannelMediaCard` | `lib/shared/media/channel_media_card.dart` | 瀑布流媒体卡片：顶部 `Pic./Vid.` 与角标、`clampChannelAspectRatio`（`0.62 ~ 1.55`）限制极端长图/扁图高度、左上角 `ChannelAvatar` 浮层、底边羽化、`MediaSourceBadge`（`MediaSourceBadgeGeometry` + `CustomPainter` 矢量绘制）来源底栏、自动监听 `sensitiveBlurEnabled` 施加 `ImageFilter.blur(sigmaX: 16, sigmaY: 16)` |
 | `ChannelFilterBubble` | `lib/shared/channel/channel_filter_bubble.dart` | 左下角悬浮 2x2 立体圆球簇 + 弧形支架 + 右上角胶囊标签，在「全部 / 图片 / 视频」间循环切换 |
 | `showChannelDetailSheet` | `lib/shared/media/channel_detail_sheet.dart` | 统一详情 BottomSheet：固定顶栏（`Pic./Vid.` + `// sourceLabel` + 敏感徽章 + 关闭按钮）、可滚动内容区（图片按原比例铺满宽度，视频封面限高 240pt + 居中播放按钮、作者/来源信息卡、`#tag` 芯片、可选文本原址框、播放与 `extraActions` 槽位） |
 | `ChannelEmptyCard` | `lib/shared/states/channel_empty_state.dart` | 悬浮白卡空状态（等宽 code 头 + 居中说明 + 可选 CTA） |
 | `ChannelNsfwBanner` & `nsfwTopBarAction` | `lib/shared/states/channel_nsfw_banner.dart` | 顶栏三态 NSFW 切换按钮（`eye.slash` / `eye` / `flame.fill`）及非隐藏模式下的顶部轻提示条（含「恢复隐藏」快捷重置） |
-| `ChannelSheetHandle`、`channelSecondaryButtonStyle`、`showChannelConfirmDialog`、`buildAdaptiveDialogAction` | `lib/design_system/primitives/ 与 platform/` | 统一底部弹窗短手柄（36x4）、次要描边按钮、跨平台自适应确认弹窗 |
+| `ChannelSheetHandle`、`channelSecondaryButtonStyle`、`channelTonalButtonStyle`、`showChannelConfirmDialog`、`buildAdaptiveDialogAction` | `lib/design_system/primitives/ 与 platform/` | 统一底部弹窗短手柄（36x4）、次要描边按钮、冷青灰 tonal 次级填充按钮、跨平台自适应确认弹窗 |
 | `ChannelImageViewerPage` | `lib/shared/image_viewer_page.dart` | 黑色沉浸式全屏大图预览：双指缩放 `1.0x~4.5x`、双击 `2.5x` 平滑放大/还原、单击切换浮层显隐、右上角「保存到相册／导出到本地」及可选收藏按钮 |
 | `showChannelFilterPopup` & `ChannelFilterPanel` | `lib/shared/filters/channel_filter_popup.dart` | 锚点跟随弹出浮层：`_AnchorPosition` 动态跟踪锚点位置、16px 高斯模糊半透明背景、统一标题/关闭/滚动体/底部操作区 |
 | `ChannelSourceMenu` / `SourcePicker` | `lib/features/discover/channel_source_menu.dart` / `lib/shared/filters/source_picker.dart` | 业务提供来源树及回调，通用组件只显示层级、选中状态与计数。发现页与在线筛选均在确认后才应用草稿。 |
