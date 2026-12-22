@@ -16,9 +16,9 @@
 
 | 平台 | 安装包 |
 | --- | --- |
-| Android（主流手机） | **[ARM64 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/app-arm64-v8a-release.apk)** |
-| Android（32 位 ARM） | [ARMv7 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/app-armeabi-v7a-release.apk) |
-| Android（x86_64 / 模拟器） | [x86_64 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/app-x86_64-release.apk) |
+| Android（主流手机） | **[ARM64 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-android-arm64-v8a.apk)** |
+| Android（32 位 ARM） | [ARMv7 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-android-armeabi-v7a.apk) |
+| Android（x86_64 / 模拟器） | [x86_64 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-android-x86_64.apk) |
 | iOS / iPadOS 15+ | **[未签名 IPA](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-ios-arm64-unsigned.ipa)** |
 
 - Android 正式签名包不能直接覆盖调试版，升级前请先在 **设置 → 本地备份** 导出 `.hakobak`。
