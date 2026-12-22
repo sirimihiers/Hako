@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.content.ContentValues
 import android.content.Context
+import android.media.AudioManager
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.os.Build
@@ -13,6 +14,8 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
+import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -22,6 +25,7 @@ import java.io.File
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 class MainActivity : FlutterActivity() {
   private val exportExecutor = Executors.newSingleThreadExecutor()
@@ -127,6 +131,8 @@ class MainActivity : FlutterActivity() {
           else -> result.notImplemented()
         }
       }
+    MethodChannel(messenger, "hako/player_controls")
+      .setMethodCallHandler(::handlePlayerControls)
     MethodChannel(
       messenger,
       "hako/source_sessions",
@@ -325,6 +331,72 @@ class MainActivity : FlutterActivity() {
         else request.result.success(true)
       }
     }
+  }
+
+  private fun handlePlayerControls(call: MethodCall, result: MethodChannel.Result) {
+    when (call.method) {
+      "getBrightness" -> result.success(getScreenBrightness())
+      "setBrightness" -> {
+        val raw = call.argument<Number>("value")?.toDouble()
+        if (raw == null || !raw.isFinite()) {
+          result.error("INVALID_ARGS", "亮度参数无效。", null)
+          return
+        }
+        val attrs = window.attributes
+        attrs.screenBrightness = raw.coerceIn(0.0, 1.0).toFloat()
+        window.attributes = attrs
+        result.success(null)
+      }
+      "resetBrightness" -> {
+        val attrs = window.attributes
+        attrs.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        window.attributes = attrs
+        result.success(null)
+      }
+      "getVolume" -> result.success(getMediaVolume())
+      "setVolume" -> {
+        val raw = call.argument<Number>("value")?.toDouble()
+        if (raw == null || !raw.isFinite()) {
+          result.error("INVALID_ARGS", "音量参数无效。", null)
+          return
+        }
+        setMediaVolume(raw)
+        result.success(null)
+      }
+      else -> result.notImplemented()
+    }
+  }
+
+  private fun getScreenBrightness(): Double {
+    val windowBrightness = window.attributes.screenBrightness
+    if (windowBrightness in 0f..1f) {
+      return windowBrightness.toDouble()
+    }
+    return try {
+      val system = Settings.System.getInt(
+        contentResolver,
+        Settings.System.SCREEN_BRIGHTNESS,
+      )
+      (system / 255.0).coerceIn(0.0, 1.0)
+    } catch (_: Exception) {
+      0.5
+    }
+  }
+
+  private fun getMediaVolume(): Double {
+    val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return 0.5
+    val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    if (max <= 0) return 0.5
+    val current = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+    return (current.toDouble() / max.toDouble()).coerceIn(0.0, 1.0)
+  }
+
+  private fun setMediaVolume(value: Double) {
+    val audioManager = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+    val max = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+    if (max <= 0) return
+    val target = (value.coerceIn(0.0, 1.0) * max).roundToInt().coerceIn(0, max)
+    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
   }
 
   /// 读取系统当前生效的 HTTP 代理：

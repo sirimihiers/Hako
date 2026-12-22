@@ -8,8 +8,10 @@ import UIKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var localMediaExportChannel: FlutterMethodChannel?
   private var networkProxyChannel: FlutterMethodChannel?
+  private var playerControlsChannel: FlutterMethodChannel?
   private var sourceSessionsChannel: FlutterMethodChannel?
   private var xPublicLinksChannel: FlutterMethodChannel?
+  private var originalScreenBrightness: CGFloat?
 
   override func application(
     _ application: UIApplication,
@@ -72,6 +74,54 @@ import UIKit
       UIApplication.shared.open(url) { opened in result(opened) }
     }
     xPublicLinksChannel = xLinks
+
+    let playerControls = FlutterMethodChannel(
+      name: "hako/player_controls",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    playerControls.setMethodCallHandler { [weak self] call, result in
+      self?.handlePlayerControls(call: call, result: result)
+    }
+    playerControlsChannel = playerControls
+  }
+
+  private func handlePlayerControls(
+    call: FlutterMethodCall,
+    result: FlutterResult
+  ) {
+    switch call.method {
+    case "getBrightness":
+      let value = Double(UIScreen.main.brightness)
+      result(min(max(value.isFinite ? value : 0.5, 0.0), 1.0))
+    case "setBrightness":
+      guard
+        let args = call.arguments as? [String: Any],
+        let raw = (args["value"] as? NSNumber)?.doubleValue,
+        raw.isFinite
+      else {
+        result(
+          FlutterError(
+            code: "INVALID_ARGS",
+            message: "亮度参数无效。",
+            details: nil
+          )
+        )
+        return
+      }
+      if originalScreenBrightness == nil {
+        originalScreenBrightness = UIScreen.main.brightness
+      }
+      UIScreen.main.brightness = CGFloat(min(max(raw, 0.0), 1.0))
+      result(nil)
+    case "resetBrightness":
+      if let original = originalScreenBrightness {
+        UIScreen.main.brightness = original
+        originalScreenBrightness = nil
+      }
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
   }
 
   private static func handleSourceSessions(

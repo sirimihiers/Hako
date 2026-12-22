@@ -8,6 +8,7 @@ import '../../shared/media_headers.dart';
 import '../../design_system/tokens/hako_interaction.dart';
 import '../discover/hanime_verification_page.dart';
 import '../discover/model/feed_item.dart';
+import 'fullscreen_device_controls.dart';
 import 'hanime_video_stream.dart';
 import 'playback_diagnostics.dart';
 import 'video_progress_store.dart';
@@ -102,6 +103,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
   Future<void>? _fullscreenCleanup;
   Future<void>? _enteringFullscreen;
   Future<void>? _exitingFullscreen;
+  final _deviceControls = FullscreenDeviceControlsSession();
 
   bool get _hasQualities => widget.resolveStreams != null;
   bool get _allowed => widget.canAccess?.call() ?? true;
@@ -293,6 +295,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
         final player = controller.player;
         _player = player;
         _controller = controller;
+        unawaited(_deviceControls.sync(player));
         _attachProgressListeners(player);
         // Mount the video behind the poster so the first decoded frame may render.
         setState(() {});
@@ -685,11 +688,17 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
     await _exitingFullscreen;
     if (_fullscreenCleanup != null || !mounted || !route.isActive) return;
     _exitingFullscreen = null;
+    _deviceControls.prepareForFullscreen();
+    final player = _player;
+    if (player != null) {
+      unawaited(_deviceControls.sync(player));
+    }
     await (_enteringFullscreen = defaultEnterNativeFullscreen());
   }
 
   Future<void> _onExitFullscreen() {
     _recordProgress(force: true);
+    unawaited(_deviceControls.resetBrightness());
     final entering = _enteringFullscreen;
     if (entering == null) return Future.value();
     return _exitingFullscreen ??= entering.then(
@@ -736,6 +745,7 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
     _noticeTimer?.cancel();
     _releasePlayer();
     unawaited(_clearFullscreen());
+    _deviceControls.dispose();
     _quality.dispose();
     super.dispose();
   }
@@ -766,13 +776,16 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
               ]);
           controls = MaterialDesktopVideoControlsTheme(
             normal: withDesktopQuality(
-                kDefaultMaterialDesktopVideoControlsThemeData),
+              buildHakoDesktopVideoControlsTheme(fullscreen: false),
+            ),
             fullscreen: withDesktopQuality(
-                kDefaultMaterialDesktopVideoControlsThemeDataFullscreen),
+              buildHakoDesktopVideoControlsTheme(fullscreen: true),
+            ),
             child: Builder(
                 builder: (context) => MaterialDesktopVideoControls(state)),
           );
         } else {
+          final normalBase = buildHakoNormalVideoControlsTheme();
           MaterialVideoControlsThemeData withQuality(
             MaterialVideoControlsThemeData theme,
           ) =>
@@ -782,11 +795,18 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
                   part,
                 ],
               ]);
-          controls = MaterialVideoControlsTheme(
-            normal: withQuality(kDefaultMaterialVideoControlsThemeData),
-            fullscreen:
-                withQuality(kDefaultMaterialVideoControlsThemeDataFullscreen),
-            child: Builder(builder: (context) => MaterialVideoControls(state)),
+          controls = ListenableBuilder(
+            listenable: _deviceControls.themeRevision,
+            builder: (context, _) => MaterialVideoControlsTheme(
+              normal: withQuality(normalBase),
+              fullscreen: withQuality(
+                buildHakoFullscreenVideoControlsTheme(
+                  player: state.widget.controller.player,
+                  session: _deviceControls,
+                ),
+              ),
+              child: Builder(builder: (context) => MaterialVideoControls(state)),
+            ),
           );
         }
         return Stack(
@@ -862,12 +882,29 @@ class _InlineVideoPreviewState extends State<InlineVideoPreview>
             if (controller != null)
               IgnorePointer(
                 ignoring: !_ready,
-                child: Video(
-                  controller: controller,
-                  controls:
-                      _hasQualities ? _hanimeControls : AdaptiveVideoControls,
-                  onEnterFullscreen: _onEnterFullscreen,
-                  onExitFullscreen: _onExitFullscreen,
+                child: ListenableBuilder(
+                  listenable: _deviceControls.themeRevision,
+                  builder: (context, _) => MaterialVideoControlsTheme(
+                    normal: buildHakoNormalVideoControlsTheme(),
+                    fullscreen: buildHakoFullscreenVideoControlsTheme(
+                      player: controller.player,
+                      session: _deviceControls,
+                    ),
+                    child: MaterialDesktopVideoControlsTheme(
+                      normal:
+                          buildHakoDesktopVideoControlsTheme(fullscreen: false),
+                      fullscreen:
+                          buildHakoDesktopVideoControlsTheme(fullscreen: true),
+                      child: Video(
+                        controller: controller,
+                        controls: _hasQualities
+                            ? _hanimeControls
+                            : AdaptiveVideoControls,
+                        onEnterFullscreen: _onEnterFullscreen,
+                        onExitFullscreen: _onExitFullscreen,
+                      ),
+                    ),
+                  ),
                 ),
               ),
             if (!_ready && widget.poster != null) widget.poster!,

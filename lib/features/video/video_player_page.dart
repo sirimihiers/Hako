@@ -16,6 +16,7 @@ import '../discover/data/content_rules.dart';
 import '../discover/model/feed_item.dart';
 import '../discover/model/source_capabilities.dart';
 import '../saved/data/saved_repository.dart';
+import 'fullscreen_device_controls.dart';
 import 'hanime_video_stream.dart';
 import 'inline_video_preview.dart';
 import 'playback_diagnostics.dart';
@@ -149,6 +150,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   Future<void>? _enteringFullscreen;
   Future<void>? _exitingFullscreen;
   final _fullscreenRoutes = <TransitionRoute<dynamic>>{};
+  final _deviceControls = FullscreenDeviceControlsSession();
 
   _SaveState _saveState = _SaveState.idle;
   double? _progress;
@@ -251,6 +253,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     } else {
       unawaited(_clearFullscreen());
     }
+    _deviceControls.dispose();
     super.dispose();
   }
 
@@ -393,11 +396,16 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     await _exitingFullscreen;
     if (_fullscreenCleanup != null || _blocked || !route.isActive) return;
     _exitingFullscreen = null;
+    _deviceControls.prepareForFullscreen();
+    if (_controllerInitialized) {
+      unawaited(_deviceControls.sync(_player));
+    }
     await (_enteringFullscreen = defaultEnterNativeFullscreen());
   }
 
   Future<void> _onExitFullscreen() {
     _recordProgress(force: true);
+    unawaited(_deviceControls.resetBrightness());
     final entering = _enteringFullscreen;
     if (entering == null) return Future.value();
     return _exitingFullscreen ??= entering.then(
@@ -476,6 +484,7 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         _controllerInitialized = true;
       }
       final player = _player;
+      unawaited(_deviceControls.sync(player));
       if (key != null && !_listenersAttached) {
         _listenersAttached = true;
         _subscriptions.addAll([
@@ -892,21 +901,26 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
       if (quality != null) quality,
       _speedMenu(iconColor: Colors.white),
     ];
-    return MaterialVideoControlsTheme(
-      normal: kDefaultMaterialVideoControlsThemeData,
-      fullscreen: kDefaultMaterialVideoControlsThemeDataFullscreen.copyWith(
-        topButtonBar: fullscreenTopControls,
-      ),
-      child: MaterialDesktopVideoControlsTheme(
-        normal: kDefaultMaterialDesktopVideoControlsThemeData,
-        fullscreen:
-            kDefaultMaterialDesktopVideoControlsThemeDataFullscreen.copyWith(
+    return ListenableBuilder(
+      listenable: _deviceControls.themeRevision,
+      builder: (context, _) => MaterialVideoControlsTheme(
+        normal: buildHakoNormalVideoControlsTheme(),
+        fullscreen: buildHakoFullscreenVideoControlsTheme(
+          player: _player,
+          session: _deviceControls,
           topButtonBar: fullscreenTopControls,
         ),
-        child: Video(
-          controller: controller,
-          onEnterFullscreen: _onEnterFullscreen,
-          onExitFullscreen: _onExitFullscreen,
+        child: MaterialDesktopVideoControlsTheme(
+          normal: buildHakoDesktopVideoControlsTheme(fullscreen: false),
+          fullscreen: buildHakoDesktopVideoControlsTheme(
+            fullscreen: true,
+            topButtonBar: fullscreenTopControls,
+          ),
+          child: Video(
+            controller: controller,
+            onEnterFullscreen: _onEnterFullscreen,
+            onExitFullscreen: _onExitFullscreen,
+          ),
         ),
       ),
     );
