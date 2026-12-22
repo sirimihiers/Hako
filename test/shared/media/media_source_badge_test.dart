@@ -9,25 +9,24 @@ import 'package:hako/shared/media/media_source_badge.dart';
 
 void main() {
   test('MediaSourceBadgeGeometry 锁定与 source_emblem.svg 一致的坐标与描边参数', () {
-    expect(MediaSourceBadgeGeometry.viewBox, 22.0);
-    expect(MediaSourceBadgeGeometry.strokeWidth, 1.6);
-    expect(MediaSourceBadgeGeometry.topFillOpacity, 0.22);
-    expect(MediaSourceBadgeGeometry.topDiamond, const <Offset>[
-      Offset(11.0, 3.2),
-      Offset(18.2, 7.2),
-      Offset(11.0, 11.2),
-      Offset(3.8, 7.2),
-    ]);
-    expect(MediaSourceBadgeGeometry.middleChevron, const <Offset>[
-      Offset(3.8, 11.2),
-      Offset(11.0, 15.2),
-      Offset(18.2, 11.2),
-    ]);
-    expect(MediaSourceBadgeGeometry.bottomChevron, const <Offset>[
-      Offset(3.8, 15.2),
-      Offset(11.0, 19.2),
-      Offset(18.2, 15.2),
-    ]);
+    expect(MediaSourceBadgeGeometry.viewBox, 24.0);
+    expect(MediaSourceBadgeGeometry.ringCenter, const Offset(12.0, 12.0));
+    expect(MediaSourceBadgeGeometry.ringRadius, 10.2);
+    expect(MediaSourceBadgeGeometry.ringStrokeWidth, 1.65);
+    expect(MediaSourceBadgeGeometry.dotCenter, const Offset(16.5, 7.1));
+    expect(MediaSourceBadgeGeometry.dotRadius, 1.15);
+
+    final path = MediaSourceBadgeGeometry.buildRibbonPath(1.0);
+    expect(path.fillType, PathFillType.evenOdd);
+    final bounds = path.getBounds();
+    expect(bounds.left, closeTo(7.48, 0.2));
+    expect(bounds.top, closeTo(7.15, 0.2));
+    expect(bounds.right, closeTo(16.38, 0.2));
+    expect(bounds.bottom, closeTo(17.75, 0.2));
+    // 内水滴镂空中心应不在填充区域内，外环结实体应在填充区域内
+    expect(path.contains(const Offset(11.5, 11.0)), isFalse);
+    expect(path.contains(const Offset(9.0, 11.0)), isTrue);
+    expect(path.contains(const Offset(14.5, 13.8)), isTrue);
   });
 
   testWidgets('MediaSourceBadge 使用矢量 CustomPaint 绘制且支持尺寸与主题切换', (tester) async {
