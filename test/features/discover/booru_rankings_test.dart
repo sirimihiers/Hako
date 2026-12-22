@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpDate;
 import 'dart:typed_data';
@@ -405,4 +406,98 @@ void main() {
     expect(calls, dates.length);
     expect(covered, hasLength(dates.length));
   });
+
+  test('取消在途榜单请求时即使客户端忽略 abortTrigger 也丢弃迟到成功结果与异常，并可恢复拉取', () async {
+    final started1 = Completer<void>();
+    final release1 = Completer<http.Response>();
+    final started2 = Completer<void>();
+    final release2 = Completer<http.Response>();
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      if (calls == 1) {
+        if (!started1.isCompleted) started1.complete();
+        return release1.future;
+      }
+      if (calls == 2) {
+        if (!started2.isCompleted) started2.complete();
+        return release2.future;
+      }
+      return _json([_post(7, 'cdn.donmai.us')]);
+    });
+    addTearDown(client.close);
+    final source =
+        BooruRankingFeedSource(_prefs.booruRankings.first, client: client);
+
+    // 迟到成功响应被丢弃。
+    final pendingOk = source.fetchPage();
+    await started1.future;
+    source.cancelActiveRequests();
+    release1.complete(_json([_post(1, 'cdn.donmai.us')]));
+    expect((await pendingOk).items, isEmpty);
+
+    // 迟到网络异常被静默丢弃。
+    final pendingErr = source.fetchPage();
+    await started2.future;
+    source.cancelActiveRequests();
+    release2.completeError(http.ClientException('late error'));
+    expect((await pendingErr).items, isEmpty);
+
+    // 后续拉取仍可恢复。
+    final recovered = await source.fetchPage();
+    expect(recovered.items, hasLength(1));
+  });
+
+  test('榜单缓慢持续返回分片超过总时限时触发超时、触发 abort 并取消底层订阅', () async {
+    var abortFired = false;
+    var streamCancelled = false;
+    Timer? trickle;
+    final client = _RankingTrickleClient((request) async {
+      if (request is http.AbortableRequest && request.abortTrigger != null) {
+        unawaited(request.abortTrigger!.then((_) => abortFired = true));
+      }
+      final controller = StreamController<List<int>>(
+        onCancel: () {
+          streamCancelled = true;
+          trickle?.cancel();
+        },
+      );
+      controller.add(utf8.encode('['));
+      trickle = Timer.periodic(const Duration(milliseconds: 12), (_) {
+        if (!controller.isClosed) {
+          controller.add(utf8.encode(' '));
+        }
+      });
+      return http.StreamedResponse(controller.stream, 200);
+    });
+    addTearDown(() {
+      trickle?.cancel();
+      client.close();
+    });
+    final source = BooruRankingFeedSource(
+      _prefs.booruRankings.first,
+      client: client,
+      requestTimeout: const Duration(milliseconds: 70),
+    );
+
+    await expectLater(
+      source.fetchPage(),
+      throwsA(
+        isA<FeedSourceException>()
+            .having((e) => e.kind, 'kind', FeedFailureKind.timeout),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(abortFired, isTrue);
+    expect(streamCancelled, isTrue);
+  });
+}
+
+class _RankingTrickleClient extends http.BaseClient {
+  _RankingTrickleClient(this._handler);
+  final Future<http.StreamedResponse> Function(http.BaseRequest) _handler;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      _handler(request);
 }

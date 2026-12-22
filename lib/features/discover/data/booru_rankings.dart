@@ -1,11 +1,11 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' show HttpDate, HttpException;
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../../../shared/media_headers.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
@@ -98,16 +98,25 @@ final class BooruRanking {
 
 /// 同站最新与榜单拥有各自的游标、错误与请求；作品 ID 沿用最新流。
 class BooruRankingFeedSource extends FeedSource {
-  BooruRankingFeedSource(this.ranking, {http.Client? client, this.limit = 25})
-      : assert(limit > 0 && limit <= 100),
+  BooruRankingFeedSource(
+    this.ranking, {
+    http.Client? client,
+    this.limit = 25,
+    this.requestTimeout = const Duration(seconds: 20),
+  })  : assert(limit > 0 && limit <= 100),
         _client = client ?? http.Client(),
         _ownsClient = client == null;
 
   final BooruRanking ranking;
   final int limit;
+  final Duration requestTimeout;
   final http.Client _client;
   final bool _ownsClient;
   final _active = <Completer<void>>{};
+  int _generation = 0;
+  bool _disposed = false;
+
+  bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
   @override
   SourceId get id => ranking.sourceId;
@@ -136,21 +145,27 @@ class BooruRankingFeedSource extends FeedSource {
 
   @override
   void cancelActiveRequests() {
-    for (final abort in _active) {
+    _generation++;
+    for (final abort in _active.toList()) {
       if (!abort.isCompleted) abort.complete();
     }
+    _active.clear();
   }
 
   @override
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     cancelActiveRequests();
     if (_ownsClient) _client.close();
   }
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (_disposed) return const FeedPage(items: []);
     // 三个 Moebooru 站点均为固定榜，满 40 条也没有第二页。
     if (!_paged && cursor != null) return const FeedPage(items: []);
+    final generation = _generation;
     final mode = ranking.mode;
     final snapshot = cursor == null ? null : _readCursor(cursor, mode);
     final page = snapshot?.page ?? 1;
@@ -167,7 +182,10 @@ class BooruRankingFeedSource extends FeedSource {
             : Uri.https(ranking.host, '/post/popular_by_${mode.name}.json');
 
     final requestedAt = DateTime.now().toUtc();
-    final response = await _fetch(uri);
+    final response = await _fetch(uri, generation);
+    if (response == null || !_isCurrent(generation)) {
+      return const FeedPage(items: []);
+    }
     try {
       final data = jsonDecode(utf8.decode(response.bodyBytes));
       if (_paged && data is! List) throw const FormatException();
@@ -344,50 +362,83 @@ class BooruRankingFeedSource extends FeedSource {
     return allowed ? url : null;
   }
 
-  Future<http.Response> _readResponse(http.StreamedResponse response) async {
-    if (response.statusCode != 200) {
-      await response.stream.listen(null).cancel();
-      throw FeedSourceException('$displayName 返回 HTTP ${response.statusCode}',
-          httpStatus: response.statusCode);
-    }
-    // 对实际解压后的输入限长，不依赖可能缺失或错误的 Content-Length。
-    const maxBytes = 8 * 1024 * 1024;
-    final bytes = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
-      if (bytes.length + chunk.length > maxBytes) {
-        throw FeedSourceException('$displayName 返回数据过大',
-            failureKind: FeedFailureKind.parseError);
-      }
-      bytes.add(chunk);
-    }
-    return http.Response.bytes(bytes.takeBytes(), response.statusCode,
-        headers: response.headers);
-  }
-
-  Future<http.Response> _fetch(Uri uri) async {
+  Future<http.Response?> _fetch(Uri uri, int generation) async {
     final abort = Completer<void>();
     _active.add(abort);
+    var timedOut = false;
+    // 覆盖响应头与完整正文读取的总时限，防止慢速滴流长期占用请求槽。
+    final deadline = Timer(requestTimeout, () {
+      timedOut = true;
+      if (!abort.isCompleted) abort.complete();
+    });
     try {
       final request = http.AbortableRequest('GET', uri,
           abortTrigger: abort.future)
         ..followRedirects = false
         ..headers.addAll(
             const {'Accept': 'application/json', 'User-Agent': hakoUserAgent});
-      return await _client
-          .send(request)
-          .then(_readResponse)
-          .timeout(const Duration(seconds: 20));
+      final streamed = await sendWithTimeout(
+        _client,
+        request,
+        timeout: requestTimeout,
+      );
+      if (timedOut && _isCurrent(generation)) {
+        discardHttpResponse(streamed);
+        throw FeedSourceException('$displayName 连接超时',
+            failureKind: FeedFailureKind.timeout);
+      }
+      if (!_isCurrent(generation)) {
+        if (!abort.isCompleted) abort.complete();
+        discardHttpResponse(streamed);
+        return null;
+      }
+      if (streamed.statusCode != 200) {
+        discardHttpResponse(streamed);
+        throw FeedSourceException('$displayName 返回 HTTP ${streamed.statusCode}',
+            httpStatus: streamed.statusCode);
+      }
+      // 对实际解压后的输入限长，不依赖可能缺失或错误的 Content-Length。
+      const maxBytes = 8 * 1024 * 1024;
+      final bytes = await readBoundedHttpBytes(
+        streamed,
+        maxBytes: maxBytes,
+        chunkTimeout: requestTimeout,
+        cancelTrigger: abort.future,
+      );
+      if (timedOut && _isCurrent(generation)) {
+        throw FeedSourceException('$displayName 连接超时',
+            failureKind: FeedFailureKind.timeout);
+      }
+      if (!_isCurrent(generation)) return null;
+      return http.Response.bytes(bytes, streamed.statusCode,
+          headers: streamed.headers);
+    } on http.RequestAbortedException {
+      if (timedOut && _isCurrent(generation)) {
+        throw FeedSourceException('$displayName 连接超时',
+            failureKind: FeedFailureKind.timeout);
+      }
+      return null;
+    } on HttpBodyTooLargeException {
+      if (!abort.isCompleted) abort.complete();
+      if (!_isCurrent(generation)) return null;
+      throw FeedSourceException('$displayName 返回数据过大',
+          failureKind: FeedFailureKind.parseError);
     } on FeedSourceException {
       if (!abort.isCompleted) abort.complete();
+      if (!_isCurrent(generation)) return null;
       rethrow;
     } on TimeoutException {
       if (!abort.isCompleted) abort.complete();
+      if (!_isCurrent(generation)) return null;
       throw FeedSourceException('$displayName 连接超时',
           failureKind: FeedFailureKind.timeout);
     } catch (_) {
+      if (!abort.isCompleted) abort.complete();
+      if (!_isCurrent(generation)) return null;
       throw FeedSourceException('$displayName 连接失败',
           failureKind: FeedFailureKind.network);
     } finally {
+      deadline.cancel();
       _active.remove(abort);
     }
   }

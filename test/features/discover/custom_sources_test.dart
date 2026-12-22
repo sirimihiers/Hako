@@ -569,4 +569,113 @@ void main() {
     );
     expect(danItems.map((i) => i.hasVerifiedOriginal), [true, false, false]);
   });
+
+  test('CustomBooruFeedSource dispose 释放自有 client、不关闭注入 client 且不再请求',
+      () async {
+    const config = CustomSourceConfig(
+      id: 'contract_custom',
+      name: 'Contract Source',
+      type: CustomSourceType.moebooru,
+      host: 'booru.example.test',
+    );
+    final fake = _CloseTrackingHttpClient();
+    await HttpOverrides.runZoned(() async {
+      final source = CustomBooruFeedSource(config: config);
+      source.dispose();
+      source.dispose();
+    }, createHttpClient: (_) => fake);
+    expect(fake.closed, isTrue);
+
+    final injected = _TrackingClient((_) async => http.Response('[]', 200));
+    final source = CustomBooruFeedSource(config: config, client: injected);
+    source.dispose();
+    source.dispose();
+    expect(injected.closed, isFalse);
+    final page = await source.fetchPage();
+    expect(page.items, isEmpty);
+    expect(injected.requests, 0);
+  });
+
+  test('CustomBooruFeedSource 取消在途请求返回空页，随后仍可正常拉取', () async {
+    const config = CustomSourceConfig(
+      id: 'contract_custom',
+      name: 'Contract Source',
+      type: CustomSourceType.moebooru,
+      host: 'booru.example.test',
+    );
+    final okResponse = http.Response(
+      jsonEncode([
+        {
+          'id': 1,
+          'file_url': 'https://booru.example.test/1.jpg',
+          'sample_url': 'https://booru.example.test/1-sample.jpg',
+          'file_ext': 'jpg',
+          'rating': 's',
+          'tags': 'sky',
+        },
+      ]),
+      200,
+      headers: {'content-type': 'application/json'},
+    );
+    final started = Completer<void>();
+    final release = Completer<http.Response>();
+    var calls = 0;
+    final client = MockClient((request) async {
+      calls++;
+      if (calls == 1) {
+        if (!started.isCompleted) started.complete();
+        return release.future;
+      }
+      return okResponse;
+    });
+    addTearDown(client.close);
+    final source = CustomBooruFeedSource(config: config, client: client);
+
+    final pending = source.fetchPage();
+    await started.future;
+    source.cancelActiveRequests();
+    release.complete(okResponse);
+    final cancelled = await pending;
+    expect(cancelled.items, isEmpty);
+
+    final page = await source.fetchPage();
+    expect(page.items, hasLength(1));
+  });
+}
+
+class _TrackingClient extends http.BaseClient {
+  _TrackingClient(this._handler);
+
+  final Future<http.Response> Function(http.BaseRequest request) _handler;
+  int requests = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests++;
+    final response = await _handler(request);
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      contentLength: response.bodyBytes.length,
+    );
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+class _CloseTrackingHttpClient implements HttpClient {
+  bool closed = false;
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

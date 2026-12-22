@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -209,4 +210,97 @@ void main() {
       );
     }
   });
+
+  test('dispose 释放自有 client、不关闭注入 client 且释放后不再请求', () async {
+    final fake = _CloseTrackingHttpClient();
+    await HttpOverrides.runZoned(() async {
+      final source = DeviantArtFeedSource(
+        tag: 'anime',
+        clientId: 'test-id',
+        clientSecret: 'test-secret',
+      );
+      source.dispose();
+      source.dispose();
+    }, createHttpClient: (_) => fake);
+    expect(fake.closed, isTrue);
+
+    final injected = _TrackingClient((_) async => http.Response('{}', 200));
+    final source = _source(injected);
+    source.dispose();
+    source.dispose();
+    expect(injected.closed, isFalse);
+    final page = await source.fetchPage();
+    expect(page.items, isEmpty);
+    expect(injected.requests, 0);
+  });
+
+  test('取消在途授权请求返回空页，随后仍可正常拉取', () async {
+    final tokenResponse = http.Response(
+      jsonEncode({'access_token': 'token-1', 'expires_in': 3600}),
+      200,
+    );
+    final started = Completer<void>();
+    final release = Completer<http.Response>();
+    var calls = 0;
+    final source = _source(
+      MockClient((request) async {
+        calls++;
+        if (request.url.path == '/oauth2/token') {
+          if (calls == 1) {
+            if (!started.isCompleted) started.complete();
+            return release.future;
+          }
+          return tokenResponse;
+        }
+        return http.Response(_browseBody, 200);
+      }),
+    );
+
+    final pending = source.fetchPage();
+    await started.future;
+    source.cancelActiveRequests();
+    release.complete(tokenResponse);
+    final cancelled = await pending;
+    expect(cancelled.items, isEmpty);
+
+    final page = await source.fetchPage();
+    expect(page.items, hasLength(2));
+  });
+}
+
+class _TrackingClient extends http.BaseClient {
+  _TrackingClient(this._handler);
+
+  final Future<http.Response> Function(http.BaseRequest request) _handler;
+  int requests = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests++;
+    final response = await _handler(request);
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      contentLength: response.bodyBytes.length,
+    );
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+class _CloseTrackingHttpClient implements HttpClient {
+  bool closed = false;
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

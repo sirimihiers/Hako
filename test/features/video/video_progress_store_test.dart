@@ -108,6 +108,129 @@ void main() {
     expect(checkpoint(const Duration(seconds: 589), long), isNotNull);
     expect(checkpoint(const Duration(seconds: 590), long), isNull);
   });
+
+  test('超过 500 条时淘汰最久未更新的条目', () async {
+    final memory = VideoProgressStore();
+    final keys = <VideoProgressKey>[];
+    for (var i = 0; i < VideoProgressStore.maxEntries + 1; i++) {
+      final key =
+          VideoProgressKey.forWork(_work('secret-$i', id: 'danbooru:$i'));
+      keys.add(key);
+      await memory.update(
+        key,
+        Duration(seconds: i + 1),
+        generation: memory.generation,
+      );
+    }
+
+    expect(memory.positionFor(keys.first), isNull);
+    expect(memory.positionFor(keys[1]), const Duration(seconds: 2));
+    expect(memory.positionFor(keys.last),
+        const Duration(seconds: VideoProgressStore.maxEntries + 1));
+
+    final candidates = [
+      for (var i = 0; i < keys.length; i++)
+        _work('secret-$i', id: 'danbooru:$i'),
+    ];
+    expect(
+      memory.recentWorks(candidates, limit: VideoProgressStore.maxEntries + 10),
+      hasLength(VideoProgressStore.maxEntries),
+    );
+    expect(
+      memory.recentWorks(candidates, limit: 1).single.item.id,
+      'danbooru:${VideoProgressStore.maxEntries}',
+    );
+  });
+
+  test('重新更新最旧条目会刷新其顺序并保留，落盘不超过 500 条', () async {
+    final keys = [
+      for (var i = 0; i < VideoProgressStore.maxEntries; i++)
+        VideoProgressKey.forWork(_work('secret-$i', id: 'danbooru:$i')),
+    ];
+    final positions = <String, int>{
+      for (var i = 0; i < keys.length; i++) keys[i].digest: (i + 1) * 1000,
+    };
+    await file
+        .writeAsString(jsonEncode({'enabled': true, 'positions': positions}));
+
+    final loaded = newStore();
+    await loaded.load();
+    expect(loaded.positionFor(keys.first), const Duration(seconds: 1));
+
+    await loaded.update(
+      keys.first,
+      const Duration(seconds: 600),
+      generation: loaded.generation,
+    );
+    final extra =
+        VideoProgressKey.forWork(_work('secret-extra', id: 'danbooru:extra'));
+    await loaded.update(
+      extra,
+      const Duration(seconds: 700),
+      generation: loaded.generation,
+    );
+
+    expect(loaded.positionFor(keys.first), const Duration(seconds: 600));
+    expect(loaded.positionFor(keys[1]), isNull);
+    expect(loaded.positionFor(keys[2]), const Duration(seconds: 3));
+    expect(loaded.positionFor(extra), const Duration(seconds: 700));
+
+    final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    final stored = json['positions'] as Map<String, dynamic>;
+    expect(stored, hasLength(VideoProgressStore.maxEntries));
+    expect(stored.containsKey(keys.first.digest), isTrue);
+    expect(stored.containsKey(keys[1].digest), isFalse);
+
+    final recent = loaded.recentWorks(
+      [
+        _work('secret-0', id: 'danbooru:0'),
+        _work('secret-2', id: 'danbooru:2'),
+      ],
+      limit: 1,
+    );
+    expect(recent.single.item.id, 'danbooru:0');
+  });
+
+  test('加载超过 500 条的旧文件时内存保留最新 500 条且读取不写盘', () async {
+    const total = VideoProgressStore.maxEntries + 20;
+    final keys = [
+      for (var i = 0; i < total; i++)
+        VideoProgressKey.forWork(_work('secret-$i', id: 'danbooru:$i')),
+    ];
+    final positions = <String, int>{
+      for (var i = 0; i < total; i++) keys[i].digest: (i + 1) * 1000,
+    };
+    final original = jsonEncode({'enabled': true, 'positions': positions});
+    await file.writeAsString(original);
+
+    final loaded = newStore();
+    await loaded.load();
+    for (var i = 0; i < total - VideoProgressStore.maxEntries; i++) {
+      expect(loaded.positionFor(keys[i]), isNull, reason: '第 $i 条应被淘汰');
+    }
+    expect(loaded.positionFor(keys[20]), const Duration(seconds: 21));
+    expect(loaded.positionFor(keys.last), const Duration(seconds: total));
+    expect(await file.readAsString(), original, reason: '只读加载不应写盘');
+
+    final candidates = [
+      for (var i = 0; i < total; i++) _work('secret-$i', id: 'danbooru:$i'),
+    ];
+    expect(
+      loaded.recentWorks(candidates, limit: total),
+      hasLength(VideoProgressStore.maxEntries),
+    );
+
+    await loaded.update(
+      keys.last,
+      const Duration(seconds: total + 1),
+      generation: loaded.generation,
+    );
+    final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    expect(
+      (json['positions'] as Map<String, dynamic>).length,
+      VideoProgressStore.maxEntries,
+    );
+  });
 }
 
 FeedItem _work(String token, {String id = 'danbooru:234'}) => FeedItem(

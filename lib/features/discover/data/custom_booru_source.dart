@@ -3,11 +3,11 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
 import 'feed_source.dart';
+import 'managed_http_feed_source.dart';
 
 const _videoExts = {'mp4', 'webm', 'mov', 'm4v'};
 const _imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
@@ -176,19 +176,26 @@ const List<CustomSourcePreset> customSourcePresets = [
 ];
 
 /// 自定义 Booru 通用适配器：按配置协议访问 Moebooru / Danbooru / Gelbooru 接口。
-class CustomBooruFeedSource extends FeedSource {
+class CustomBooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   CustomBooruFeedSource({
     required this.config,
     String? tags,
     this.limit = 25,
     http.Client? client,
   })  : tags = (tags ?? config.tags).trim(),
-        _client = client ?? http.Client();
+        _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   final CustomSourceConfig config;
   final String tags;
   final int limit;
   final http.Client _client;
+  final bool _ownsClient;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsClient) _client.close();
+  }
 
   @override
   SourceId get id => SourceId.custom;
@@ -217,6 +224,8 @@ class CustomBooruFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
+    final generation = beginRequest();
     final host = normalizeCustomSourceHost(config.host);
     if (host.isEmpty) {
       throw FeedSourceException(
@@ -226,25 +235,32 @@ class CustomBooruFeedSource extends FeedSource {
     }
 
     final uri = _buildRequestUri(host: host, cursor: cursor);
-    final http.Response response;
+    final http.Response? response;
     try {
-      response = await _client.get(
-        uri,
-        headers: const {
-          'Accept': 'application/json',
-          'User-Agent': 'hako/0.1 (personal anime archive)',
-        },
-      ).timeout(boundedHttpTimeout);
+      response = await sendRequest(
+        _client,
+        generation,
+        (abort) => http.AbortableRequest('GET', uri, abortTrigger: abort)
+          ..headers.addAll(const {
+            'Accept': 'application/json',
+            'User-Agent': 'hako/0.1 (personal anime archive)',
+          }),
+      );
     } on TimeoutException {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw FeedSourceException(
         '${config.name} 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw FeedSourceException(
         '${config.name} 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
+    }
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
 
     if (response.statusCode != 200) {
@@ -291,6 +307,7 @@ class CustomBooruFeedSource extends FeedSource {
           ),
       };
 
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       final nextCursor = _nextCursor(cursor: cursor, rawCount: rawPosts.length);
       return FeedPage(items: items, nextCursor: nextCursor);
     } on FeedSourceException {

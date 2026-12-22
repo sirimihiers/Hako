@@ -3,11 +3,11 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
 import 'feed_source.dart';
+import 'managed_http_feed_source.dart';
 
 const _videoExts = {'mp4', 'webm', 'mov', 'm4v'};
 const _imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
@@ -15,19 +15,26 @@ const _imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
 /// Sakugabooru 适配器：二次元原画/作画视频与关键帧站，使用公开 Moebooru JSON 接口。
 ///
 /// 免登录读取，原生提供高清 MP4/WebM 视频、预览缩略图、宽高、分级和完整标签。
-class SakugabooruFeedSource extends FeedSource {
+class SakugabooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   SakugabooruFeedSource({
     this.tags = '',
     this.limit = 25,
     this.host = 'www.sakugabooru.com',
     http.Client? client,
-  }) : _client = client ?? http.Client();
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   /// 可选标签过滤（空格分隔）；留空则返回最新作画视频与条目。
   final String tags;
   final int limit;
   final String host;
   final http.Client _client;
+  final bool _ownsClient;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsClient) _client.close();
+  }
 
   @override
   SourceId get id => SourceId.sakugabooru;
@@ -47,6 +54,8 @@ class SakugabooruFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
+    final generation = beginRequest();
     final page = int.tryParse(cursor ?? '') ?? 1;
     final params = <String, String>{
       'api_version': '2',
@@ -56,25 +65,32 @@ class SakugabooruFeedSource extends FeedSource {
       if (tags.trim().isNotEmpty) 'tags': tags.trim(),
     };
     final uri = Uri.https(host, '/post.json', params);
-    final http.Response response;
+    final http.Response? response;
     try {
-      response = await _client.get(
-        uri,
-        headers: {
-          'Accept': 'application/json',
-          'User-Agent': 'hako/0.1 (personal anime archive)',
-        },
-      ).timeout(boundedHttpTimeout);
+      response = await sendRequest(
+        _client,
+        generation,
+        (abort) => http.AbortableRequest('GET', uri, abortTrigger: abort)
+          ..headers.addAll(const {
+            'Accept': 'application/json',
+            'User-Agent': 'hako/0.1 (personal anime archive)',
+          }),
+      );
     } on TimeoutException {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         'Sakugabooru 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         'Sakugabooru 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
+    }
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
 
     if (response.statusCode != 200) {
@@ -100,6 +116,7 @@ class SakugabooruFeedSource extends FeedSource {
         host: host,
         tagTypes: decoded.tagTypes,
       );
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       final nextCursor = decoded.posts.length >= limit ? '${page + 1}' : null;
       return FeedPage(items: items, nextCursor: nextCursor);
     } on FeedSourceException {

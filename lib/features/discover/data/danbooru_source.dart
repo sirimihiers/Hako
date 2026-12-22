@@ -3,12 +3,12 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-import '../../../shared/bounded_http.dart';
 import '../../../shared/media_headers.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
 import 'feed_source.dart';
+import 'managed_http_feed_source.dart';
 
 const _videoExts = {'mp4', 'webm', 'mov', 'm4v'};
 const _imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
@@ -42,7 +42,7 @@ enum DanbooruTagSort {
 /// Danbooru 适配器：二次元插画与动图视频站，使用公开 `/posts.json` 接口。
 ///
 /// 免登录读取（匿名查询最多支持 2 个标签），原生支持 mp4/webm 视频、完整标签与四级分级。
-class DanbooruFeedSource extends FeedSource {
+class DanbooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   DanbooruFeedSource({
     this.tags = '',
     this.limit = 25,
@@ -50,21 +50,29 @@ class DanbooruFeedSource extends FeedSource {
     http.Client? client,
     DanbooruTagSort? searchOrder,
   })  : searchOrder = DanbooruTagSort.supportsTags(tags) ? searchOrder : null,
-        _client = client ?? http.Client();
+        _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   /// 可选搜索标签（空格分隔）；留空返回最新作品。
   final String tags;
   final int limit;
   final String host;
   final http.Client _client;
+  final bool _ownsClient;
   final DanbooruTagSort? searchOrder;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsClient) _client.close();
+  }
 
   DanbooruFeedSource withSearchOrder(DanbooruTagSort sort) =>
       DanbooruFeedSource(
         tags: tags,
         limit: limit,
         host: host,
-        client: _client,
+        // 自建客户端由派生实例各自持有独立生命周期；仅外部注入客户端共享。
+        client: _ownsClient ? null : _client,
         searchOrder: sort,
       );
 
@@ -88,6 +96,8 @@ class DanbooruFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
+    final generation = beginRequest();
     final page = int.tryParse(cursor ?? '') ?? 1;
     final query = searchOrder == null
         ? tags.trim()
@@ -98,25 +108,32 @@ class DanbooruFeedSource extends FeedSource {
       if (query.isNotEmpty) 'tags': query,
     };
     final uri = Uri.https(host, '/posts.json', params);
-    final http.Response response;
+    final http.Response? response;
     try {
-      response = await _client.get(
-        uri,
-        headers: const {
-          'Accept': 'application/json',
-          'User-Agent': hakoUserAgent,
-        },
-      ).timeout(boundedHttpTimeout);
+      response = await sendRequest(
+        _client,
+        generation,
+        (abort) => http.AbortableRequest('GET', uri, abortTrigger: abort)
+          ..headers.addAll(const {
+            'Accept': 'application/json',
+            'User-Agent': hakoUserAgent,
+          }),
+      );
     } on TimeoutException {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         'Danbooru 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         'Danbooru 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
+    }
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
 
     if (response.statusCode != 200) {
@@ -136,6 +153,7 @@ class DanbooruFeedSource extends FeedSource {
       }
 
       final items = parseDanbooruPosts(decoded, host: host);
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       final nextCursor = decoded.length >= limit ? '${page + 1}' : null;
       return FeedPage(items: items, nextCursor: nextCursor);
     } on FeedSourceException {

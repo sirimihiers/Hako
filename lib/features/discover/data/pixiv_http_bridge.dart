@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../../../shared/bounded_http.dart';
 import '../../../shared/media_headers.dart';
 
 /// 排行榜的 `format=json` 在移动端 UA 下仍会返回 HTML。
@@ -61,17 +63,40 @@ class PixivHttpBridge {
   /// 当前是否走原生 WebView 通道（用于界面提示和测试断言）。
   bool get usesWebView => _webViewFetch != null;
 
+  static const int _maxBridgeResponseBytes = 16 * 1024 * 1024;
+
   Future<PixivHttpResponse> get(
     String path, {
     String cookie = '',
     String referer = pixivWebReferer,
+    bool Function()? stillNeeded,
+    Future<void>? abortTrigger,
   }) async {
     final uri = _resolve(path);
+    var externallyAborted = false;
+    final localAbort = Completer<void>();
+    if (abortTrigger != null) {
+      unawaited(abortTrigger.then((_) {
+        externallyAborted = true;
+        if (!localAbort.isCompleted) localAbort.complete();
+      }));
+    }
+    bool active() => !externallyAborted && (stillNeeded?.call() ?? true);
+    if (!active()) throw http.RequestAbortedException(uri);
+
     final webFetch = _webViewFetch;
     if (webFetch != null) {
       try {
-        final result =
-            await webFetch(uri.toString()).timeout(const Duration(seconds: 25));
+        final pendingWeb =
+            webFetch(uri.toString()).timeout(const Duration(seconds: 25));
+        unawaited(pendingWeb.then<void>((_) {}, onError: (Object _) {}));
+        final result = await Future.any<PixivHttpResponse?>([
+          pendingWeb,
+          localAbort.future.then<PixivHttpResponse?>((_) => null),
+        ]);
+        if (result == null || !active()) {
+          throw http.RequestAbortedException(uri);
+        }
         if (result.isOk || result.isAuthFailure) {
           return PixivHttpResponse(
             statusCode: result.statusCode,
@@ -79,24 +104,58 @@ class PixivHttpBridge {
             viaWebView: true,
           );
         }
+      } on http.RequestAbortedException {
+        rethrow;
       } catch (_) {
         // WebView 未挂载、页面没加载出来或平台不支持时，走下面的 http 回退。
       }
     }
+    // 取消或外层超时后绝不因迟到的 WebView 失败而启动带 Cookie 的 HTTP 回退请求。
+    if (!active()) throw http.RequestAbortedException(uri);
 
-    final response = await _client.get(
-      uri,
-      headers: {
-        'Accept': 'application/json',
-        'User-Agent': pixivApiUserAgent,
-        'Referer': referer,
-        if (cookie.trim().isNotEmpty) 'Cookie': cookie.trim(),
-      },
-    ).timeout(const Duration(seconds: 25));
+    final request =
+        http.AbortableRequest('GET', uri, abortTrigger: localAbort.future)
+          ..headers.addAll({
+            'Accept': 'application/json',
+            'User-Agent': pixivApiUserAgent,
+            'Referer': referer,
+            if (cookie.trim().isNotEmpty) 'Cookie': cookie.trim(),
+          });
+    final http.StreamedResponse streamed;
+    try {
+      streamed = await sendWithTimeout(
+        _client,
+        request,
+        timeout: const Duration(seconds: 25),
+      );
+    } on TimeoutException {
+      if (!localAbort.isCompleted) localAbort.complete();
+      if (!active()) throw http.RequestAbortedException(uri);
+      rethrow;
+    }
+    if (!active()) {
+      if (!localAbort.isCompleted) localAbort.complete();
+      discardHttpResponse(streamed);
+      throw http.RequestAbortedException(uri);
+    }
+    final List<int> bodyBytes;
+    try {
+      bodyBytes = await readBoundedHttpBytes(
+        streamed,
+        maxBytes: _maxBridgeResponseBytes,
+        chunkTimeout: const Duration(seconds: 25),
+        cancelTrigger: localAbort.future,
+      );
+    } catch (_) {
+      if (!localAbort.isCompleted) localAbort.complete();
+      if (!active()) throw http.RequestAbortedException(uri);
+      rethrow;
+    }
+    if (!active()) throw http.RequestAbortedException(uri);
 
     return PixivHttpResponse(
-      statusCode: response.statusCode,
-      body: utf8.decode(response.bodyBytes),
+      statusCode: streamed.statusCode,
+      body: utf8.decode(bodyBytes),
     );
   }
 
@@ -112,4 +171,7 @@ class PixivHttpBridge {
   void close() {
     if (_ownsClient) _client.close();
   }
+
+  /// 释放桥接持有的自有客户端；外部注入的 [client] 不会关闭。
+  void dispose() => close();
 }

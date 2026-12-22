@@ -3,10 +3,10 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
-import '../../../shared/bounded_http.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'feed_source.dart';
+import 'managed_http_feed_source.dart';
 import 'metadata_url.dart';
 
 /// DeviantArt 适配器：读取一个标签下的公开作品，使用官方 API 的 client credentials 授权。
@@ -17,23 +17,30 @@ import 'metadata_url.dart';
 ///   flutter run --dart-define=DEVIANTART_CLIENT_ID=xxx --dart-define=DEVIANTART_CLIENT_SECRET=yyy
 ///
 /// 没有传入凭据时，这个来源会报 notConfigured，发现页会提示去配置。
-class DeviantArtFeedSource extends FeedSource {
+class DeviantArtFeedSource extends FeedSource with ManagedHttpFeedSource {
   DeviantArtFeedSource({
     required this.tag,
     http.Client? client,
     this.clientId = const String.fromEnvironment('DEVIANTART_CLIENT_ID'),
     this.clientSecret =
         const String.fromEnvironment('DEVIANTART_CLIENT_SECRET'),
-  }) : _client = client ?? http.Client();
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   /// 要浏览的标签，例如 `anime`。每个标签是一个来源。
   final String tag;
   final String clientId;
   final String clientSecret;
   final http.Client _client;
+  final bool _ownsClient;
 
   String? _accessToken;
   DateTime _tokenExpiresAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsClient) _client.close();
+  }
 
   @override
   SourceId get id => SourceId.deviantArt;
@@ -53,6 +60,8 @@ class DeviantArtFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
+    final generation = beginRequest();
     if (clientId.isEmpty || clientSecret.isEmpty) {
       throw const FeedSourceException(
         '还没有配置 DeviantArt API 凭据',
@@ -60,7 +69,10 @@ class DeviantArtFeedSource extends FeedSource {
       );
     }
 
-    final token = await _token();
+    final token = await _token(generation);
+    if (token == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
+    }
     final offset = int.tryParse(cursor ?? '') ?? 0;
     final uri = Uri.https('www.deviantart.com', '/api/v1/oauth2/browse/tags', {
       'tag': tag,
@@ -68,22 +80,29 @@ class DeviantArtFeedSource extends FeedSource {
       'limit': '24',
       'mature_content': 'false',
     });
-    final http.Response response;
+    final http.Response? response;
     try {
-      response = await _client.get(
-        uri,
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(boundedHttpTimeout);
+      response = await sendRequest(
+        _client,
+        generation,
+        (abort) => http.AbortableRequest('GET', uri, abortTrigger: abort)
+          ..headers['Authorization'] = 'Bearer $token',
+      );
     } on TimeoutException {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         'DeviantArt 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         'DeviantArt 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
+    }
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
     if (response.statusCode == 401) {
       // 令牌失效，下次请求会重新授权。
@@ -106,6 +125,7 @@ class DeviantArtFeedSource extends FeedSource {
       }
       final hasMore = decoded['has_more'] == true;
       final nextOffset = (decoded['next_offset'] as num?)?.toInt();
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       return FeedPage(
         items: parseBrowseResults(decoded, tag: tag),
         nextCursor: hasMore && nextOffset != null ? '$nextOffset' : null,
@@ -126,33 +146,41 @@ class DeviantArtFeedSource extends FeedSource {
   }
 
   /// 取得访问令牌；有效期内重复使用，不重复授权。
-  Future<String> _token() async {
+  Future<String?> _token(int generation) async {
     final cached = _accessToken;
     if (cached != null && DateTime.now().isBefore(_tokenExpiresAt)) {
       return cached;
     }
 
-    final http.Response response;
+    final http.Response? response;
     try {
-      response = await _client.post(
-        Uri.https('www.deviantart.com', '/oauth2/token'),
-        body: {
-          'grant_type': 'client_credentials',
-          'client_id': clientId,
-          'client_secret': clientSecret,
-        },
-      ).timeout(boundedHttpTimeout);
+      response = await sendRequest(
+        _client,
+        generation,
+        (abort) => http.AbortableRequest(
+          'POST',
+          Uri.https('www.deviantart.com', '/oauth2/token'),
+          abortTrigger: abort,
+        )..bodyFields = {
+            'grant_type': 'client_credentials',
+            'client_id': clientId,
+            'client_secret': clientSecret,
+          },
+      );
     } on TimeoutException {
+      if (!isRequestCurrent(generation)) return null;
       throw const FeedSourceException(
         'DeviantArt 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!isRequestCurrent(generation)) return null;
       throw const FeedSourceException(
         'DeviantArt 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
+    if (response == null || !isRequestCurrent(generation)) return null;
     if (response.statusCode != 200) {
       throw FeedSourceException(
         'DeviantArt 授权失败（${response.statusCode}），请检查 API 凭据',
@@ -175,6 +203,7 @@ class DeviantArtFeedSource extends FeedSource {
           failureKind: FeedFailureKind.parseError,
         );
       }
+      if (!isRequestCurrent(generation)) return null;
       final lifetime = (decoded['expires_in'] as num?)?.toInt() ?? 3600;
       _accessToken = token;
       // 提前 60 秒过期，避免用到刚好失效的令牌。

@@ -9,6 +9,7 @@ import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'artist_feed_sources.dart' show extractCookieValue;
 import 'feed_source.dart';
+import 'managed_http_feed_source.dart';
 import 'metadata_url.dart';
 import 'pixiv_http_bridge.dart';
 import 'pixiv_original_resolver.dart' show pixivOriginalUrl;
@@ -104,7 +105,7 @@ FeedSourceException pixivResponseFailure(
 
 /// Pixiv 排行榜：`ranking.php?format=json`，支持今日榜 / 本周榜，
 /// 可选择同时拉取对应的 R-18 榜（条目会被标记为成人内容，默认被顶栏 NSFW 隐藏）。
-class PixivRankingFeedSource extends FeedSource {
+class PixivRankingFeedSource extends FeedSource with ManagedHttpFeedSource {
   PixivRankingFeedSource({
     this.mode = PixivRankingMode.daily,
     this.includeR18 = false,
@@ -112,13 +113,20 @@ class PixivRankingFeedSource extends FeedSource {
     this.limit = 50,
     http.Client? client,
     PixivHttpBridge? bridge,
-  }) : _bridge = _createBridge(client, bridge);
+  })  : _ownsBridge = bridge == null,
+        _bridge = _createBridge(client, bridge);
 
   final PixivRankingMode mode;
   final bool includeR18;
   final String pixivCookie;
   final int limit;
   final PixivHttpBridge _bridge;
+  final bool _ownsBridge;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsBridge) _bridge.dispose();
+  }
 
   @override
   SourceId get id => SourceId.custom;
@@ -143,6 +151,8 @@ class PixivRankingFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
+    final generation = beginRequest();
     final page = int.tryParse(cursor ?? '') ?? 1;
     final items = <FeedItem>[];
     var hasNext = false;
@@ -150,15 +160,21 @@ class PixivRankingFeedSource extends FeedSource {
 
     final modes = <String>[mode.apiMode, if (includeR18) mode.r18ApiMode];
     for (final apiMode in modes) {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       try {
-        final parsed = await _fetchMode(apiMode, page);
+        final parsed = await _fetchMode(apiMode, page, generation);
+        if (parsed == null || !isRequestCurrent(generation)) {
+          return const FeedPage(items: []);
+        }
         items.addAll(parsed.items);
         if (parsed.items.length >= limit) hasNext = true;
       } on FeedSourceException catch (error) {
+        if (!isRequestCurrent(generation)) return const FeedPage(items: []);
         firstError ??= error;
       }
     }
 
+    if (!isRequestCurrent(generation)) return const FeedPage(items: []);
     if (items.isEmpty && firstError != null) throw firstError;
     return FeedPage(
       items: _dedupe(items),
@@ -166,10 +182,15 @@ class PixivRankingFeedSource extends FeedSource {
     );
   }
 
-  Future<PixivParsedPage> _fetchMode(String apiMode, int page) async {
+  Future<PixivParsedPage?> _fetchMode(
+    String apiMode,
+    int page,
+    int generation,
+  ) async {
     final path = '/ranking.php'
         '?mode=$apiMode&content=illust&format=json&p=$page';
-    final response = await _request(path);
+    final response = await _request(path, generation);
+    if (response == null || !isRequestCurrent(generation)) return null;
     return _parseWithGuard(() {
       final decoded = _decodeMap(response.body);
       final items = parsePixivRankingJson(
@@ -180,42 +201,64 @@ class PixivRankingFeedSource extends FeedSource {
     });
   }
 
-  Future<PixivHttpResponse> _request(String path) async {
-    final PixivHttpResponse response;
-    try {
-      response = await _bridge
-          .get(path, cookie: pixivCookie)
-          .timeout(boundedHttpTimeout);
-    } on TimeoutException {
-      throw const FeedSourceException(
-        '连接 Pixiv 排行榜超时，请稍后重试。',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } catch (_) {
-      throw const FeedSourceException(
-        '连接 Pixiv 排行榜失败，请检查网络后重试。',
-        failureKind: FeedFailureKind.network,
-      );
-    }
-    if (!response.isOk) {
-      throw pixivResponseFailure(response, label: 'Pixiv 排行榜');
-    }
-    return response;
+  Future<PixivHttpResponse?> _request(String path, int generation) {
+    return trackAbort((abort) async {
+      final PixivHttpResponse response;
+      try {
+        response = await _bridge
+            .get(
+              path,
+              cookie: pixivCookie,
+              stillNeeded: () => isRequestCurrent(generation),
+              abortTrigger: abort.future,
+            )
+            .timeout(boundedHttpTimeout);
+      } on http.RequestAbortedException {
+        return null;
+      } on TimeoutException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 排行榜超时，请稍后重试。',
+          failureKind: FeedFailureKind.timeout,
+        );
+      } catch (_) {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 排行榜失败，请检查网络后重试。',
+          failureKind: FeedFailureKind.network,
+        );
+      }
+      if (!isRequestCurrent(generation)) return null;
+      if (!response.isOk) {
+        throw pixivResponseFailure(response, label: 'Pixiv 排行榜');
+      }
+      return response;
+    });
   }
 }
 
 /// Pixiv 已关注画师的最新动态：`/ajax/follow_latest/illust`，支持分页。
-class PixivFollowLatestFeedSource extends FeedSource {
+class PixivFollowLatestFeedSource extends FeedSource
+    with ManagedHttpFeedSource {
   PixivFollowLatestFeedSource({
     required this.pixivCookie,
     this.pageSize = 30,
     http.Client? client,
     PixivHttpBridge? bridge,
-  }) : _bridge = _createBridge(client, bridge);
+  })  : _ownsBridge = bridge == null,
+        _bridge = _createBridge(client, bridge);
 
   final String pixivCookie;
   final int pageSize;
   final PixivHttpBridge _bridge;
+  final bool _ownsBridge;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsBridge) _bridge.dispose();
+  }
 
   @override
   SourceId get id => SourceId.custom;
@@ -240,6 +283,8 @@ class PixivFollowLatestFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
+    final generation = beginRequest();
     if (!_hasSession) {
       throw const FeedSourceException(
         'Pixiv 关注动态需要先在内置网页登录 Pixiv 并同步登录态。',
@@ -249,21 +294,36 @@ class PixivFollowLatestFeedSource extends FeedSource {
     final page = int.tryParse(cursor ?? '') ?? 1;
     final path = '/ajax/follow_latest/illust'
         '?p=$page&mode=all&lang=zh';
-    final PixivHttpResponse response;
-    try {
-      response = await _bridge
-          .get(path, cookie: pixivCookie)
-          .timeout(boundedHttpTimeout);
-    } on TimeoutException {
-      throw const FeedSourceException(
-        '连接 Pixiv 关注动态超时，请稍后重试。',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } catch (_) {
-      throw const FeedSourceException(
-        '连接 Pixiv 关注动态失败，请检查网络后重试。',
-        failureKind: FeedFailureKind.network,
-      );
+    final PixivHttpResponse? response = await trackAbort((abort) async {
+      try {
+        return await _bridge
+            .get(
+              path,
+              cookie: pixivCookie,
+              stillNeeded: () => isRequestCurrent(generation),
+              abortTrigger: abort.future,
+            )
+            .timeout(boundedHttpTimeout);
+      } on http.RequestAbortedException {
+        return null;
+      } on TimeoutException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 关注动态超时，请稍后重试。',
+          failureKind: FeedFailureKind.timeout,
+        );
+      } catch (_) {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 关注动态失败，请检查网络后重试。',
+          failureKind: FeedFailureKind.network,
+        );
+      }
+    });
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
     if (!response.isOk) {
       throw pixivResponseFailure(response, label: 'Pixiv 关注动态');
@@ -272,6 +332,7 @@ class PixivFollowLatestFeedSource extends FeedSource {
     final parsed = _parseWithGuard(
       () => parsePixivFollowLatestJson(_decodeMap(response.body)),
     );
+    if (!isRequestCurrent(generation)) return const FeedPage(items: []);
     final hasNext =
         parsed.hasNext ?? (parsed.items.length >= pageSize && page < 50);
     return FeedPage(
@@ -282,15 +343,22 @@ class PixivFollowLatestFeedSource extends FeedSource {
 }
 
 /// Pixiv 首页推荐 / 热门插画：`/ajax/top/illust?mode=all`。
-class PixivTopFeedSource extends FeedSource {
+class PixivTopFeedSource extends FeedSource with ManagedHttpFeedSource {
   PixivTopFeedSource({
     this.pixivCookie = '',
     http.Client? client,
     PixivHttpBridge? bridge,
-  }) : _bridge = _createBridge(client, bridge);
+  })  : _ownsBridge = bridge == null,
+        _bridge = _createBridge(client, bridge);
 
   final String pixivCookie;
   final PixivHttpBridge _bridge;
+  final bool _ownsBridge;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsBridge) _bridge.dispose();
+  }
 
   @override
   SourceId get id => SourceId.custom;
@@ -313,51 +381,73 @@ class PixivTopFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
     if (cursor != null && cursor.isNotEmpty) {
       return const FeedPage(items: []);
     }
-    final PixivHttpResponse response;
-    try {
-      response = await _bridge
-          .get(
-            '/ajax/top/illust?mode=all&lang=zh',
-            cookie: pixivCookie,
-          )
-          .timeout(boundedHttpTimeout);
-    } on TimeoutException {
-      throw const FeedSourceException(
-        '连接 Pixiv 热门推荐超时，请稍后重试。',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } catch (_) {
-      throw const FeedSourceException(
-        '连接 Pixiv 热门推荐失败，请检查网络后重试。',
-        failureKind: FeedFailureKind.network,
-      );
+    final generation = beginRequest();
+    final PixivHttpResponse? response = await trackAbort((abort) async {
+      try {
+        return await _bridge
+            .get(
+              '/ajax/top/illust?mode=all&lang=zh',
+              cookie: pixivCookie,
+              stillNeeded: () => isRequestCurrent(generation),
+              abortTrigger: abort.future,
+            )
+            .timeout(boundedHttpTimeout);
+      } on http.RequestAbortedException {
+        return null;
+      } on TimeoutException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 热门推荐超时，请稍后重试。',
+          failureKind: FeedFailureKind.timeout,
+        );
+      } catch (_) {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 热门推荐失败，请检查网络后重试。',
+          failureKind: FeedFailureKind.network,
+        );
+      }
+    });
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
     if (!response.isOk) {
       throw pixivResponseFailure(response, label: 'Pixiv 热门推荐');
     }
     final items =
         _parseWithGuard(() => parsePixivTopJson(_decodeMap(response.body)));
+    if (!isRequestCurrent(generation)) return const FeedPage(items: []);
     return FeedPage(items: _dedupe(items));
   }
 }
 
 /// Pixiv 在线标签搜索：`/ajax/search/artworks/<word>`，按最新排序，支持分页。
-class PixivTagSearchFeedSource extends FeedSource {
+class PixivTagSearchFeedSource extends FeedSource with ManagedHttpFeedSource {
   PixivTagSearchFeedSource({
     required this.word,
     required this.pixivCookie,
     this.pageSize = 30,
     http.Client? client,
     PixivHttpBridge? bridge,
-  }) : _bridge = _createBridge(client, bridge);
+  })  : _ownsBridge = bridge == null,
+        _bridge = _createBridge(client, bridge);
 
   final String word;
   final String pixivCookie;
   final int pageSize;
   final PixivHttpBridge _bridge;
+  final bool _ownsBridge;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsBridge) _bridge.dispose();
+  }
 
   @override
   SourceId get id => SourceId.custom;
@@ -384,8 +474,10 @@ class PixivTagSearchFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
     final query = word.trim();
     if (query.isEmpty) return const FeedPage(items: []);
+    final generation = beginRequest();
     if (!_hasSession) {
       throw const FeedSourceException(
         'Pixiv 标签搜索需要先在内置网页登录 Pixiv 并同步登录态。',
@@ -397,21 +489,36 @@ class PixivTagSearchFeedSource extends FeedSource {
     final encoded = Uri.encodeComponent(query);
     final path = '/ajax/search/artworks/$encoded'
         '?word=$encoded&order=date_d&mode=all&p=$page&s_mode=s_tag_full&lang=zh';
-    final PixivHttpResponse response;
-    try {
-      response = await _bridge
-          .get(path, cookie: pixivCookie)
-          .timeout(boundedHttpTimeout);
-    } on TimeoutException {
-      throw const FeedSourceException(
-        '连接 Pixiv 标签搜索超时，请稍后重试。',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } catch (_) {
-      throw const FeedSourceException(
-        '连接 Pixiv 标签搜索失败，请检查网络后重试。',
-        failureKind: FeedFailureKind.network,
-      );
+    final PixivHttpResponse? response = await trackAbort((abort) async {
+      try {
+        return await _bridge
+            .get(
+              path,
+              cookie: pixivCookie,
+              stillNeeded: () => isRequestCurrent(generation),
+              abortTrigger: abort.future,
+            )
+            .timeout(boundedHttpTimeout);
+      } on http.RequestAbortedException {
+        return null;
+      } on TimeoutException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 标签搜索超时，请稍后重试。',
+          failureKind: FeedFailureKind.timeout,
+        );
+      } catch (_) {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 Pixiv 标签搜索失败，请检查网络后重试。',
+          failureKind: FeedFailureKind.network,
+        );
+      }
+    });
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
     if (!response.isOk) {
       throw pixivResponseFailure(response, label: 'Pixiv 标签搜索');
@@ -420,6 +527,7 @@ class PixivTagSearchFeedSource extends FeedSource {
     final parsed = _parseWithGuard(
       () => parsePixivTagSearchJson(_decodeMap(response.body)),
     );
+    if (!isRequestCurrent(generation)) return const FeedPage(items: []);
     final hasNext =
         parsed.hasNext ?? (parsed.items.length >= pageSize && page < 50);
     return FeedPage(

@@ -372,6 +372,101 @@ void main() {
       );
       expect(requested, hasLength(4));
     });
+
+    test('dispose 释放自有 client、不关闭注入 client 且释放后不再请求', () async {
+      final fake = _ArtistCloseTrackingHttpClient();
+      await HttpOverrides.runZoned(() async {
+        final source = XArtistFeedSource(artist: artist);
+        source.dispose();
+        source.dispose();
+      }, createHttpClient: (_) => fake);
+      expect(fake.closed, isTrue);
+
+      final injected = _ArtistTrackingClient(
+        (_) async => http.Response('<rss><channel></channel></rss>', 200),
+      );
+      final source = XArtistFeedSource(
+        artist: artist,
+        mirrorHost: 'nitter.example',
+        client: injected,
+      );
+      source.dispose();
+      source.dispose();
+      expect(injected.closed, isFalse);
+      final page = await source.fetchPage();
+      expect(page.items, isEmpty);
+      expect(injected.requests, 0);
+    });
+
+    test('取消在途镜像请求返回空页，随后仍可正常拉取', () async {
+      const rss = '''
+<rss version="2.0"><channel>
+  <item>
+    <title>Cancel fixture</title>
+    <link>https://x.com/alice_art/status/303</link>
+    <guid>303</guid>
+    <pubDate>2026-12-09T10:00:00Z</pubDate>
+    <description><![CDATA[<img src="https://pbs.twimg.com/media/cancel.jpg" />]]></description>
+  </item>
+</channel></rss>
+''';
+      final started = Completer<void>();
+      final release = Completer<http.Response>();
+      var calls = 0;
+      final client = MockClient((req) async {
+        calls++;
+        if (calls == 1) {
+          if (!started.isCompleted) started.complete();
+          return release.future;
+        }
+        return http.Response(rss, 200);
+      });
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: artist,
+        mirrorHost: 'nitter.example',
+        client: client,
+      );
+
+      final pending = source.fetchPage();
+      await started.future;
+      source.cancelActiveRequests();
+      release.complete(http.Response(rss, 200));
+      final cancelled = await pending;
+      expect(cancelled.items, isEmpty);
+
+      final page = await source.fetchPage();
+      expect(page.items, hasLength(1));
+    });
+
+    test('取消在途会话请求返回空页且不回退镜像', () async {
+      final started = Completer<void>();
+      final release = Completer<http.Response>();
+      final hosts = <String>[];
+      final client = MockClient((req) async {
+        hosts.add(req.url.host);
+        if (hosts.length == 1) {
+          if (!started.isCompleted) started.complete();
+          return release.future;
+        }
+        return http.Response('[]', 200);
+      });
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: artist,
+        xCookie: 'auth_token=abc; ct0=token123',
+        mirrorHost: 'rsshub.local',
+        client: client,
+      );
+
+      final pending = source.fetchPage();
+      await started.future;
+      source.cancelActiveRequests();
+      release.complete(http.Response('[]', 200));
+      final cancelled = await pending;
+      expect(cancelled.items, isEmpty);
+      expect(hosts, ['x.com']);
+    });
   });
 
   group('PixivArtistFeedSource', () {
@@ -489,6 +584,152 @@ void main() {
       expect(fetchedUrls.last, contains('/ajax/user/42/profile/illusts'));
       expect(page.items, hasLength(1));
       expect(page.items.first.title, 'WebView 作品');
+    });
+
+    test('dispose 释放自有 bridge/client、不关闭注入资源且释放后不再请求', () async {
+      final fake = _ArtistCloseTrackingHttpClient();
+      await HttpOverrides.runZoned(() async {
+        final source = PixivArtistFeedSource(
+          artist: artist,
+          pixivCookie: 'PHPSESSID=sess_xyz',
+        );
+        source.dispose();
+        source.dispose();
+      }, createHttpClient: (_) => fake);
+      expect(fake.closed, isTrue);
+
+      final injected = _ArtistTrackingClient(
+        (_) async => http.Response('{"body":{"illusts":{}}}', 200),
+      );
+      final withClient = PixivArtistFeedSource(
+        artist: artist,
+        pixivCookie: 'PHPSESSID=sess_xyz',
+        client: injected,
+      );
+      withClient.dispose();
+      withClient.dispose();
+      expect(injected.closed, isFalse);
+      final page = await withClient.fetchPage();
+      expect(page.items, isEmpty);
+      expect(injected.requests, 0);
+
+      final bridgeClient = _ArtistTrackingClient(
+        (_) async => http.Response('{"body":{"illusts":{}}}', 200),
+      );
+      final bridge = PixivHttpBridge(client: bridgeClient);
+      final withBridge = PixivArtistFeedSource(
+        artist: artist,
+        pixivCookie: 'PHPSESSID=sess_xyz',
+        bridge: bridge,
+      );
+      withBridge.dispose();
+      withBridge.dispose();
+      bridge.dispose();
+      expect(bridgeClient.closed, isFalse);
+      final bridgePage = await withBridge.fetchPage();
+      expect(bridgePage.items, isEmpty);
+      expect(bridgeClient.requests, 0);
+    });
+
+    test('取消在途请求返回空页，随后仍可正常拉取', () async {
+      final started = Completer<void>();
+      final release = Completer<http.Response>();
+      var profileCalls = 0;
+      final client = MockClient((req) async {
+        if (req.url.path.endsWith('/profile/all')) {
+          profileCalls++;
+          if (profileCalls == 1) {
+            if (!started.isCompleted) started.complete();
+            return release.future;
+          }
+          return http.Response(
+            jsonEncode({
+              'body': {
+                'illusts': {'1001': null},
+              },
+            }),
+            200,
+          );
+        }
+        return http.Response(
+          jsonEncode({
+            'body': {
+              'works': {
+                '1001': {
+                  'id': '1001',
+                  'title': '恢复作品',
+                  'userName': '画师A',
+                  'url': 'https://i.pximg.net/img-master/1001.jpg',
+                  'tags': ['original'],
+                  'xRestrict': 0,
+                },
+              },
+            },
+          }),
+          200,
+          headers: const {'content-type': 'application/json; charset=utf-8'},
+        );
+      });
+      addTearDown(client.close);
+      final source = PixivArtistFeedSource(
+        artist: artist,
+        pixivCookie: 'PHPSESSID=sess_xyz',
+        client: client,
+      );
+
+      final pending = source.fetchPage();
+      await started.future;
+      source.cancelActiveRequests();
+      release.complete(
+        http.Response(
+          jsonEncode({
+            'body': {
+              'illusts': {'1001': null},
+            },
+          }),
+          200,
+        ),
+      );
+      final cancelled = await pending;
+      expect(cancelled.items, isEmpty);
+
+      final page = await source.fetchPage();
+      expect(page.items, hasLength(1));
+    });
+
+    test('取消后迟到的网络异常被静默丢弃，当前活跃请求的真实错误仍正常抛出', () async {
+      final started = Completer<void>();
+      final release = Completer<http.Response>();
+      var calls = 0;
+      final client = MockClient((req) async {
+        calls++;
+        if (calls == 1) {
+          if (!started.isCompleted) started.complete();
+          return release.future;
+        }
+        throw http.ClientException('active network failure');
+      });
+      addTearDown(client.close);
+      final source = PixivArtistFeedSource(
+        artist: artist,
+        pixivCookie: 'PHPSESSID=sess_xyz',
+        client: client,
+      );
+
+      final pending = source.fetchPage();
+      await started.future;
+      source.cancelActiveRequests();
+      release.completeError(http.ClientException('stale late error'));
+      final cancelled = await pending;
+      expect(cancelled.items, isEmpty);
+
+      await expectLater(
+        source.fetchPage(),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((e) => e.kind, 'kind', FeedFailureKind.network),
+        ),
+      );
     });
   });
 
@@ -684,4 +925,41 @@ void main() {
       expect(cancelled, isTrue);
     });
   });
+}
+
+class _ArtistTrackingClient extends http.BaseClient {
+  _ArtistTrackingClient(this._handler);
+
+  final Future<http.Response> Function(http.BaseRequest request) _handler;
+  int requests = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests++;
+    final response = await _handler(request);
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      contentLength: response.bodyBytes.length,
+    );
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+class _ArtistCloseTrackingHttpClient implements HttpClient {
+  bool closed = false;
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

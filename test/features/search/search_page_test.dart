@@ -2373,6 +2373,9 @@ class _SearchStubHttpRequest implements HttpClientRequest {
   Future<void> addStream(Stream<List<int>> stream) async {}
 
   @override
+  void abort([Object? exception, StackTrace? stackTrace]) {}
+
+  @override
   Future<HttpClientResponse> close() async {
     final (status, body) = await handler(uri);
     return _SearchStubHttpResponse(status, body);

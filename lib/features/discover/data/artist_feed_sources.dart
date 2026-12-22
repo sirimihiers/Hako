@@ -9,6 +9,7 @@ import '../model/source_capabilities.dart';
 import 'artist_profile_parser.dart';
 import 'content_rules.dart';
 import 'feed_source.dart';
+import 'managed_http_feed_source.dart';
 import 'metadata_url.dart';
 import 'pixiv_feed_sources.dart'
     show parsePixivIllustMap, pixivResponseFailure, pixivUserId;
@@ -82,18 +83,25 @@ String? extractCookieValue(String cookieHeader, String key) {
 ///
 /// 两者都配置时优先尝试已同步的 X 登录态（失败自动回退到镜像 RSS）；
 /// 仅配置镜像时直接拉取 RSS/Atom；两者均未配置时给出可操作的配置提示。
-class XArtistFeedSource extends FeedSource {
+class XArtistFeedSource extends FeedSource with ManagedHttpFeedSource {
   XArtistFeedSource({
     required this.artist,
     this.xCookie = '',
     this.mirrorHost = '',
     http.Client? client,
-  }) : _client = client ?? http.Client();
+  })  : _client = client ?? http.Client(),
+        _ownsClient = client == null;
 
   final FollowedArtist artist;
   final String xCookie;
   final String mirrorHost;
   final http.Client _client;
+  final bool _ownsClient;
+
+  @override
+  void closeOwnedResources() {
+    if (_ownsClient) _client.close();
+  }
 
   @override
   SourceId get id => SourceId.custom;
@@ -120,10 +128,12 @@ class XArtistFeedSource extends FeedSource {
 
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
+    if (disposed) return const FeedPage(items: []);
     // 单次分页即可拉取最新一页作者动态。
     if (cursor != null && cursor.isNotEmpty) {
       return const FeedPage(items: []);
     }
+    final generation = beginRequest();
 
     final mirrorUri = _mirrorUri;
     if (!_hasSession && mirrorUri == null) {
@@ -136,169 +146,202 @@ class XArtistFeedSource extends FeedSource {
     FeedSourceException? sessionError;
     if (_hasSession) {
       try {
-        final items = await _fetchViaSession();
+        final items = await _fetchViaSession(generation);
+        if (items == null || !isRequestCurrent(generation)) {
+          return const FeedPage(items: []);
+        }
         return FeedPage(items: items);
       } on FeedSourceException catch (e) {
+        if (!isRequestCurrent(generation)) return const FeedPage(items: []);
         sessionError = e;
       } catch (_) {
+        if (!isRequestCurrent(generation)) return const FeedPage(items: []);
         sessionError = const FeedSourceException('X 会话拉取失败，请稍后重试。');
       }
     }
 
+    if (!isRequestCurrent(generation)) return const FeedPage(items: []);
     if (mirrorUri != null) {
-      return _fetchViaMirror(mirrorUri);
+      return _fetchViaMirror(mirrorUri, generation);
     }
 
     throw sessionError ??
         FeedSourceException('X 画师 @${artist.identifier} 暂时无法读取。');
   }
 
-  Future<List<FeedItem>> _fetchViaSession() async {
-    final ct0 = extractCookieValue(xCookie, 'ct0')!;
-    final initialUri =
-        Uri.https('x.com', '/i/api/1.1/statuses/user_timeline.json', {
-      'screen_name': artist.identifier,
-      'count': '30',
-      'include_entities': 'true',
-      'exclude_replies': 'true',
-      'include_rts': 'false',
-      'tweet_mode': 'extended',
-    });
-    final headers = {
-      'Accept': 'application/json',
-      'Cookie': xCookie,
-      'x-csrf-token': ct0,
-      'x-twitter-auth-type': 'OAuth2Session',
-      'x-twitter-active-user': 'yes',
-      'Referer': artist.profileUrl,
-      'User-Agent': _userAgent,
-    };
-    late final http.StreamedResponse response;
-    late final List<int> bodyBytes;
-    try {
-      var current = initialUri;
-      var redirects = 0;
-      while (true) {
-        final request = http.Request('GET', current)
-          ..followRedirects = false
-          ..headers.addAll(headers);
-        final streamed = await sendWithTimeout(
-          _client,
-          request,
-          timeout: boundedHttpTimeout,
-        );
-        final location = _headerValue(streamed.headers, 'location');
-        if (_isRedirectStatus(streamed.statusCode) &&
-            location != null &&
-            location.isNotEmpty) {
-          discardHttpResponse(streamed);
-          if (++redirects > 3) {
-            throw const FeedSourceException(
-              'X 会话接口重定向次数过多，已拒绝。',
-              failureKind: FeedFailureKind.accessDenied,
-            );
+  Future<List<FeedItem>?> _fetchViaSession(int generation) {
+    return trackAbort((abort) async {
+      final ct0 = extractCookieValue(xCookie, 'ct0')!;
+      final initialUri =
+          Uri.https('x.com', '/i/api/1.1/statuses/user_timeline.json', {
+        'screen_name': artist.identifier,
+        'count': '30',
+        'include_entities': 'true',
+        'exclude_replies': 'true',
+        'include_rts': 'false',
+        'tweet_mode': 'extended',
+      });
+      final headers = {
+        'Accept': 'application/json',
+        'Cookie': xCookie,
+        'x-csrf-token': ct0,
+        'x-twitter-auth-type': 'OAuth2Session',
+        'x-twitter-active-user': 'yes',
+        'Referer': artist.profileUrl,
+        'User-Agent': _userAgent,
+      };
+      late final http.StreamedResponse response;
+      late final List<int> bodyBytes;
+      try {
+        var current = initialUri;
+        var redirects = 0;
+        while (true) {
+          if (!isRequestCurrent(generation)) return null;
+          final request =
+              http.AbortableRequest('GET', current, abortTrigger: abort.future)
+                ..followRedirects = false
+                ..headers.addAll(headers);
+          final streamed = await sendAbortable(
+            _client,
+            generation,
+            abort,
+            request,
+            timeout: boundedHttpTimeout,
+          );
+          if (streamed == null) return null;
+          final location = _headerValue(streamed.headers, 'location');
+          if (_isRedirectStatus(streamed.statusCode) &&
+              location != null &&
+              location.isNotEmpty) {
+            discardHttpResponse(streamed);
+            if (++redirects > 3) {
+              throw const FeedSourceException(
+                'X 会话接口重定向次数过多，已拒绝。',
+                failureKind: FeedFailureKind.accessDenied,
+              );
+            }
+            final next = current.resolve(location);
+            // 仅允许同源 https://x.com；绝不把 Cookie 或 x-csrf-token 发往其他域名。
+            if (!_isSameXOrigin(next, initialUri)) {
+              throw const FeedSourceException(
+                'X 会话接口发生跨域跳转，已拒绝。',
+                failureKind: FeedFailureKind.accessDenied,
+              );
+            }
+            current = next;
+            continue;
           }
-          final next = current.resolve(location);
-          // 仅允许同源 https://x.com；绝不把 Cookie 或 x-csrf-token 发往其他域名。
-          if (!_isSameXOrigin(next, initialUri)) {
-            throw const FeedSourceException(
-              'X 会话接口发生跨域跳转，已拒绝。',
-              failureKind: FeedFailureKind.accessDenied,
-            );
-          }
-          current = next;
-          continue;
+          response = streamed;
+          break;
         }
-        response = streamed;
-        break;
-      }
 
-      if (response.statusCode == 401 || response.statusCode == 403) {
-        discardHttpResponse(response);
-        throw FeedSourceException(
-          'X 登录态已失效，请在内置网页重新登录并同步。',
-          httpStatus: response.statusCode,
-          failureKind: response.statusCode == 401
-              ? FeedFailureKind.authExpired
-              : FeedFailureKind.accessDenied,
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          discardHttpResponse(response);
+          throw FeedSourceException(
+            'X 登录态已失效，请在内置网页重新登录并同步。',
+            httpStatus: response.statusCode,
+            failureKind: response.statusCode == 401
+                ? FeedFailureKind.authExpired
+                : FeedFailureKind.accessDenied,
+          );
+        }
+        if (response.statusCode != 200) {
+          final status = response.statusCode;
+          discardHttpResponse(response);
+          throw FeedSourceException(
+            'X 接口返回 HTTP $status',
+            httpStatus: status,
+          );
+        }
+        bodyBytes = await readBoundedHttpBytes(
+          response,
+          maxBytes: 4 * 1024 * 1024,
+          chunkTimeout: boundedHttpTimeout,
+          cancelTrigger: abort.future,
+        );
+      } on http.RequestAbortedException {
+        return null;
+      } on HttpBodyTooLargeException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          'X 接口响应超过大小限制，已取消读取。',
+          failureKind: FeedFailureKind.parseError,
+        );
+      } on TimeoutException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 X 会话接口超时，请稍后重试。',
+          failureKind: FeedFailureKind.timeout,
+        );
+      } on FeedSourceException {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        rethrow;
+      } catch (_) {
+        if (!abort.isCompleted) abort.complete();
+        if (!isRequestCurrent(generation)) return null;
+        throw const FeedSourceException(
+          '连接 X 会话接口失败，请检查网络后重试。',
+          failureKind: FeedFailureKind.network,
         );
       }
-      if (response.statusCode != 200) {
-        final status = response.statusCode;
-        discardHttpResponse(response);
-        throw FeedSourceException(
-          'X 接口返回 HTTP $status',
-          httpStatus: status,
-        );
-      }
-      bodyBytes = await readBoundedHttpBytes(
-        response,
-        maxBytes: 4 * 1024 * 1024,
-        chunkTimeout: boundedHttpTimeout,
-      );
-    } on HttpBodyTooLargeException {
-      throw const FeedSourceException(
-        'X 接口响应超过大小限制，已取消读取。',
-        failureKind: FeedFailureKind.parseError,
-      );
-    } on TimeoutException {
-      throw const FeedSourceException(
-        '连接 X 会话接口超时，请稍后重试。',
-        failureKind: FeedFailureKind.timeout,
-      );
-    } on FeedSourceException {
-      rethrow;
-    } catch (_) {
-      throw const FeedSourceException(
-        '连接 X 会话接口失败，请检查网络后重试。',
-        failureKind: FeedFailureKind.network,
-      );
-    }
+      if (!isRequestCurrent(generation)) return null;
 
-    try {
-      final decoded = jsonDecode(utf8.decode(bodyBytes));
-      if (decoded is! List && (decoded is! Map || decoded['tweets'] is! List)) {
+      try {
+        final decoded = jsonDecode(utf8.decode(bodyBytes));
+        if (decoded is! List &&
+            (decoded is! Map || decoded['tweets'] is! List)) {
+          throw const FeedSourceException(
+            'X 返回格式异常',
+            failureKind: FeedFailureKind.parseError,
+          );
+        }
+        return parseXSessionTimelineJson(decoded, artist: artist);
+      } on FeedSourceException {
+        rethrow;
+      } on FormatException {
+        throw const FeedSourceException(
+          'X 返回格式异常',
+          failureKind: FeedFailureKind.parseError,
+        );
+      } on TypeError {
         throw const FeedSourceException(
           'X 返回格式异常',
           failureKind: FeedFailureKind.parseError,
         );
       }
-      return parseXSessionTimelineJson(decoded, artist: artist);
-    } on FeedSourceException {
-      rethrow;
-    } on FormatException {
-      throw const FeedSourceException(
-        'X 返回格式异常',
-        failureKind: FeedFailureKind.parseError,
-      );
-    } on TypeError {
-      throw const FeedSourceException(
-        'X 返回格式异常',
-        failureKind: FeedFailureKind.parseError,
-      );
-    }
+    });
   }
 
-  Future<FeedPage> _fetchViaMirror(Uri mirrorUri) async {
-    final http.Response response;
+  Future<FeedPage> _fetchViaMirror(Uri mirrorUri, int generation) async {
+    final http.Response? response;
     try {
-      response = await _client.get(
-        mirrorUri,
-        headers: {
-          'Accept': 'application/rss+xml, application/xml, text/xml',
-          'User-Agent': _userAgent,
-        },
-      ).timeout(boundedHttpTimeout);
+      response = await sendRequest(
+        _client,
+        generation,
+        (abort) => http.AbortableRequest('GET', mirrorUri, abortTrigger: abort)
+          ..headers.addAll({
+            'Accept': 'application/rss+xml, application/xml, text/xml',
+            'User-Agent': _userAgent,
+          }),
+      );
     } on TimeoutException {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         '连接 X 镜像超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       throw const FeedSourceException(
         '连接 X 镜像失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
+    }
+    if (response == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
     }
 
     if (response.statusCode != 200) {
@@ -322,6 +365,7 @@ class XArtistFeedSource extends FeedSource {
           failureKind: FeedFailureKind.parseError,
         );
       }
+      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
       final items = parseXRssFeed(xml, artist: artist);
       return FeedPage(items: items);
     } on FeedSourceException {
@@ -621,6 +665,9 @@ class PixivArtistFeedSource extends FeedSource {
   List<String>? _workIds;
   int _generation = 0;
   bool _disposed = false;
+  final _activeAborts = <Completer<void>>{};
+
+  bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
   @override
   SourceId get id => SourceId.custom;
@@ -647,19 +694,32 @@ class PixivArtistFeedSource extends FeedSource {
   );
 
   @override
-  void invalidateCache() {
+  void cancelActiveRequests() {
     _generation++;
+    for (final abort in _activeAborts.toList()) {
+      if (!abort.isCompleted) abort.complete();
+    }
+    _activeAborts.clear();
+  }
+
+  @override
+  void invalidateCache() {
+    cancelActiveRequests();
     _workIds = null;
   }
 
   @override
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
     invalidateCache();
     if (_ownsBridge) _bridge.close();
   }
 
-  Future<Map> _get(String suffix) async {
+  Future<Map?> _get(String suffix, int generation) async {
+    if (!_isCurrent(generation)) return null;
+    final abort = Completer<void>();
+    _activeAborts.add(abort);
     final PixivHttpResponse response;
     try {
       response = await _bridge
@@ -667,19 +727,30 @@ class PixivArtistFeedSource extends FeedSource {
             '/ajax/user/${artist.identifier}/profile/$suffix',
             cookie: pixivCookie,
             referer: artist.profileUrl,
+            stillNeeded: () => _isCurrent(generation),
+            abortTrigger: abort.future,
           )
           .timeout(boundedHttpTimeout);
+    } on http.RequestAbortedException {
+      return null;
     } on TimeoutException {
+      if (!abort.isCompleted) abort.complete();
+      if (!_isCurrent(generation)) return null;
       throw const FeedSourceException(
         'Pixiv 画师作品读取超时，请重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
+      if (!abort.isCompleted) abort.complete();
+      if (!_isCurrent(generation)) return null;
       throw const FeedSourceException(
         '无法连接 Pixiv，请检查网络。',
         failureKind: FeedFailureKind.network,
       );
+    } finally {
+      _activeAborts.remove(abort);
     }
+    if (!_isCurrent(generation)) return null;
     if (!response.isOk) {
       throw pixivResponseFailure(response, label: 'Pixiv 画师作品');
     }
@@ -735,8 +806,10 @@ class PixivArtistFeedSource extends FeedSource {
     final generation = first ? ++_generation : _generation;
     try {
       if (first) {
-        final profile = await _get('all');
-        if (generation != _generation) return const FeedPage(items: []);
+        final profile = await _get('all', generation);
+        if (profile == null || !_isCurrent(generation)) {
+          return const FeedPage(items: []);
+        }
         _workIds = _readIds(profile);
       }
       final ids = _workIds;
@@ -754,8 +827,10 @@ class PixivArtistFeedSource extends FeedSource {
         'work_category=illustManga',
         'is_first_page=${first ? 1 : 0}',
       ].join('&');
-      final works = await _get('illusts?$query');
-      if (generation != _generation) return const FeedPage(items: []);
+      final works = await _get('illusts?$query', generation);
+      if (works == null || !_isCurrent(generation)) {
+        return const FeedPage(items: []);
+      }
       final values = works['body']['works'];
       if (values is! Map && !(values is List && values.isEmpty)) throw _invalid;
       final items =
@@ -764,8 +839,10 @@ class PixivArtistFeedSource extends FeedSource {
       return FeedPage(
           items: items, nextCursor: next < ids.length ? '$next' : null);
     } on FormatException {
+      if (!_isCurrent(generation)) return const FeedPage(items: []);
       throw _invalid;
     } on TypeError {
+      if (!_isCurrent(generation)) return const FeedPage(items: []);
       throw _invalid;
     }
   }

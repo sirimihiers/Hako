@@ -47,6 +47,8 @@ class VideoProgressStore extends ChangeNotifier {
     return File(p.join(directory.path, 'video_playback_progress.json'));
   });
 
+  static const int maxEntries = 500;
+
   final Future<File> Function()? _resolveFile;
   final bool Function() _isIncognito;
   final _positions = <String, int>{};
@@ -81,8 +83,16 @@ class VideoProgressStore extends ChangeNotifier {
           _positions[entry.key] = milliseconds;
         }
       }
+      _evictOverflow();
     } on Exception {
       // Missing or damaged preferences fall back to this session's defaults.
+    }
+  }
+
+  /// Map 的插入顺序即最近更新顺序；超限时从最久未更新的条目开始淘汰。
+  void _evictOverflow() {
+    while (_positions.length > maxEntries) {
+      _positions.remove(_positions.keys.first);
     }
   }
 
@@ -136,6 +146,7 @@ class VideoProgressStore extends ChangeNotifier {
     if (_positions[key.digest] == milliseconds) return;
     _positions.remove(key.digest);
     if (milliseconds != null) _positions[key.digest] = milliseconds;
+    _evictOverflow();
     notifyListeners();
     await _persist();
   }

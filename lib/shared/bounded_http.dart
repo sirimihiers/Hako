@@ -50,6 +50,7 @@ Future<Uint8List> readBoundedHttpBytes(
   http.StreamedResponse response, {
   required int maxBytes,
   Duration chunkTimeout = boundedHttpChunkTimeout,
+  Future<void>? cancelTrigger,
 }) async {
   final declared = response.contentLength;
   if (declared != null && declared > maxBytes) {
@@ -65,6 +66,7 @@ Future<Uint8List> readBoundedHttpBytes(
 
   void cancelSubscription() {
     final active = subscription;
+    subscription = null;
     if (active != null) {
       unawaited(active.cancel().catchError((Object _) {}));
     }
@@ -85,6 +87,11 @@ Future<Uint8List> readBoundedHttpBytes(
     });
   }
 
+  if (cancelTrigger != null) {
+    unawaited(cancelTrigger.then((_) {
+      fail(http.RequestAbortedException(response.request?.url));
+    }));
+  }
   armTimer();
   subscription = response.stream.listen(
     (chunk) {

@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -570,6 +572,218 @@ void main() {
     });
   });
 
+  group('Pixiv 来源生命周期', () {
+    Map<String, Object?> illust(String id) => {
+          'id': id,
+          'illustId': id,
+          'title': '生命周期测试',
+          'url':
+              'https://i.pximg.net/c/360x360_70/img-master/$id-square1200.jpg',
+          'tags': ['original'],
+          'userName': '画师',
+          'xRestrict': 0,
+        };
+
+    http.Response okResponseFor(String kind) {
+      final body = switch (kind) {
+        'ranking' => {
+            'contents': [
+              {
+                'illust_id': '9001',
+                'title': '排行榜测试',
+                'url':
+                    'https://i.pximg.net/c/360x360_70/img-master/9001-square1200.jpg',
+                'user_name': '画师',
+                'tags': ['original'],
+              },
+            ],
+          },
+        'follow' => {
+            'body': {
+              'page': {'isLastPage': true},
+              'thumbnails': {
+                'illust': [illust('9002')],
+              },
+            },
+          },
+        'top' => {
+            'body': {
+              'illust': [illust('9003')],
+            },
+          },
+        _ => {
+            'body': {
+              'illustManga': {
+                'lastPage': true,
+                'data': [illust('9004')],
+              },
+            },
+          },
+      };
+      return http.Response(
+        jsonEncode(body),
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+
+    final builders = <String, FeedSource Function(http.Client?)>{
+      'ranking': (client) => PixivRankingFeedSource(
+            pixivCookie: 'PHPSESSID=sess_xyz',
+            client: client,
+          ),
+      'follow': (client) => PixivFollowLatestFeedSource(
+            pixivCookie: 'PHPSESSID=sess_xyz',
+            client: client,
+          ),
+      'top': (client) => PixivTopFeedSource(
+            pixivCookie: 'PHPSESSID=sess_xyz',
+            client: client,
+          ),
+      'tag': (client) => PixivTagSearchFeedSource(
+            word: 'original',
+            pixivCookie: 'PHPSESSID=sess_xyz',
+            client: client,
+          ),
+    };
+
+    test('dispose 释放自有 client、不关闭注入 client 且释放后不再请求', () async {
+      for (final entry in builders.entries) {
+        final ok = okResponseFor(entry.key);
+        final fake = _PixivCloseTrackingHttpClient();
+        await HttpOverrides.runZoned(() async {
+          final source = entry.value(null);
+          source.dispose();
+          source.dispose();
+        }, createHttpClient: (_) => fake);
+        expect(fake.closed, isTrue, reason: entry.key);
+
+        final injected = _PixivTrackingClient((_) async => ok);
+        final source = entry.value(injected);
+        source.dispose();
+        source.dispose();
+        expect(injected.closed, isFalse, reason: entry.key);
+        final page = await source.fetchPage();
+        expect(page.items, isEmpty, reason: entry.key);
+        expect(injected.requests, 0, reason: entry.key);
+      }
+    });
+
+    test('取消在途请求返回空页，随后仍可正常拉取', () async {
+      for (final entry in builders.entries) {
+        final ok = okResponseFor(entry.key);
+        final started = Completer<void>();
+        final release = Completer<http.Response>();
+        var calls = 0;
+        final client = MockClient((request) async {
+          calls++;
+          if (calls == 1) {
+            if (!started.isCompleted) started.complete();
+            return release.future;
+          }
+          return ok;
+        });
+        addTearDown(client.close);
+        final source = entry.value(client);
+
+        final pending = source.fetchPage();
+        await started.future;
+        source.cancelActiveRequests();
+        release.complete(ok);
+        final cancelled = await pending;
+        expect(cancelled.items, isEmpty, reason: entry.key);
+
+        final page = await source.fetchPage();
+        expect(page.items, hasLength(1), reason: entry.key);
+      }
+    });
+
+    test('PixivHttpBridge dispose 只关闭自有 client', () async {
+      final fake = _PixivCloseTrackingHttpClient();
+      await HttpOverrides.runZoned(() async {
+        final bridge = PixivHttpBridge();
+        bridge.dispose();
+        bridge.dispose();
+      }, createHttpClient: (_) => fake);
+      expect(fake.closed, isTrue);
+
+      final injected = _PixivTrackingClient(
+        (_) async => http.Response('{}', 200),
+      );
+      final bridge = PixivHttpBridge(client: injected);
+      bridge.dispose();
+      bridge.dispose();
+      expect(injected.closed, isFalse);
+    });
+
+    test('Pixiv 取消后迟到的 WebView 失败绝不启动带 Cookie 的 HTTP 回退', () async {
+      final webStarted = Completer<void>();
+      final webRelease = Completer<PixivHttpResponse>();
+      var httpCalls = 0;
+      final client = MockClient((request) async {
+        httpCalls++;
+        return http.Response('{"contents":[]}', 200);
+      });
+      addTearDown(client.close);
+      final bridge = PixivHttpBridge(
+        client: client,
+        webViewFetch: (_) {
+          if (!webStarted.isCompleted) webStarted.complete();
+          return webRelease.future;
+        },
+      );
+      final source = PixivRankingFeedSource(
+        pixivCookie: 'PHPSESSID=secret_session',
+        bridge: bridge,
+      );
+
+      final pending = source.fetchPage();
+      await webStarted.future;
+      source.cancelActiveRequests();
+      webRelease.completeError(StateError('late webview failure'));
+
+      final cancelled = await pending;
+      expect(cancelled.items, isEmpty);
+      expect(httpCalls, 0);
+    });
+
+    test('Pixiv 外层超时触发 abort 后即使代际仍有效且 WebView 迟到失败也不发起带 Cookie 的 HTTP 回退',
+        () async {
+      final webStarted = Completer<void>();
+      final webRelease = Completer<PixivHttpResponse>();
+      final abort = Completer<void>();
+      var httpCalls = 0;
+      final client = MockClient((request) async {
+        httpCalls++;
+        return http.Response('{"contents":[]}', 200);
+      });
+      addTearDown(client.close);
+      final bridge = PixivHttpBridge(
+        client: client,
+        webViewFetch: (_) {
+          if (!webStarted.isCompleted) webStarted.complete();
+          return webRelease.future;
+        },
+      );
+
+      final pending = bridge.get(
+        '/ranking.php?mode=daily&format=json&p=1',
+        cookie: 'PHPSESSID=secret_session',
+        // 模拟外层 20s 超时触发 abort，但请求代际（stillNeeded）仍为 true。
+        stillNeeded: () => true,
+        abortTrigger: abort.future,
+      );
+      await webStarted.future;
+      abort.complete();
+      await expectLater(pending, throwsA(isA<http.RequestAbortedException>()));
+
+      // 迟到的 WebView 失败不得触发带 Cookie 的 HTTP 回退。
+      webRelease.completeError(StateError('late webview failure after timeout'));
+      await Future<void>.delayed(Duration.zero);
+      expect(httpCalls, 0);
+    });
+  });
+
   group('媒体请求头', () {
     test('i.pximg.net 自动带 Pixiv Referer 与 Hako UA', () {
       final headers = networkMediaHeaders(
@@ -589,4 +803,41 @@ void main() {
       expect(headers['User-Agent'], 'hako/0.1 (personal anime archive)');
     });
   });
+}
+
+class _PixivTrackingClient extends http.BaseClient {
+  _PixivTrackingClient(this._handler);
+
+  final Future<http.Response> Function(http.BaseRequest request) _handler;
+  int requests = 0;
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    requests++;
+    final response = await _handler(request);
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      contentLength: response.bodyBytes.length,
+    );
+  }
+
+  @override
+  void close() {
+    closed = true;
+  }
+}
+
+class _PixivCloseTrackingHttpClient implements HttpClient {
+  bool closed = false;
+
+  @override
+  void close({bool force = false}) {
+    closed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

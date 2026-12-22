@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:meta/meta.dart' show visibleForTesting;
+
 import '../../discover/data/content_rules.dart';
 import '../../discover/data/tag_synonyms.dart';
 import '../../discover/discover_tag_query.dart';
@@ -133,13 +135,50 @@ bool canSuggestQuery(
       .any((word) => ContentRules.isBlockedByAny(word, blocked));
 }
 
+/// 标签解码缓存上限；本地搜索反复读取同一批收藏记录时避免重复解析。
+const int savedTagsCacheLimit = 2048;
+
+/// 超过该长度的原始标签文本跳过缓存，防止超长或畸形字符串常驻内存。
+const int savedTagsCacheMaxRawLength = 4096;
+
+final Map<String, List<String>> _savedTagsCache = <String, List<String>>{};
+
+/// 仅供测试断言缓存有界；生产代码不要依赖。
+@visibleForTesting
+int get savedTagsCacheSize => _savedTagsCache.length;
+
+/// 仅供测试隔离缓存状态。
+@visibleForTesting
+void resetSavedTagsCache() => _savedTagsCache.clear();
+
 /// 安全解析收藏记录里的标签 JSON；损坏时按无标签处理。
 List<String> savedTagsOf(SavedItem item) {
+  final raw = item.tags;
+  final cacheable = raw.length <= savedTagsCacheMaxRawLength;
+  if (cacheable) {
+    final cached = _savedTagsCache.remove(raw);
+    if (cached != null) {
+      // 重新插入到尾部，维持最近最少使用顺序。
+      _savedTagsCache[raw] = cached;
+      return cached;
+    }
+  }
+  List<String> tags;
   try {
-    return List<String>.from(jsonDecode(item.tags) as List<dynamic>);
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+    tags = List<String>.unmodifiable(List<String>.from(decoded));
   } catch (_) {
+    // 损坏 JSON 不写入缓存，避免异常文本占满缓存槽位。
     return const [];
   }
+  if (cacheable) {
+    _savedTagsCache[raw] = tags;
+    while (_savedTagsCache.length > savedTagsCacheLimit) {
+      _savedTagsCache.remove(_savedTagsCache.keys.first);
+    }
+  }
+  return tags;
 }
 
 /// 本地收藏是否命中当前筛选：

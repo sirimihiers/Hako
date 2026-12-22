@@ -30,15 +30,17 @@ class DanbooruSortFacet extends OnlineSourceFacet {
   }) {
     final selectedSort =
         canUseDanbooruSort(_host.selectedSourceKeys, query) ? _sort : null;
-    final ordered = [
-      for (final source in sources)
-        if (selectedSort != null &&
-            source is DanbooruFeedSource &&
-            source.id == SourceId.danbooru)
-          source.withSearchOrder(selectedSort)
-        else
-          source,
-    ];
+    final ordered = <FeedSource>[];
+    for (final source in sources) {
+      if (selectedSort != null &&
+          source is DanbooruFeedSource &&
+          source.id == SourceId.danbooru) {
+        ordered.add(source.withSearchOrder(selectedSort));
+        source.dispose();
+      } else {
+        ordered.add(source);
+      }
+    }
     final applied = ordered.whereType<DanbooruFeedSource>().any((source) =>
             source.id == SourceId.danbooru &&
             source.searchOrder == selectedSort)

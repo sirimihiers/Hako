@@ -226,6 +226,41 @@ void runFeedSourceContract(FeedSourceContractCase contractCase) {
         }
       }
     });
+
+    test('cancelActiveRequests 幂等且取消后同一实例仍可拉取', () async {
+      final requests = <http.Request>[];
+      final client = MockClient((request) {
+        requests.add(request);
+        return Future.sync(() => contractCase.successResponder(request));
+      });
+      addTearDown(client.close);
+      final source = contractCase.build(client);
+
+      source.cancelActiveRequests();
+      source.cancelActiveRequests();
+
+      final page = await source.fetchPage();
+      _validatePage(contractCase, source, page);
+      expect(page.items, hasLength(contractCase.expectedItemCount));
+      expect(requests, isNotEmpty);
+    });
+
+    test('dispose 幂等且释放后 fetchPage 不再发起请求', () async {
+      var requests = 0;
+      final client = MockClient((request) async {
+        requests++;
+        return Future.sync(() => contractCase.successResponder(request));
+      });
+      addTearDown(client.close);
+      final source = contractCase.build(client);
+
+      source.dispose();
+      source.dispose();
+
+      final page = await source.fetchPage();
+      expect(page.items, isEmpty);
+      expect(requests, 0);
+    });
   });
 }
 

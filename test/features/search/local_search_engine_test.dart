@@ -328,4 +328,73 @@ void main() {
       expect(items.map((item) => item.id), [2, 1]);
     });
   });
+
+  group('标签解码缓存', () {
+    test('相同标签 JSON 返回一致且不可变的结果', () {
+      final item = _saved(tags: '["original","sky"]');
+      final first = savedTagsOf(item);
+      final second = savedTagsOf(item);
+      expect(first, ['original', 'sky']);
+      expect(identical(first, second), isTrue);
+      expect(() => first.add('mutated'), throwsUnsupportedError);
+      expect(() => savedTagsOf(item).clear(), throwsUnsupportedError);
+    });
+
+    test('原始标签 JSON 变化后准确反映新标签', () {
+      final before = _saved(tags: '["old"]');
+      expect(savedTagsOf(before), ['old']);
+      final after = _saved(tags: '["new","fresh"]');
+      expect(savedTagsOf(after), ['new', 'fresh']);
+      expect(
+        matchesLocalSavedItem(
+          after,
+          LocalSearchQuery.parse('#fresh'),
+          nsfwFilter: NsfwFilter.includeNsfw,
+          localOptions: const [],
+        ),
+        isTrue,
+      );
+    });
+
+    test('畸形、空与非字符串标签保持原有容错且不写入缓存', () {
+      resetSavedTagsCache();
+      for (final raw in [
+        '',
+        'not-json',
+        '{"a":1}',
+        '[12,"broken"]',
+        '[null]',
+      ]) {
+        expect(savedTagsOf(_saved(tags: raw)), isEmpty, reason: raw);
+      }
+      expect(savedTagsCacheSize, 0);
+      expect(savedTagsOf(_saved(tags: '[]')), isEmpty);
+      expect(savedTagsCacheSize, 1);
+    });
+
+    test('超长标签文本跳过缓存，常规条目按精确 LRU 顺序淘汰', () {
+      resetSavedTagsCache();
+      final hugeTag = 'a' * (savedTagsCacheMaxRawLength + 32);
+      final hugeRaw = '["$hugeTag"]';
+      expect(savedTagsOf(_saved(tags: hugeRaw)), [hugeTag]);
+      expect(savedTagsCacheSize, 0);
+
+      // 精确验证 LRU：访问最老键 tag-0 后，应淘汰 tag-1 而保留 tag-0。
+      final firstItem = _saved(id: 0, tags: '["tag-0"]');
+      final secondItem = _saved(id: 1, tags: '["tag-1"]');
+      final firstList = savedTagsOf(firstItem);
+      final secondList = savedTagsOf(secondItem);
+      for (var i = 2; i < savedTagsCacheLimit; i++) {
+        savedTagsOf(_saved(id: i, tags: '["tag-$i"]'));
+      }
+      expect(savedTagsCacheSize, savedTagsCacheLimit);
+      // 刷新 tag-0 使其成为最近使用。
+      expect(identical(savedTagsOf(firstItem), firstList), isTrue);
+      // 插入一个新键触发淘汰：tag-1 应被淘汰，tag-0 保留原实例。
+      savedTagsOf(_saved(id: savedTagsCacheLimit, tags: '["tag-new"]'));
+      expect(savedTagsCacheSize, savedTagsCacheLimit);
+      expect(identical(savedTagsOf(firstItem), firstList), isTrue);
+      expect(identical(savedTagsOf(secondItem), secondList), isFalse);
+    });
+  });
 }
