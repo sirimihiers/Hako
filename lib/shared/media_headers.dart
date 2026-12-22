@@ -56,7 +56,25 @@ Map<String, String> browserMediaHeaders({
   return headers;
 }
 
-String? _browserMediaReferer(String mediaUrl, String? pageUrl) {
+/// 预览图（如 `Image.network` 自动跟随重定向、无法逐跳拦截）的请求头。
+///
+/// 非 Pixiv 媒体最多只发送公开页面 origin，绝不携带同源页面路径、查询、
+/// 片段或私有地址，避免自动重定向把页面路径带到跨域目标。
+Map<String, String> browserPreviewHeaders({
+  required String mediaUrl,
+  String? pageUrl,
+}) {
+  final headers = <String, String>{'User-Agent': hakoUserAgent};
+  final referer = _browserMediaReferer(mediaUrl, pageUrl, previewOnly: true);
+  if (referer != null) headers['Referer'] = referer;
+  return headers;
+}
+
+String? _browserMediaReferer(
+  String mediaUrl,
+  String? pageUrl, {
+  bool previewOnly = false,
+}) {
   final media = Uri.tryParse(mediaUrl.trim());
   if (media == null || !_isPublicWebUri(media)) return null;
   if (_isPixivHost(media.host)) return pixivWebReferer;
@@ -72,7 +90,9 @@ String? _browserMediaReferer(String mediaUrl, String? pageUrl) {
       media.scheme.toLowerCase() == 'http') {
     return null;
   }
-  if (_sameOrigin(page, media)) return _publicPagePath(page);
+  if (_sameOrigin(page, media)) {
+    return previewOnly ? _publicOrigin(page) : _publicPagePath(page);
+  }
   return _publicOrigin(page);
 }
 

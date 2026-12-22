@@ -1642,7 +1642,7 @@ class _CandidateSheetState extends State<_CandidateSheet> {
           dimension: 48,
           child: Image.network(
             url,
-            headers: browserMediaHeaders(
+            headers: browserPreviewHeaders(
               mediaUrl: url,
               pageUrl: widget.pageUrl.toString(),
             ),

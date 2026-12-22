@@ -155,7 +155,8 @@ class XArtistFeedSource extends FeedSource {
 
   Future<List<FeedItem>> _fetchViaSession() async {
     final ct0 = extractCookieValue(xCookie, 'ct0')!;
-    final uri = Uri.https('x.com', '/i/api/1.1/statuses/user_timeline.json', {
+    final initialUri =
+        Uri.https('x.com', '/i/api/1.1/statuses/user_timeline.json', {
       'screen_name': artist.identifier,
       'count': '30',
       'include_entities': 'true',
@@ -163,25 +164,90 @@ class XArtistFeedSource extends FeedSource {
       'include_rts': 'false',
       'tweet_mode': 'extended',
     });
-    final http.Response response;
+    final headers = {
+      'Accept': 'application/json',
+      'Cookie': xCookie,
+      'x-csrf-token': ct0,
+      'x-twitter-auth-type': 'OAuth2Session',
+      'x-twitter-active-user': 'yes',
+      'Referer': artist.profileUrl,
+      'User-Agent': _userAgent,
+    };
+    late final http.StreamedResponse response;
+    late final List<int> bodyBytes;
     try {
-      response = await _client.get(
-        uri,
-        headers: {
-          'Accept': 'application/json',
-          'Cookie': xCookie,
-          'x-csrf-token': ct0,
-          'x-twitter-auth-type': 'OAuth2Session',
-          'x-twitter-active-user': 'yes',
-          'Referer': artist.profileUrl,
-          'User-Agent': _userAgent,
-        },
-      ).timeout(boundedHttpTimeout);
+      var current = initialUri;
+      var redirects = 0;
+      while (true) {
+        final request = http.Request('GET', current)
+          ..followRedirects = false
+          ..headers.addAll(headers);
+        final streamed = await sendWithTimeout(
+          _client,
+          request,
+          timeout: boundedHttpTimeout,
+        );
+        final location = _headerValue(streamed.headers, 'location');
+        if (_isRedirectStatus(streamed.statusCode) &&
+            location != null &&
+            location.isNotEmpty) {
+          discardHttpResponse(streamed);
+          if (++redirects > 3) {
+            throw const FeedSourceException(
+              'X 会话接口重定向次数过多，已拒绝。',
+              failureKind: FeedFailureKind.accessDenied,
+            );
+          }
+          final next = current.resolve(location);
+          // 仅允许同源 https://x.com；绝不把 Cookie 或 x-csrf-token 发往其他域名。
+          if (!_isSameXOrigin(next, initialUri)) {
+            throw const FeedSourceException(
+              'X 会话接口发生跨域跳转，已拒绝。',
+              failureKind: FeedFailureKind.accessDenied,
+            );
+          }
+          current = next;
+          continue;
+        }
+        response = streamed;
+        break;
+      }
+
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        discardHttpResponse(response);
+        throw FeedSourceException(
+          'X 登录态已失效，请在内置网页重新登录并同步。',
+          httpStatus: response.statusCode,
+          failureKind: response.statusCode == 401
+              ? FeedFailureKind.authExpired
+              : FeedFailureKind.accessDenied,
+        );
+      }
+      if (response.statusCode != 200) {
+        final status = response.statusCode;
+        discardHttpResponse(response);
+        throw FeedSourceException(
+          'X 接口返回 HTTP $status',
+          httpStatus: status,
+        );
+      }
+      bodyBytes = await readBoundedHttpBytes(
+        response,
+        maxBytes: 4 * 1024 * 1024,
+        chunkTimeout: boundedHttpTimeout,
+      );
+    } on HttpBodyTooLargeException {
+      throw const FeedSourceException(
+        'X 接口响应超过大小限制，已取消读取。',
+        failureKind: FeedFailureKind.parseError,
+      );
     } on TimeoutException {
       throw const FeedSourceException(
         '连接 X 会话接口超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
+    } on FeedSourceException {
+      rethrow;
     } catch (_) {
       throw const FeedSourceException(
         '连接 X 会话接口失败，请检查网络后重试。',
@@ -189,24 +255,8 @@ class XArtistFeedSource extends FeedSource {
       );
     }
 
-    if (response.statusCode == 401 || response.statusCode == 403) {
-      throw FeedSourceException(
-        'X 登录态已失效，请在内置网页重新登录并同步。',
-        httpStatus: response.statusCode,
-        failureKind: response.statusCode == 401
-            ? FeedFailureKind.authExpired
-            : FeedFailureKind.accessDenied,
-      );
-    }
-    if (response.statusCode != 200) {
-      throw FeedSourceException(
-        'X 接口返回 HTTP ${response.statusCode}',
-        httpStatus: response.statusCode,
-      );
-    }
-
     try {
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+      final decoded = jsonDecode(utf8.decode(bodyBytes));
       if (decoded is! List && (decoded is! Map || decoded['tweets'] is! List)) {
         throw const FeedSourceException(
           'X 返回格式异常',
@@ -745,6 +795,36 @@ List<FeedItem> parsePixivUserIllustsJson(
   }
   items.sort((a, b) => b.publishedAt.compareTo(a.publishedAt));
   return items;
+}
+
+String? _headerValue(Map<String, String> headers, String lowerName) {
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == lowerName) return entry.value;
+  }
+  return null;
+}
+
+bool _isRedirectStatus(int status) =>
+    status == 301 ||
+    status == 302 ||
+    status == 303 ||
+    status == 307 ||
+    status == 308;
+
+bool _isSameXOrigin(Uri target, Uri origin) {
+  if (target.scheme.toLowerCase() != 'https' ||
+      origin.scheme.toLowerCase() != 'https') {
+    return false;
+  }
+  if (target.userInfo.isNotEmpty) return false;
+  return target.host.toLowerCase() == 'x.com' &&
+      origin.host.toLowerCase() == 'x.com' &&
+      _effectivePort(target) == _effectivePort(origin);
+}
+
+int _effectivePort(Uri uri) {
+  if (uri.hasPort) return uri.port;
+  return uri.scheme.toLowerCase() == 'https' ? 443 : 80;
 }
 
 String _xmlTagText(String block, String tag) {

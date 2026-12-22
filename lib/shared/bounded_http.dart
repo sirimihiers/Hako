@@ -20,13 +20,26 @@ class HttpBodyTooLargeException implements Exception {
   String toString() => '响应内容超过大小上限';
 }
 
+/// 取消异常响应流的最长等待时间，避免异常的流实现永久阻塞拒绝路径。
+const Duration boundedHttpCancelTimeout = Duration(seconds: 2);
+
 /// 发送请求，并对连接与响应头等待施加超时。
+///
+/// 超时后如果底层请求迟到返回响应，立即丢弃其响应流以释放连接。
 Future<http.StreamedResponse> sendWithTimeout(
   http.Client client,
   http.BaseRequest request, {
   Duration timeout = boundedHttpTimeout,
-}) {
-  return client.send(request).timeout(timeout);
+}) async {
+  final pending = client.send(request);
+  try {
+    return await pending.timeout(timeout);
+  } catch (error, stackTrace) {
+    if (error is TimeoutException) {
+      unawaited(pending.then(discardHttpResponse, onError: (Object _) {}));
+    }
+    Error.throwWithStackTrace(error, stackTrace);
+  }
 }
 
 /// 逐块读取响应正文并限制总字节数；超限或读取超时立刻取消订阅。
@@ -114,11 +127,12 @@ void discardHttpResponse(http.StreamedResponse response) {
 
 Future<void> _cancelResponse(http.StreamedResponse response) async {
   try {
-    await response.stream
-        .listen(null, onError: (Object _) {}, cancelOnError: true)
-        .cancel();
+    final subscription = response.stream
+        .listen(null, onError: (Object _) {}, cancelOnError: true);
+    final cancellation = subscription.cancel().catchError((Object _) {});
+    await cancellation.timeout(boundedHttpCancelTimeout);
   } catch (_) {
-    // 清理失败不影响上层的受控异常。
+    // 清理超时或失败不影响上层的受控异常。
   }
 }
 

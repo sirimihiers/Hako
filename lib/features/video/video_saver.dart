@@ -37,6 +37,7 @@ class VideoSaver {
   Future<SaveOutcome> save(
     FeedItem item, {
     Map<String, String> headers = const {},
+    Map<String, String> Function(Uri target)? headersForUri,
     void Function(VideoDownloadProgress progress)? onProgress,
     VideoDownloadCancelToken? cancelToken,
     bool Function()? canAccess,
@@ -51,7 +52,10 @@ class VideoSaver {
     if (item.source.isOnlineOnly ||
         isStreamingOnlySite(Uri.parse(item.pageUrl)) ||
         isStreamingOnlySite(Uri.parse(item.mediaUrl))) {
-      throw const VideoDownloadException(streamingOnlyMessage);
+      throw const VideoDownloadException(
+        streamingOnlyMessage,
+        reason: VideoDownloadFailureReason.policyBlocked,
+      );
     }
     await customBlockedTagsStore?.load();
     _checkAccess(item, canAccess);
@@ -62,13 +66,22 @@ class VideoSaver {
     final url = transferUrl ?? Uri.parse(item.mediaUrl);
     final plugin = item.isPluginWork;
     if (plugin && (url.toString() != item.mediaUrl || expectHls == true)) {
-      throw const VideoDownloadException('插件视频文件与作品不符。');
+      throw const VideoDownloadException(
+        '插件视频文件与作品不符。',
+        reason: VideoDownloadFailureReason.reconfirmRequired,
+      );
     }
     Future<void> verifyFile() async {
       try {
         await item.pluginAccess!.verifyVideoDownload();
-      } on FeedSourceException {
-        throw const VideoDownloadException('来源未能确认视频文件和下载许可。');
+      } on FeedSourceException catch (error) {
+        // 先复核实时授权：详情发现禁用内容并撤销授权时应归为规则拦截。
+        _checkAccess(item, canAccess);
+        throw VideoDownloadException(
+          '来源未能确认视频文件和下载许可。',
+          reason: _reasonFromFeedFailure(error.kind),
+          httpStatus: error.httpStatus,
+        );
       }
       _checkAccess(item, canAccess);
     }
@@ -100,6 +113,7 @@ class VideoSaver {
                 (allowedDownloadUri?.call(uri) ?? true)
             : allowedDownloadUri,
         expectHls: plugin ? false : expectHls,
+        headersForUri: plugin ? null : headersForUri,
       ).download(
         url,
         headers: plugin ? const {} : headers,
@@ -107,7 +121,10 @@ class VideoSaver {
         cancelToken: cancelToken,
       );
     } on TimeoutException {
-      throw const VideoDownloadException('视频下载超时，请重试。');
+      throw const VideoDownloadException(
+        '视频下载超时，请重试。',
+        reason: VideoDownloadFailureReason.timeout,
+      );
     } finally {
       watcher?.cancel();
       fileClient?.close();
@@ -126,7 +143,12 @@ class VideoSaver {
                 header[3] == 0xa3
             : header.length >= 12 &&
                 String.fromCharCodes(header, 4, 8) == 'ftyp';
-        if (!valid) throw const VideoDownloadException('视频文件格式与来源声明不符。');
+        if (!valid) {
+          throw const VideoDownloadException(
+            '视频文件格式与来源声明不符。',
+            reason: VideoDownloadFailureReason.formatChanged,
+          );
+        }
         await verifyFile();
         item = item.copyWithMediaUrl(item.mediaUrl,
             tags: List.unmodifiable(
@@ -140,7 +162,10 @@ class VideoSaver {
             fresh.id != item.id ||
             fresh.source != item.source ||
             fresh.pageUrl != item.pageUrl) {
-          throw const VideoDownloadException('作品已变化，请重新选择。');
+          throw const VideoDownloadException(
+            '作品已变化，请重新选择。',
+            reason: VideoDownloadFailureReason.reconfirmRequired,
+          );
         }
         item = fresh;
         _checkAccess(item, canAccess);
@@ -165,9 +190,22 @@ class VideoSaver {
         item.rating == ContentRating.adult ||
         !rules.isAllowedByBlacklist(item) ||
         canAccess?.call() == false) {
-      throw const VideoDownloadException('这条内容不符合保存规则，不能保存。');
+      throw const VideoDownloadException(
+        '这条内容不符合保存规则，不能保存。',
+        reason: VideoDownloadFailureReason.policyBlocked,
+      );
     }
   }
+
+  VideoDownloadFailureReason _reasonFromFeedFailure(FeedFailureKind kind) =>
+      switch (kind) {
+        FeedFailureKind.timeout => VideoDownloadFailureReason.timeout,
+        FeedFailureKind.network => VideoDownloadFailureReason.network,
+        FeedFailureKind.rateLimited ||
+        FeedFailureKind.serverError =>
+          VideoDownloadFailureReason.serverError,
+        _ => VideoDownloadFailureReason.reconfirmRequired,
+      };
 
   /// 缩略图只是列表里的预览图。取不到就不存，视频本身照常保存，已保存页会显示占位图标。
   ///
@@ -179,21 +217,25 @@ class VideoSaver {
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       return null;
     }
-    final headers = item.source == SourceId.browser
-        ? browserMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl)
-        : networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl);
-    final http.StreamedResponse response;
+    final http.StreamedResponse? response;
     try {
-      final request = http.Request('GET', uri);
-      if (headers.isNotEmpty) request.headers.addAll(headers);
-      response = await sendWithTimeout(
-        _client,
-        request,
-        timeout: const Duration(seconds: 30),
-      );
+      if (item.source == SourceId.browser) {
+        response = await _openBrowserThumbnail(uri, item.pageUrl);
+      } else {
+        final headers =
+            networkMediaHeaders(mediaUrl: url, pageUrl: item.pageUrl);
+        final request = http.Request('GET', uri);
+        if (headers.isNotEmpty) request.headers.addAll(headers);
+        response = await sendWithTimeout(
+          _client,
+          request,
+          timeout: const Duration(seconds: 30),
+        );
+      }
     } catch (_) {
       return null;
     }
+    if (response == null) return null;
     final isImage = (response.headers['content-type'] ?? '')
         .toLowerCase()
         .startsWith('image/');
@@ -213,7 +255,63 @@ class VideoSaver {
     }
   }
 
+  /// 网页来源封面手动逐跳跟随重定向：每一跳校验协议与禁存站点，
+  /// 并按目标地址重新计算最小请求头。
+  Future<http.StreamedResponse?> _openBrowserThumbnail(
+    Uri initial,
+    String pageUrl,
+  ) async {
+    var current = initial;
+    var redirects = 0;
+    while (true) {
+      if ((current.scheme != 'http' && current.scheme != 'https') ||
+          isStreamingOnlySite(current)) {
+        return null;
+      }
+      final headers = browserMediaHeaders(
+        mediaUrl: current.toString(),
+        pageUrl: pageUrl,
+      );
+      final request = http.Request('GET', current)..followRedirects = false;
+      if (headers.isNotEmpty) request.headers.addAll(headers);
+      final response = await sendWithTimeout(
+        _client,
+        request,
+        timeout: const Duration(seconds: 30),
+      );
+      final location = _headerValue(response.headers, 'location');
+      if (_isRedirect(response.statusCode) &&
+          location != null &&
+          location.isNotEmpty) {
+        discardHttpResponse(response);
+        if (++redirects > 5) return null;
+        final next = current.resolve(location);
+        if ((next.scheme != 'http' && next.scheme != 'https') ||
+            isStreamingOnlySite(next)) {
+          return null;
+        }
+        current = next;
+        continue;
+      }
+      return response;
+    }
+  }
+
   void close() {
     if (_ownsClient) _client.close();
   }
 }
+
+String? _headerValue(Map<String, String> headers, String name) {
+  for (final entry in headers.entries) {
+    if (entry.key.toLowerCase() == name) return entry.value;
+  }
+  return null;
+}
+
+bool _isRedirect(int status) =>
+    status == 301 ||
+    status == 302 ||
+    status == 303 ||
+    status == 307 ||
+    status == 308;

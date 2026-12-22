@@ -144,4 +144,90 @@ void main() {
       );
     });
   });
+
+  group('browserPreviewHeaders', () {
+    test('Pixiv 媒体与页面仍使用固定主站 Referer', () {
+      expect(
+        browserPreviewHeaders(
+          mediaUrl: 'https://i.pximg.net/img-master/a.jpg?token=secret',
+          pageUrl: 'https://example.test/works/7?token=page-secret#frag',
+        )['Referer'],
+        pixivWebReferer,
+      );
+      expect(
+        browserPreviewHeaders(
+          mediaUrl: 'https://img.example.test/a.png',
+          pageUrl: 'https://www.pixiv.net/artworks/7?token=secret#frag',
+        )['Referer'],
+        pixivWebReferer,
+      );
+    });
+
+    test('同源与跨域公开页面都只发送 origin，不带路径、查询、片段或用户信息', () {
+      for (final pageUrl in [
+        'https://user:pass@img.example.test/works/7?token=page-secret#frag',
+        'https://www.example.test:8443/works/7?token=page-secret#frag',
+      ]) {
+        final headers = browserPreviewHeaders(
+          mediaUrl: 'https://img.example.test/a.png?token=media-secret',
+          pageUrl: pageUrl,
+        );
+        expect(headers['User-Agent'], hakoUserAgent);
+        final referer = headers['Referer']!;
+        expect(referer, isNot(contains('/works')));
+        expect(referer, isNot(contains('secret')));
+        expect(referer, isNot(contains('user')));
+        expect(referer, isNot(contains('#')));
+        expect(referer, endsWith('/'));
+      }
+      expect(
+        browserPreviewHeaders(
+          mediaUrl: 'https://img.example.test/a.png',
+          pageUrl: 'https://img.example.test/works/7?token=secret',
+        )['Referer'],
+        'https://img.example.test/',
+      );
+      expect(
+        browserPreviewHeaders(
+          mediaUrl: 'https://img.example.test/a.png',
+          pageUrl: 'https://www.example.test:8443/works/7?q=1',
+        )['Referer'],
+        'https://www.example.test:8443/',
+      );
+    });
+
+    test('协议降级、私有与无法验证来源不发送 Referer', () {
+      expect(
+        browserPreviewHeaders(
+          mediaUrl: 'http://img.example.test/a.png',
+          pageUrl: 'https://www.example.test/works/7',
+        ).containsKey('Referer'),
+        isFalse,
+      );
+      for (final pageUrl in [
+        'http://localhost:8080/works/1',
+        'http://127.0.0.1/works/1',
+        'http://192.168.1.5/works/1',
+        'http://printer.local/works/1',
+        'ftp://example.test/works/1',
+        '',
+      ]) {
+        expect(
+          browserPreviewHeaders(
+            mediaUrl: 'https://img.example.test/a.png',
+            pageUrl: pageUrl,
+          ).containsKey('Referer'),
+          isFalse,
+          reason: pageUrl,
+        );
+      }
+      expect(
+        browserPreviewHeaders(
+          mediaUrl: 'http://192.168.1.5/a.png',
+          pageUrl: 'https://www.example.test/works/7',
+        ).containsKey('Referer'),
+        isFalse,
+      );
+    });
+  });
 }

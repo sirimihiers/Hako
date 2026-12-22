@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -12,15 +11,35 @@ import '../../shared/media_headers.dart';
 import '../saved/data/saved_repository.dart';
 import '../video/video_link.dart';
 import 'data/content_rules.dart';
+import 'data/feed_source.dart';
 import 'data/pixiv_original_resolver.dart';
 import 'model/feed_item.dart';
 import 'model/source_capabilities.dart';
 
+/// 图片下载失败的结构化原因，用于下载队列稳定分类。
+enum ImageDownloadFailureReason {
+  network,
+  timeout,
+  serverError,
+  clientRejected,
+  invalidFormat,
+  tooLarge,
+  policyBlocked,
+  sourceUnavailable,
+  reconfirmRequired,
+}
+
 /// 发现页图片下载失败原因，可直接展示给用户。
 class ImageDownloadException implements Exception {
-  const ImageDownloadException(this.message);
+  const ImageDownloadException(
+    this.message, {
+    this.reason,
+    this.httpStatus,
+  });
 
   final String message;
+  final ImageDownloadFailureReason? reason;
+  final int? httpStatus;
 
   @override
   String toString() => message;
@@ -33,7 +52,10 @@ void checkFeedImageAccess(
   bool Function()? canAccess,
 }) {
   if (item.source.isOnlineOnly) {
-    throw const ImageDownloadException('此来源仅支持在线播放。');
+    throw const ImageDownloadException(
+      '此来源仅支持在线播放。',
+      reason: ImageDownloadFailureReason.policyBlocked,
+    );
   }
   final rules = customBlockedTagsStore?.toRules() ?? const ContentRules();
   if (item.isPluginWork) {
@@ -50,13 +72,19 @@ void checkFeedImageAccess(
         !contentBlockPreferences.value
             .allows(item, tags: [...item.tags, ...access.detailTags]) ||
         isStreamingOnlySite(Uri.tryParse(item.pageUrl) ?? Uri())) {
-      throw const ImageDownloadException('该插件作品未通过保存检查。');
+      throw const ImageDownloadException(
+        '该插件作品未通过保存检查。',
+        reason: ImageDownloadFailureReason.policyBlocked,
+      );
     }
   }
   if (customBlockedTagsStore?.loaded == false ||
       !rules.isAllowedByBlacklist(item) ||
       canAccess?.call() == false) {
-    throw const ImageDownloadException('这条内容未通过屏蔽规则检查，不能保存。');
+    throw const ImageDownloadException(
+      '这条内容未通过屏蔽规则检查，不能保存。',
+      reason: ImageDownloadFailureReason.policyBlocked,
+    );
   }
 }
 
@@ -72,51 +100,98 @@ Future<String> originalFeedImageDownloadUrl(
         pixivOriginalUrl(item.mediaUrl) ??
         pixivOriginalUrl(await resolvePixiv?.call());
     if (original == null) {
-      throw const ImageDownloadException('暂未获取 Pixiv 原图，请打开作品页或稍后重试。');
+      throw const ImageDownloadException(
+        '暂未获取 Pixiv 原图，请打开作品页或稍后重试。',
+        reason: ImageDownloadFailureReason.sourceUnavailable,
+      );
     }
     return original;
   }
   return item.mediaUrl;
 }
 
+ImageDownloadException _pluginSourceFailure(
+  FeedSourceException error,
+  void Function() check,
+) {
+  // 先复核实时授权：详情发现禁用内容并撤销授权时归为规则拦截。
+  check();
+  final reason = switch (error.kind) {
+    FeedFailureKind.timeout => ImageDownloadFailureReason.timeout,
+    FeedFailureKind.network => ImageDownloadFailureReason.network,
+    FeedFailureKind.rateLimited ||
+    FeedFailureKind.serverError =>
+      ImageDownloadFailureReason.serverError,
+    _ => ImageDownloadFailureReason.reconfirmRequired,
+  };
+  return ImageDownloadException(
+    error.message,
+    reason: reason,
+    httpStatus: error.httpStatus,
+  );
+}
+
 /// Resolve an original under the live grant. The list cover may be replaced
 /// by a detail result. Never fall back to a preview or another gallery page.
-Future<({String handle, FeedItem stored})> _pluginOriginal(
+Future<({String handle, FeedItem stored, bool stable})> _pluginOriginal(
     FeedItem item, String? selected, void Function() check) async {
   check();
   final access = item.pluginAccess!;
-  final pages = await access.gallery(() => access.canSaveLocally);
+  final List<String> pages;
+  try {
+    pages = await access.gallery(() => access.canSaveLocally);
+  } on FeedSourceException catch (error) {
+    throw _pluginSourceFailure(error, check);
+  }
   check();
   final handle = selected == null ||
           (selected == item.mediaUrl && !pages.contains(selected))
       ? pages.firstOrNull
       : selected;
   if (handle == null || !pages.contains(handle)) {
-    throw const ImageDownloadException('该页原图暂不可用。');
+    throw const ImageDownloadException(
+      '该页原图暂不可用。',
+      reason: ImageDownloadFailureReason.sourceUnavailable,
+    );
   }
   final url = access.originalImageUrl(handle);
   if (url == null || isStreamingOnlySite(Uri.parse(url))) {
-    throw const ImageDownloadException('原图未通过来源校验。');
+    throw const ImageDownloadException(
+      '原图未通过来源校验。',
+      reason: ImageDownloadFailureReason.policyBlocked,
+    );
   }
-  final key =
-      sha256.convert(utf8.encode('${item.id}/${pages.indexOf(handle)}'));
+  final reusable = reusableOnlineImageLink(url);
   final stored = item.copyWithMediaUrl(
-    reusableOnlineImageLink(url) ?? 'https://reference.invalid/$key',
+    reusable ?? 'https://reference.invalid/pending',
     page: reusableOnlineWorkPage(item.pageUrl) ?? '',
     tags: List.unmodifiable({...item.tags, ...access.detailTags}),
   );
-  return (handle: handle, stored: stored);
+  return (handle: handle, stored: stored, stable: reusable != null);
 }
 
 Future<Uint8List> _readPluginImage(
     FeedItem item, String handle, void Function() check) async {
   check();
   final access = item.pluginAccess!;
-  final bytes = await access.readImage(handle, () => access.canSaveLocally);
+  final Uint8List bytes;
+  try {
+    bytes = await access.readImage(handle, () => access.canSaveLocally);
+  } on FeedSourceException catch (error) {
+    throw _pluginSourceFailure(error, check);
+  }
   check();
-  if (bytes.length > FeedImageSaver.maxBytes ||
-      LocalMediaExporter.rasterExtension(bytes) == null) {
-    throw const ImageDownloadException('返回的图片格式或大小不符合保存要求。');
+  if (bytes.length > FeedImageSaver.maxBytes) {
+    throw const ImageDownloadException(
+      '返回的图片格式或大小不符合保存要求。',
+      reason: ImageDownloadFailureReason.tooLarge,
+    );
+  }
+  if (LocalMediaExporter.rasterExtension(bytes) == null) {
+    throw const ImageDownloadException(
+      '返回的图片格式或大小不符合保存要求。',
+      reason: ImageDownloadFailureReason.invalidFormat,
+    );
   }
   return bytes;
 }
@@ -131,6 +206,12 @@ Future<String> exportFeedImage(
   void check() => checkFeedImageAccess(item,
       customBlockedTagsStore: customBlockedTagsStore, canAccess: canAccess);
   check();
+  if (!item.hasVerifiedOriginal) {
+    throw const ImageDownloadException(
+      '站方未提供原图或禁止下载，仅支持浏览预览。',
+      reason: ImageDownloadFailureReason.policyBlocked,
+    );
+  }
   final exporter = LocalMediaExporter.instance;
   if (item.isPluginWork) {
     final original = await _pluginOriginal(item, knownOriginalUrl, check);
@@ -141,8 +222,11 @@ Future<String> exportFeedImage(
   final url = await originalFeedImageDownloadUrl(item,
       knownOriginalUrl: knownOriginalUrl, resolvePixiv: resolvePixiv);
   check();
-  return (await exporter.saveNetworkImageToGallery(url,
-          referer: item.pageUrl.isEmpty ? null : item.pageUrl))
+  return (await exporter.saveNetworkImageToGallery(
+    url,
+    referer: item.pageUrl.isEmpty ? null : item.pageUrl,
+    checkAccess: check,
+  ))
       .message;
 }
 
@@ -175,6 +259,12 @@ class FeedImageSaver {
           canAccess: canAccess,
         );
     checkAccess();
+    if (!item.hasVerifiedOriginal) {
+      throw const ImageDownloadException(
+        '站方未提供原图或禁止下载，仅支持浏览预览。',
+        reason: ImageDownloadFailureReason.policyBlocked,
+      );
+    }
     if (item.isPluginWork) {
       return (await savePluginOriginal(item, canAccess: canAccess)).outcome;
     }
@@ -184,7 +274,10 @@ class FeedImageSaver {
 
     final uri = Uri.tryParse(item.mediaUrl);
     if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      throw const ImageDownloadException('图片地址无效。');
+      throw const ImageDownloadException(
+        '图片地址无效。',
+        reason: ImageDownloadFailureReason.invalidFormat,
+      );
     }
 
     final http.StreamedResponse response;
@@ -202,18 +295,43 @@ class FeedImageSaver {
         timeout: const Duration(seconds: 30),
       );
     } on TimeoutException {
-      throw const ImageDownloadException('连接超时，请稍后重试。');
+      throw const ImageDownloadException(
+        '连接超时，请稍后重试。',
+        reason: ImageDownloadFailureReason.timeout,
+      );
     } on http.ClientException {
-      throw const ImageDownloadException('连接失败，请检查网络后重试。');
+      throw const ImageDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: ImageDownloadFailureReason.network,
+      );
     } on SocketException {
-      throw const ImageDownloadException('连接失败，请检查网络后重试。');
+      throw const ImageDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: ImageDownloadFailureReason.network,
+      );
     } catch (_) {
-      throw const ImageDownloadException('连接失败，请检查网络后重试。');
+      throw const ImageDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: ImageDownloadFailureReason.network,
+      );
     }
 
     if (response.statusCode != 200) {
+      final status = response.statusCode;
       discardHttpResponse(response);
-      throw ImageDownloadException('下载失败（HTTP ${response.statusCode}）');
+      final reason = switch (status) {
+        401 || 403 || 404 || 410 => ImageDownloadFailureReason.clientRejected,
+        408 => ImageDownloadFailureReason.timeout,
+        429 => ImageDownloadFailureReason.serverError,
+        >= 500 => ImageDownloadFailureReason.serverError,
+        >= 400 && < 500 => ImageDownloadFailureReason.clientRejected,
+        _ => ImageDownloadFailureReason.serverError,
+      };
+      throw ImageDownloadException(
+        '下载失败（HTTP $status）',
+        reason: reason,
+        httpStatus: status,
+      );
     }
 
     final contentType = _contentTypeOf(response.headers).toLowerCase();
@@ -222,7 +340,10 @@ class FeedImageSaver {
         _imageExts.any(lowerPath.endsWith);
     if (!contentType.startsWith('image/') && !isOctetImage) {
       discardHttpResponse(response);
-      throw const ImageDownloadException('返回的不是图片。');
+      throw const ImageDownloadException(
+        '返回的不是图片。',
+        reason: ImageDownloadFailureReason.invalidFormat,
+      );
     }
 
     final Uint8List bytes;
@@ -233,13 +354,27 @@ class FeedImageSaver {
         chunkTimeout: const Duration(seconds: 30),
       );
     } on HttpBodyTooLargeException {
-      throw const ImageDownloadException('图片超过 40 MB，已跳过。');
+      throw const ImageDownloadException(
+        '图片超过 40 MB，已跳过。',
+        reason: ImageDownloadFailureReason.tooLarge,
+      );
     } on TimeoutException {
-      throw const ImageDownloadException('下载超时，请稍后重试。');
+      throw const ImageDownloadException(
+        '下载超时，请稍后重试。',
+        reason: ImageDownloadFailureReason.timeout,
+      );
     } catch (_) {
-      throw const ImageDownloadException('下载失败，请稍后重试。');
+      throw const ImageDownloadException(
+        '下载失败，请稍后重试。',
+        reason: ImageDownloadFailureReason.network,
+      );
     }
-    if (bytes.isEmpty) throw const ImageDownloadException('图片文件是空的。');
+    if (bytes.isEmpty) {
+      throw const ImageDownloadException(
+        '图片文件是空的。',
+        reason: ImageDownloadFailureReason.invalidFormat,
+      );
+    }
 
     checkAccess();
     return repository.save(item: item, bytes: bytes);
@@ -248,28 +383,36 @@ class FeedImageSaver {
   Future<({SaveOutcome outcome, String hash, FeedItem stored})>
       savePluginOriginal(FeedItem item,
           {String? handle, bool Function()? canAccess}) async {
-    if (!item.isPluginWork) throw const ImageDownloadException('无法核验作品来源。');
+    if (!item.isPluginWork) {
+      throw const ImageDownloadException(
+        '无法核验作品来源。',
+        reason: ImageDownloadFailureReason.reconfirmRequired,
+      );
+    }
     void check() => checkFeedImageAccess(item,
         customBlockedTagsStore: customBlockedTagsStore, canAccess: canAccess);
     final original = await _pluginOriginal(item, handle, check);
-    final existing =
-        await repository.database.findByMediaUrl(original.stored.mediaUrl);
-    check();
-    if (existing != null) {
-      return (
-        outcome: SaveOutcome.alreadySaved,
-        hash: existing.sha256,
-        stored: original.stored
-      );
+    if (original.stable) {
+      final existing =
+          await repository.database.findByMediaUrl(original.stored.mediaUrl);
+      check();
+      if (existing != null) {
+        return (
+          outcome: SaveOutcome.alreadySaved,
+          hash: existing.sha256,
+          stored: original.stored
+        );
+      }
     }
     final bytes = await _readPluginImage(item, original.handle, check);
-    final outcome = await repository.save(
-        item: original.stored, bytes: bytes, checkAccess: check);
-    return (
-      outcome: outcome,
-      hash: sha256.convert(bytes).toString(),
-      stored: original.stored
-    );
+    final hash = sha256.convert(bytes).toString();
+    // 临时原图地址没有稳定身份时，持久化替代标识基于真实内容哈希。
+    final stored = original.stable
+        ? original.stored
+        : original.stored.copyWithMediaUrl('https://reference.invalid/$hash');
+    final outcome =
+        await repository.save(item: stored, bytes: bytes, checkAccess: check);
+    return (outcome: outcome, hash: hash, stored: stored);
   }
 
   void close() {

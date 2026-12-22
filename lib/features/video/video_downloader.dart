@@ -75,6 +75,7 @@ class VideoDownloader {
     this.maxBytes = maxVideoBytes,
     this.allowedDownloadUri,
     this.expectHls,
+    this.headersForUri,
   });
 
   final http.Client client;
@@ -85,6 +86,9 @@ class VideoDownloader {
   final bool Function(Uri uri)? allowedDownloadUri;
   final bool? expectHls;
 
+  /// 按当前目标地址动态计算最小请求头；用于 HLS 子清单、分片与重定向逐跳计算。
+  final Map<String, String> Function(Uri target)? headersForUri;
+
   Future<DownloadedVideo> download(
     Uri url, {
     Map<String, String> headers = const {},
@@ -92,7 +96,10 @@ class VideoDownloader {
     VideoDownloadCancelToken? cancelToken,
   }) async {
     if (url.scheme != 'http' && url.scheme != 'https') {
-      throw const VideoDownloadException('视频地址不是 http 或 https。');
+      throw const VideoDownloadException(
+        '视频地址不是 http 或 https。',
+        reason: VideoDownloadFailureReason.policyBlocked,
+      );
     }
     await tempDirectory.create(recursive: true);
     final file = File(
@@ -101,20 +108,26 @@ class VideoDownloader {
     );
     final writer = _Writer(file, maxBytes);
     try {
-      final response = await _open(url, headers);
+      final opened = await _open(url, headers);
+      final response = opened.response;
+      final finalUri = opened.finalUri;
       final contentType =
           (response.headers['content-type'] ?? '').toLowerCase();
-      final isPlaylist =
-          contentType.contains('mpegurl') || url.path.endsWith('.m3u8');
+      final isPlaylist = contentType.contains('mpegurl') ||
+          finalUri.path.toLowerCase().endsWith('.m3u8') ||
+          url.path.toLowerCase().endsWith('.m3u8');
       if (expectHls != null && expectHls != isPlaylist) {
-        await response.stream.listen(null).cancel();
-        throw const VideoDownloadException('下载格式已变化，请重新选择。');
+        discardHttpResponse(response);
+        throw const VideoDownloadException(
+          '下载格式已变化，请重新选择。',
+          reason: VideoDownloadFailureReason.formatChanged,
+        );
       }
       if (isPlaylist) {
         final text = await _readText(response);
         await _downloadHls(
           text,
-          url,
+          finalUri,
           writer,
           headers: headers,
           onProgress: onProgress,
@@ -123,7 +136,7 @@ class VideoDownloader {
       } else {
         await _downloadDirect(
           response,
-          url,
+          finalUri,
           contentType,
           writer,
           onProgress: onProgress,
@@ -137,46 +150,66 @@ class VideoDownloader {
     }
   }
 
-  Future<http.StreamedResponse> _open(
+  Future<_OpenedResponse> _open(
     Uri url,
     Map<String, String> headers,
   ) async {
     _checkTarget(url);
-    if (allowedDownloadUri == null && headers.keys.any(_isRestrictedHeader)) {
+    if (allowedDownloadUri == null) {
       return _openWithRedirectPolicy(url, headers);
     }
-    final http.StreamedResponse response;
-    try {
-      final request = http.Request('GET', url);
-      if (allowedDownloadUri != null) request.followRedirects = false;
-      if (headers.isNotEmpty) request.headers.addAll(headers);
-      response = await sendWithTimeout(client, request, timeout: _ioTimeout);
-    } on TimeoutException {
-      throw const VideoDownloadException('连接超时，请稍后重试。');
-    } on http.ClientException {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
-    } on SocketException {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
-    } catch (_) {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
-    }
+    final response = await _send(url, headers);
     if (response.statusCode != 200) {
-      // 把没用的响应读完关掉，避免连接一直占着。
-      unawaited(response.stream.drain<void>().catchError((_) {}));
-      throw VideoDownloadException('服务器返回 HTTP ${response.statusCode}。');
+      discardHttpResponse(response);
+      throw _statusFailure(response.statusCode);
     }
-    return response;
+    return _OpenedResponse(response, url);
+  }
+
+  Future<http.StreamedResponse> _send(
+    Uri target,
+    Map<String, String> headers,
+  ) async {
+    try {
+      final request = http.Request('GET', target)..followRedirects = false;
+      final effective = headersForUri?.call(target) ?? headers;
+      if (effective.isNotEmpty) request.headers.addAll(effective);
+      return await sendWithTimeout(client, request, timeout: _ioTimeout);
+    } on TimeoutException {
+      throw const VideoDownloadException(
+        '连接超时，请稍后重试。',
+        reason: VideoDownloadFailureReason.timeout,
+      );
+    } on http.ClientException {
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
+    } on SocketException {
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
+    } catch (_) {
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
+    }
   }
 
   void _checkTarget(Uri url) {
     if (isStreamingOnlySite(url) ||
         (url.scheme != 'https' && url.scheme != 'http') ||
         allowedDownloadUri?.call(url) == false) {
-      throw const VideoDownloadException('该地址不提供下载。');
+      throw const VideoDownloadException(
+        '该地址不提供下载。',
+        reason: VideoDownloadFailureReason.policyBlocked,
+      );
     }
   }
 
-  Future<http.StreamedResponse> _openWithRedirectPolicy(
+  Future<_OpenedResponse> _openWithRedirectPolicy(
     Uri url,
     Map<String, String> headers,
   ) async {
@@ -185,35 +218,32 @@ class VideoDownloader {
     var redirects = 0;
     while (true) {
       _checkTarget(current);
-      final http.StreamedResponse response;
-      try {
-        final request = http.Request('GET', current)..followRedirects = false;
-        if (currentHeaders.isNotEmpty) {
-          request.headers.addAll(currentHeaders);
-        }
-        response = await sendWithTimeout(client, request, timeout: _ioTimeout);
-      } on TimeoutException {
-        throw const VideoDownloadException('连接超时，请稍后重试。');
-      } on http.ClientException {
-        throw const VideoDownloadException('连接失败，请检查网络后重试。');
-      } on SocketException {
-        throw const VideoDownloadException('连接失败，请检查网络后重试。');
-      } catch (_) {
-        throw const VideoDownloadException('连接失败，请检查网络后重试。');
-      }
+      final response = await _send(current, currentHeaders);
       final location = _headerValue(response.headers, 'location');
       if (_isRedirect(response.statusCode) &&
           location != null &&
           location.isNotEmpty) {
-        unawaited(response.stream.drain<void>().catchError((_) {}));
+        discardHttpResponse(response);
         if (++redirects > 5) {
-          throw const VideoDownloadException('重定向次数过多。');
+          throw const VideoDownloadException(
+            '重定向次数过多。',
+            reason: VideoDownloadFailureReason.network,
+          );
         }
         final next = current.resolve(location);
         if (next.scheme != 'http' && next.scheme != 'https') {
-          throw const VideoDownloadException('该地址不提供下载。');
+          throw const VideoDownloadException(
+            '该地址不提供下载。',
+            reason: VideoDownloadFailureReason.policyBlocked,
+          );
         }
-        if (!_sameOrigin(current, next)) {
+        if (isStreamingOnlySite(next)) {
+          throw const VideoDownloadException(
+            '该地址不提供下载。',
+            reason: VideoDownloadFailureReason.policyBlocked,
+          );
+        }
+        if (headersForUri == null && !_sameOrigin(current, next)) {
           currentHeaders = {
             for (final entry in currentHeaders.entries)
               if (!_isRestrictedHeader(entry.key)) entry.key: entry.value,
@@ -223,10 +253,39 @@ class VideoDownloader {
         continue;
       }
       if (response.statusCode != 200) {
-        unawaited(response.stream.drain<void>().catchError((_) {}));
-        throw VideoDownloadException('服务器返回 HTTP ${response.statusCode}。');
+        discardHttpResponse(response);
+        throw _statusFailure(response.statusCode);
       }
-      return response;
+      return _OpenedResponse(response, current);
+    }
+  }
+
+  VideoDownloadException _statusFailure(int status) {
+    final reason = switch (status) {
+      401 || 403 || 404 || 410 => VideoDownloadFailureReason.clientRejected,
+      408 => VideoDownloadFailureReason.timeout,
+      429 => VideoDownloadFailureReason.serverError,
+      >= 500 => VideoDownloadFailureReason.serverError,
+      >= 300 && < 400 => VideoDownloadFailureReason.policyBlocked,
+      >= 400 && < 500 => VideoDownloadFailureReason.clientRejected,
+      _ => VideoDownloadFailureReason.serverError,
+    };
+    return VideoDownloadException(
+      '服务器返回 HTTP $status。',
+      reason: reason,
+      httpStatus: status,
+    );
+  }
+
+  HlsPlaylist _parsePlaylist(String text, Uri base) {
+    try {
+      return parseHlsPlaylist(text, base);
+    } on VideoDownloadException catch (error) {
+      if (error.reason != null) rethrow;
+      throw VideoDownloadException(
+        error.message,
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
   }
 
@@ -236,19 +295,34 @@ class VideoDownloader {
       await for (final chunk in response.stream.timeout(_ioTimeout)) {
         bytes.add(chunk);
         if (bytes.length > _maxPlaylistBytes) {
-          throw const VideoDownloadException('HLS 播放列表太大，不像是播放列表。');
+          throw const VideoDownloadException(
+            'HLS 播放列表太大，不像是播放列表。',
+            reason: VideoDownloadFailureReason.tooLarge,
+          );
         }
       }
     } on TimeoutException {
-      throw const VideoDownloadException('下载超时，请稍后重试。');
+      throw const VideoDownloadException(
+        '下载超时，请稍后重试。',
+        reason: VideoDownloadFailureReason.timeout,
+      );
     } on http.ClientException {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
     } on SocketException {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
     } on VideoDownloadException {
       rethrow;
     } catch (_) {
-      throw const VideoDownloadException('下载失败，请稍后重试。');
+      throw const VideoDownloadException(
+        '下载失败，请稍后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
     }
     return utf8.decode(bytes.takeBytes(), allowMalformed: true);
   }
@@ -269,11 +343,19 @@ class VideoDownloader {
     final isOctetStreamVideo =
         hasVideoExt && contentType.startsWith('application/octet-stream');
     if (!contentType.startsWith('video/') && !isOctetStreamVideo) {
-      throw const VideoDownloadException('地址返回的不是视频。');
+      discardHttpResponse(response);
+      throw const VideoDownloadException(
+        '地址返回的不是视频。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
     final total = response.contentLength;
     if (total != null && total > maxBytes) {
-      throw const VideoDownloadException('视频超过 500 MB，不保存。');
+      discardHttpResponse(response);
+      throw const VideoDownloadException(
+        '视频超过 500 MB，不保存。',
+        reason: VideoDownloadFailureReason.tooLarge,
+      );
     }
     try {
       await for (final chunk in response.stream.timeout(_ioTimeout)) {
@@ -287,21 +369,36 @@ class VideoDownloader {
         );
       }
     } on TimeoutException {
-      throw const VideoDownloadException('下载超时，请稍后重试。');
+      throw const VideoDownloadException(
+        '下载超时，请稍后重试。',
+        reason: VideoDownloadFailureReason.timeout,
+      );
     } on http.ClientException {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
     } on SocketException {
-      throw const VideoDownloadException('连接失败，请检查网络后重试。');
+      throw const VideoDownloadException(
+        '连接失败，请检查网络后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
     } on VideoDownloadException {
       rethrow;
     } on VideoDownloadCancelled {
       rethrow;
     } catch (_) {
-      throw const VideoDownloadException('下载失败，请稍后重试。');
+      throw const VideoDownloadException(
+        '下载失败，请稍后重试。',
+        reason: VideoDownloadFailureReason.network,
+      );
     }
     _throwIfCancelled(cancelToken);
     if (writer.size == 0) {
-      throw const VideoDownloadException('下载到的文件是空的。');
+      throw const VideoDownloadException(
+        '下载到的文件是空的。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
   }
 
@@ -313,48 +410,70 @@ class VideoDownloader {
     void Function(VideoDownloadProgress progress)? onProgress,
     VideoDownloadCancelToken? cancelToken,
   }) async {
-    var playlist = parseHlsPlaylist(playlistText, playlistUrl);
-    var mediaUrl = playlistUrl;
+    var playlist = _parsePlaylist(playlistText, playlistUrl);
     if (playlist is HlsMasterPlaylist) {
       if (expectHls != null) {
-        throw const VideoDownloadException('原下载档位已不可用，请回到作品重新选择。');
+        throw const VideoDownloadException(
+          '原下载档位已不可用，请回到作品重新选择。',
+          reason: VideoDownloadFailureReason.variantUnavailable,
+        );
       }
-      mediaUrl = playlist.best.url;
-      final response = await _open(mediaUrl, headers);
-      playlist = parseHlsPlaylist(await _readText(response), mediaUrl);
+      final mediaUrl = playlist.best.url;
+      final opened = await _open(mediaUrl, headers);
+      playlist =
+          _parsePlaylist(await _readText(opened.response), opened.finalUri);
     }
     if (playlist is! HlsMediaPlaylist) {
-      throw const VideoDownloadException('HLS 播放列表嵌套得太深，不支持保存。');
+      throw const VideoDownloadException(
+        'HLS 播放列表嵌套得太深，不支持保存。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
 
     final segments = playlist.segments;
     for (var i = 0; i < segments.length; i++) {
       _throwIfCancelled(cancelToken);
-      final response = await _open(segments[i], headers);
+      final opened = await _open(segments[i], headers);
+      final response = opened.response;
       var first = true;
       try {
         await for (final chunk in response.stream.timeout(_ioTimeout)) {
           _throwIfCancelled(cancelToken);
           if (first && chunk.isNotEmpty) {
             if (chunk.first != _tsSyncByte) {
-              throw VideoDownloadException('第 ${i + 1} 个分片不是视频数据。');
+              throw VideoDownloadException(
+                '第 ${i + 1} 个分片不是视频数据。',
+                reason: VideoDownloadFailureReason.formatChanged,
+              );
             }
             first = false;
           }
           await writer.add(chunk);
         }
       } on TimeoutException {
-        throw const VideoDownloadException('下载超时，请稍后重试。');
+        throw const VideoDownloadException(
+          '下载超时，请稍后重试。',
+          reason: VideoDownloadFailureReason.timeout,
+        );
       } on http.ClientException {
-        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+        throw const VideoDownloadException(
+          '连接失败，请检查网络后重试。',
+          reason: VideoDownloadFailureReason.network,
+        );
       } on SocketException {
-        throw const VideoDownloadException('连接失败，请检查网络后重试。');
+        throw const VideoDownloadException(
+          '连接失败，请检查网络后重试。',
+          reason: VideoDownloadFailureReason.network,
+        );
       } on VideoDownloadException {
         rethrow;
       } on VideoDownloadCancelled {
         rethrow;
       } catch (_) {
-        throw const VideoDownloadException('下载失败，请稍后重试。');
+        throw const VideoDownloadException(
+          '下载失败，请稍后重试。',
+          reason: VideoDownloadFailureReason.network,
+        );
       }
       onProgress?.call(
         VideoDownloadProgress(
@@ -366,7 +485,10 @@ class VideoDownloader {
     }
     _throwIfCancelled(cancelToken);
     if (writer.size == 0) {
-      throw const VideoDownloadException('下载到的文件是空的。');
+      throw const VideoDownloadException(
+        '下载到的文件是空的。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
   }
 
@@ -375,6 +497,13 @@ class VideoDownloader {
       throw const VideoDownloadCancelled();
     }
   }
+}
+
+class _OpenedResponse {
+  const _OpenedResponse(this.response, this.finalUri);
+
+  final http.StreamedResponse response;
+  final Uri finalUri;
 }
 
 /// 把数据块依次写进文件，同时累计 SHA-256 和大小，超过上限就报错。
@@ -395,7 +524,10 @@ class _Writer {
   Future<void> add(List<int> chunk) async {
     size += chunk.length;
     if (size > _maxBytes) {
-      throw const VideoDownloadException('视频超过 500 MB，不保存。');
+      throw const VideoDownloadException(
+        '视频超过 500 MB，不保存。',
+        reason: VideoDownloadFailureReason.tooLarge,
+      );
     }
     _hash.add(chunk);
     _sink.add(chunk);

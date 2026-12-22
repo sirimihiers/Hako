@@ -170,5 +170,41 @@ void main() {
         expect(isStreamingOnlySite(Uri.parse(url)), isFalse, reason: url);
       }
     });
+
+    test('带 DNS 末尾点的主域、子域和短链同样命中禁存判断与官方嵌入', () {
+      for (final url in [
+        'https://youtube.com./watch?v=AbCdEfGh123',
+        'https://www.youtube.com./watch?v=AbCdEfGh123',
+        'https://youtu.be./AbCdEfGh123',
+        'https://www.bilibili.com./video/BV1xx411c7mD',
+        'https://b23.tv./abc123',
+        'https://www.nicovideo.jp./watch/sm9',
+        'https://nico.ms./sm9',
+        'https://hanime1.me./watch?v=1',
+        'https://hanime1.me../watch?v=1',
+      ]) {
+        expect(isStreamingOnlySite(Uri.parse(url)), isTrue, reason: url);
+      }
+      expect(
+        embedOf('https://www.youtube.com./watch?v=AbCdEfGh123')
+            ?.embedUrl
+            .toString(),
+        'https://www.youtube.com/embed/AbCdEfGh123',
+      );
+      expect(
+        embedOf('https://youtu.be./AbCdEfGh123')?.embedUrl.toString(),
+        'https://www.youtube.com/embed/AbCdEfGh123',
+      );
+      expect(
+        embedOf('https://www.bilibili.com./video/BV1xx411c7mD')
+            ?.embedUrl
+            .toString(),
+        'https://player.bilibili.com/player.html?bvid=BV1xx411c7mD&p=1',
+      );
+      expect(
+        embedOf('https://nico.ms./sm9')?.embedUrl.toString(),
+        'https://embed.nicovideo.jp/watch/sm9',
+      );
+    });
   });
 }

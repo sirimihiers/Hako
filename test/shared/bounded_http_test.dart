@@ -38,6 +38,36 @@ void main() {
       );
       expect(response.statusCode, 200);
     });
+
+    test('超时后迟到的响应会被自动取消清理', () async {
+      var cancelled = false;
+      final pending = Completer<http.StreamedResponse>();
+      final client = MockClient.streaming((request, bodyStream) {
+        return pending.future;
+      });
+      addTearDown(client.close);
+      final controller = StreamController<List<int>>(
+        onCancel: () {
+          cancelled = true;
+        },
+      );
+      addTearDown(controller.close);
+
+      await expectLater(
+        sendWithTimeout(
+          client,
+          http.Request('GET', Uri.parse('https://example.test/late')),
+          timeout: const Duration(milliseconds: 30),
+        ),
+        throwsA(isA<TimeoutException>()),
+      );
+
+      pending.complete(http.StreamedResponse(controller.stream, 200));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(cancelled, isTrue);
+      expect(controller.hasListener, isFalse);
+    });
   });
 
   group('readBoundedHttpBytes', () {
@@ -121,6 +151,27 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(cancelled, isTrue);
       expect(controller.hasListener, isFalse);
+    });
+
+    test('异常流的 cancel 永不结束时不会阻塞拒绝路径', () async {
+      final never = Completer<void>();
+      final controller = StreamController<List<int>>(
+        onCancel: () => never.future,
+      );
+      addTearDown(() {
+        if (!never.isCompleted) never.complete();
+      });
+      final response = http.StreamedResponse(
+        controller.stream,
+        200,
+        contentLength: 11,
+      );
+
+      await expectLater(
+        readBoundedHttpBytes(response, maxBytes: 10)
+            .timeout(const Duration(seconds: 6)),
+        throwsA(isA<HttpBodyTooLargeException>()),
+      );
     });
 
     test('丢弃未读取的响应流会取消订阅', () async {

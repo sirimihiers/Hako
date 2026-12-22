@@ -1500,4 +1500,308 @@ void main() {
     expect(page.items, isEmpty);
     expect(requests, 0);
   });
+
+  test('旧列表请求慢返回时不覆盖新分页状态，也不触发旧详情', () async {
+    final slowSearch = Completer<http.Response>();
+    final searchStarted = Completer<void>();
+    var searchHits = 0;
+    final watchIds = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        searchHits++;
+        if (searchHits == 1) {
+          if (!searchStarted.isCompleted) searchStarted.complete();
+          return slowSearch.future;
+        }
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=201">New A</a></div>
+  <div class="horizontal-card"><a href="/watch?v=202">New B</a></div>
+</div>
+''');
+      }
+      final id = request.url.queryParameters['v']!;
+      watchIds.add(id);
+      return _html(_watchPage(id, ['animation']));
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client, pageSize: 1);
+
+    final oldRequest = source.fetchPage();
+    await searchStarted.future;
+    final fresh = await source.fetchPage();
+    expect(fresh.items.single.id, 'hanime:201');
+    expect(fresh.nextCursor, isNotNull);
+    expect(watchIds, contains('201'));
+    expect(watchIds, isNot(contains('101')));
+
+    slowSearch.complete(_html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=101">Old</a></div>
+</div>
+'''));
+    final oldPage = await oldRequest;
+    expect(oldPage.items, isEmpty);
+    expect(watchIds, isNot(contains('101')));
+
+    final more = await source.fetchPage(cursor: fresh.nextCursor);
+    expect(more.items.single.id, 'hanime:202');
+    expect(watchIds, contains('202'));
+  });
+
+  test('旧代次多卡片慢列表在刷新后返回时不得触发预取或污染缓存', () async {
+    final dir =
+        await Directory.systemTemp.createTemp('hanime_stale_prefetch_');
+    final cache = HanimeFeedCache(
+      resolveFile: () async => File('${dir.path}/cache.json'),
+    );
+    addTearDown(() async {
+      await cache.clearStorage();
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    final slowSearch = Completer<http.Response>();
+    final searchStarted = Completer<void>();
+    var searchHits = 0;
+    final watchIds = <String>[];
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        searchHits++;
+        if (searchHits == 1) {
+          if (!searchStarted.isCompleted) searchStarted.complete();
+          return slowSearch.future;
+        }
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=201">New A</a></div>
+  <div class="horizontal-card"><a href="/watch?v=202">New B</a></div>
+</div>
+''');
+      }
+      final id = request.url.queryParameters['v']!;
+      watchIds.add(id);
+      return _html(_watchPage(id, ['animation']));
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client, cache: cache, pageSize: 1);
+
+    final oldRequest = source.fetchPage();
+    await searchStarted.future;
+    final fresh = await source.fetchPage();
+    expect(fresh.items.single.id, 'hanime:201');
+
+    slowSearch.complete(_html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=101">Old 1</a></div>
+  <div class="horizontal-card"><a href="/watch?v=102">Old 2</a></div>
+  <div class="horizontal-card"><a href="/watch?v=103">Old 3</a></div>
+  <div class="horizontal-card"><a href="/watch?v=104">Old 4</a></div>
+</div>
+'''));
+    final oldPage = await oldRequest;
+    expect(oldPage.items, isEmpty);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    for (final oldId in ['101', '102', '103', '104']) {
+      expect(watchIds, isNot(contains(oldId)));
+      expect(cache.read('hanime:$oldId'), isNull);
+    }
+    expect(cache.read('hanime:201'), isNotNull);
+  });
+
+  test('多分类联合请求在并发刷新或 invalidateCache 后不再推进下一分类或污染缓存', () async {
+    for (final mode in ['refresh', 'invalidate']) {
+      final dir =
+          await Directory.systemTemp.createTemp('hanime_union_generation_');
+      final cache = HanimeFeedCache(
+        resolveFile: () async => File('${dir.path}/cache.json'),
+      );
+      addTearDown(() async {
+        await cache.clearStorage();
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final slowFirst = Completer<http.Response>();
+      final firstStarted = Completer<void>();
+      final requestedGenres = <String>[];
+      final watchIds = <String>[];
+      var firstGenreHits = 0;
+      final client = MockClient((request) async {
+        if (request.url.path == '/search') {
+          final genre = request.url.queryParameters['genre'] ?? '';
+          requestedGenres.add(genre);
+          if (genre == HanimeGenre.cg3d.queryValue) {
+            firstGenreHits++;
+            if (firstGenreHits == 1) {
+              if (!firstStarted.isCompleted) firstStarted.complete();
+              return slowFirst.future;
+            }
+            return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=501">Fresh A</a></div>
+</div>
+''');
+          }
+          return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=601">Second Cat</a></div>
+</div>
+''');
+        }
+        final id = request.url.queryParameters['v']!;
+        watchIds.add(id);
+        return _html(
+          _watchPage(
+            id,
+            ['animation'],
+            genre: id == '601'
+                ? HanimeGenre.animation2d.queryValue!
+                : HanimeGenre.cg3d.queryValue!,
+          ),
+        );
+      });
+      addTearDown(client.close);
+      final source = HanimeFeedSource(
+        client: client,
+        cache: cache,
+        browseOptions: HanimeBrowseOptions(
+          sort: HanimeSort.latest,
+          genres: const [HanimeGenre.cg3d, HanimeGenre.animation2d],
+        ),
+        pageSize: 1,
+      );
+
+      final oldRequest = source.fetchPage();
+      await firstStarted.future;
+      Future<FeedPage>? freshRequest;
+      if (mode == 'refresh') {
+        freshRequest = source.fetchPage();
+      } else {
+        source.invalidateCache();
+      }
+
+      slowFirst.complete(_html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=401">Old A</a></div>
+</div>
+'''));
+      final oldPage = await oldRequest;
+      expect(oldPage.items, isEmpty);
+      expect(watchIds, isNot(contains('401')));
+      expect(cache.read('hanime:401'), isNull);
+
+      if (freshRequest != null) {
+        final freshPage = await freshRequest;
+        expect(freshPage.items.map((i) => i.id), contains('hanime:501'));
+        expect(freshPage.items.map((i) => i.id), isNot(contains('hanime:401')));
+      } else {
+        expect(
+          requestedGenres,
+          [HanimeGenre.cg3d.queryValue],
+        );
+        expect(watchIds, isEmpty);
+        expect(cache.read('hanime:601'), isNull);
+      }
+    }
+  });
+
+  test('旧代次慢详情不污染新请求缓存，也不被新代次复用', () async {
+    final dir =
+        await Directory.systemTemp.createTemp('hanime_generation_detail_');
+    final cache = HanimeFeedCache(
+      resolveFile: () async => File('${dir.path}/cache.json'),
+    );
+    addTearDown(() async {
+      await cache.clearStorage();
+      if (await dir.exists()) await dir.delete(recursive: true);
+    });
+    final oldDetail = Completer<http.Response>();
+    final oldDetailStarted = Completer<void>();
+    var watchHits = 0;
+    final client = MockClient((request) async {
+      if (request.url.path == '/search') {
+        return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=101">Work</a></div>
+</div>
+''');
+      }
+      expect(request.url.queryParameters['v'], '101');
+      watchHits++;
+      if (watchHits == 1) {
+        if (!oldDetailStarted.isCompleted) oldDetailStarted.complete();
+        return oldDetail.future;
+      }
+      return _html(_watchPage('101', ['animation', 'R-18']));
+    });
+    addTearDown(client.close);
+    final source = HanimeFeedSource(client: client, cache: cache, pageSize: 1);
+
+    final oldRequest = source.fetchPage();
+    await oldDetailStarted.future;
+    final fresh = await source.fetchPage();
+    expect(fresh.items.single.id, 'hanime:101');
+    expect(fresh.items.single.tags, contains('R-18'));
+    expect(watchHits, 2);
+
+    oldDetail.complete(_html(_watchPage('101', ['animation'])));
+    final oldPage = await oldRequest;
+    expect(oldPage.items, isEmpty);
+    await Future<void>.delayed(Duration.zero);
+    final cached = cache.read('hanime:101');
+    expect(cached, isNotNull);
+    expect(cached!.tags, contains('R-18'));
+  });
+
+  test('取消或失效后迟到详情不会写入缓存或覆盖新结果', () async {
+    for (final mode in ['cancel', 'invalidate']) {
+      final dir =
+          await Directory.systemTemp.createTemp('hanime_generation_late_');
+      final cache = HanimeFeedCache(
+        resolveFile: () async => File('${dir.path}/cache.json'),
+      );
+      addTearDown(() async {
+        await cache.clearStorage();
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final lateDetail = Completer<http.Response>();
+      final lateStarted = Completer<void>();
+      var searchHits = 0;
+      final client = MockClient((request) async {
+        if (request.url.path == '/search') {
+          searchHits++;
+          final id = searchHits == 1 ? '301' : '302';
+          return _html('''
+<div class="content-padding">
+  <div class="horizontal-card"><a href="/watch?v=$id">Work</a></div>
+</div>
+''');
+        }
+        final id = request.url.queryParameters['v']!;
+        if (id == '301') {
+          if (!lateStarted.isCompleted) lateStarted.complete();
+          return lateDetail.future;
+        }
+        return _html(_watchPage('302', ['animation']));
+      });
+      addTearDown(client.close);
+      final source =
+          HanimeFeedSource(client: client, cache: cache, pageSize: 1);
+
+      final oldRequest = source.fetchPage();
+      await lateStarted.future;
+      if (mode == 'cancel') {
+        source.cancelActiveRequests();
+      } else {
+        source.invalidateCache();
+      }
+      final fresh = await source.fetchPage();
+      expect(fresh.items.single.id, 'hanime:302', reason: mode);
+
+      lateDetail.complete(_html(_watchPage('301', ['animation'])));
+      final oldPage = await oldRequest;
+      expect(oldPage.items, isEmpty, reason: mode);
+      await Future<void>.delayed(Duration.zero);
+      expect(cache.read('hanime:301'), isNull, reason: mode);
+      expect(cache.read('hanime:302'), isNotNull, reason: mode);
+    }
+  });
 }

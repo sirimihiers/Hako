@@ -7,6 +7,7 @@ import '../../shared/media_headers.dart';
 import '../saved/data/download_manager.dart';
 import '../saved/data/saved_repository.dart';
 import 'data/content_rules.dart';
+import 'data/feed_source.dart';
 import 'image_saver.dart';
 import 'model/feed_item.dart';
 import 'model/source_capabilities.dart';
@@ -127,16 +128,44 @@ class LibraryDownloadExecutor
         kind: DownloadFailureKind.policyBlocked,
       );
     }
-    if (item.isPluginWork &&
-        (item.rating == ContentRating.adult ||
-            item.hasExplicitAdultRating ||
-            item.pluginAccess?.detailTags.any(rules.isBlocked) == true)) {
-      return const DownloadTaskFailure(
-        '这条内容未通过屏蔽规则检查，不能保存。',
-        kind: DownloadFailureKind.policyBlocked,
-      );
+    if (item.isPluginWork) {
+      final grant = item.pluginAccess;
+      final blockedByRules = item.rating == ContentRating.adult ||
+          item.hasExplicitAdultRating ||
+          grant?.detailTags.any(rules.isBlocked) == true;
+      // 插件详情发现禁用内容或声明禁下会撤销授权；来源仍可用时归为规则拦截，
+      // 不能被后续「授权已失效」覆盖成 reconfirmRequired。
+      final revokedByPolicy = grant != null &&
+          !grant.canSaveLocally &&
+          _pluginSourceAvailable(task);
+      if (blockedByRules || revokedByPolicy) {
+        return const DownloadTaskFailure(
+          '这条内容未通过屏蔽规则检查，不能保存。',
+          kind: DownloadFailureKind.policyBlocked,
+        );
+      }
     }
     return null;
+  }
+
+  bool _pluginSourceAvailable(DownloadTask task) {
+    final store = sourcesStore;
+    if (store == null) return true;
+    final pluginId = _pluginIdFromItemId(task.itemId);
+    if (pluginId != null) {
+      final installed = store.installedPlugins
+          .where((entry) => entry.current.id == pluginId)
+          .firstOrNull;
+      if (installed == null || !installed.enabled) return false;
+    }
+    final scope = task.pluginAccess?.cacheScope;
+    if (scope != null &&
+        !store.prefs.pluginRuntimes.any(
+          (runtime) => identical(runtime, scope) && runtime.enabled,
+        )) {
+      return false;
+    }
+    return true;
   }
 
   DownloadTaskFailure? _sourceStateFailure(FeedItem item, DownloadTask task) {
@@ -202,19 +231,84 @@ class LibraryDownloadExecutor
     DownloadTask task,
     ImageDownloadException error,
   ) {
+    final reason = error.reason;
     final state = _policyFailure(item, task) ?? _sourceStateFailure(item, task);
-    if (state != null) return state.kind;
-    final message = error.message;
-    if (message.contains('屏蔽') ||
-        message.contains('仅支持在线播放') ||
-        message.contains('未通过保存检查') ||
-        message.contains('未通过来源校验')) {
-      return DownloadFailureKind.policyBlocked;
+    if (state != null) {
+      if (state.kind == DownloadFailureKind.reconfirmRequired &&
+          (reason == ImageDownloadFailureReason.policyBlocked ||
+              reason == ImageDownloadFailureReason.tooLarge)) {
+        return DownloadFailureKind.policyBlocked;
+      }
+      return state.kind;
     }
-    if (message.contains('暂不可用') || message.contains('无法核验')) {
-      return DownloadFailureKind.reconfirmRequired;
+    return switch (reason) {
+      ImageDownloadFailureReason.policyBlocked ||
+      ImageDownloadFailureReason.tooLarge =>
+        DownloadFailureKind.policyBlocked,
+      ImageDownloadFailureReason.sourceUnavailable =>
+        DownloadFailureKind.sourceUnavailable,
+      ImageDownloadFailureReason.clientRejected ||
+      ImageDownloadFailureReason.invalidFormat ||
+      ImageDownloadFailureReason.reconfirmRequired =>
+        DownloadFailureKind.reconfirmRequired,
+      ImageDownloadFailureReason.network ||
+      ImageDownloadFailureReason.timeout ||
+      ImageDownloadFailureReason.serverError ||
+      null =>
+        DownloadFailureKind.retryable,
+    };
+  }
+
+  DownloadFailureKind _videoFailureKind(
+    FeedItem item,
+    DownloadTask task,
+    VideoDownloadException error,
+  ) {
+    final reason = error.reason;
+    final state = _policyFailure(item, task) ?? _sourceStateFailure(item, task);
+    if (state != null) {
+      if (state.kind == DownloadFailureKind.reconfirmRequired &&
+          (reason == VideoDownloadFailureReason.policyBlocked ||
+              reason == VideoDownloadFailureReason.tooLarge)) {
+        return DownloadFailureKind.policyBlocked;
+      }
+      return state.kind;
     }
-    return DownloadFailureKind.retryable;
+    return switch (reason) {
+      VideoDownloadFailureReason.policyBlocked ||
+      VideoDownloadFailureReason.tooLarge =>
+        DownloadFailureKind.policyBlocked,
+      VideoDownloadFailureReason.sourceUnavailable =>
+        DownloadFailureKind.sourceUnavailable,
+      VideoDownloadFailureReason.clientRejected ||
+      VideoDownloadFailureReason.formatChanged ||
+      VideoDownloadFailureReason.variantUnavailable ||
+      VideoDownloadFailureReason.reconfirmRequired =>
+        DownloadFailureKind.reconfirmRequired,
+      VideoDownloadFailureReason.network ||
+      VideoDownloadFailureReason.timeout ||
+      VideoDownloadFailureReason.serverError ||
+      null =>
+        DownloadFailureKind.retryable,
+    };
+  }
+
+  DownloadTaskFailure _classifyFeedFailure(
+    FeedItem item,
+    DownloadTask task,
+    FeedSourceException error,
+  ) {
+    final state = _policyFailure(item, task) ?? _sourceStateFailure(item, task);
+    if (state != null) return state;
+    final kind = switch (error.kind) {
+      FeedFailureKind.timeout ||
+      FeedFailureKind.network ||
+      FeedFailureKind.rateLimited ||
+      FeedFailureKind.serverError =>
+        DownloadFailureKind.retryable,
+      _ => DownloadFailureKind.reconfirmRequired,
+    };
+    return DownloadTaskFailure(error.message, kind: kind);
   }
 
   DownloadTaskFailure _classifyVideoFailure(
@@ -222,28 +316,14 @@ class LibraryDownloadExecutor
     DownloadTask task,
     DownloadTaskFailure error,
   ) {
+    if (error.kind != DownloadFailureKind.retryable) {
+      if (error.kind == DownloadFailureKind.policyBlocked) return error;
+      final policy = _policyFailure(item, task);
+      if (policy != null) return policy;
+      return error;
+    }
     final state = _policyFailure(item, task) ?? _sourceStateFailure(item, task);
     if (state != null) return state;
-    if (error.kind != DownloadFailureKind.retryable) return error;
-    final message = error.message;
-    if (message == '原下载档位已不可用，请回到作品重新选择。' ||
-        message == '作品文件已变化，请回到作品重新选择。' ||
-        message == '这条作品没有可确认的下载许可。') {
-      return DownloadTaskFailure(
-        message,
-        kind: DownloadFailureKind.reconfirmRequired,
-      );
-    }
-    final statusMatch = RegExp(r'HTTP ([0-9]{3})').firstMatch(message);
-    if (statusMatch != null) {
-      final code = int.tryParse(statusMatch.group(1)!);
-      if (code == 401 || code == 403 || code == 404 || code == 410) {
-        return DownloadTaskFailure(
-          message,
-          kind: DownloadFailureKind.reconfirmRequired,
-        );
-      }
-    }
     return error;
   }
 
@@ -272,6 +352,8 @@ class LibraryDownloadExecutor
         error.message,
         kind: _imageFailureKind(item, task, error),
       );
+    } on FeedSourceException catch (error) {
+      throw _classifyFeedFailure(item, task, error);
     }
   }
 
@@ -288,12 +370,19 @@ class LibraryDownloadExecutor
       selected = await _videos.select(item, task.videoQuality);
     } on DownloadTaskFailure catch (error) {
       throw _classifyVideoFailure(item, task, error);
+    } on FeedSourceException catch (error) {
+      throw _classifyFeedFailure(item, task, error);
     } on TimeoutException {
       throw const DownloadTaskFailure(
         '确认下载许可超时，请稍后重试。',
         kind: DownloadFailureKind.retryable,
       );
     } on SocketException {
+      throw const DownloadTaskFailure(
+        '连接失败，请检查网络后重试。',
+        kind: DownloadFailureKind.retryable,
+      );
+    } on http.ClientException {
       throw const DownloadTaskFailure(
         '连接失败，请检查网络后重试。',
         kind: DownloadFailureKind.retryable,
@@ -364,18 +453,12 @@ class LibraryDownloadExecutor
     } on DownloadTaskFailure catch (error) {
       throw _classifyVideoFailure(selected.item, task, error);
     } on VideoDownloadException catch (error) {
-      final state = _policyFailure(selected.item, task) ??
-          _sourceStateFailure(selected.item, task);
-      if (state != null) throw state;
-      final policy = error.message.contains('屏蔽') ||
-          error.message.contains('仅支持在线播放') ||
-          error.message.contains('不允许');
       throw DownloadTaskFailure(
         error.message,
-        kind: policy
-            ? DownloadFailureKind.policyBlocked
-            : DownloadFailureKind.retryable,
+        kind: _videoFailureKind(selected.item, task, error),
       );
+    } on FeedSourceException catch (error) {
+      throw _classifyFeedFailure(selected.item, task, error);
     } on FileSystemException {
       throw const DownloadTaskFailure(
         '写入收藏目录失败，请检查可用空间后重试。',
@@ -387,6 +470,11 @@ class LibraryDownloadExecutor
         kind: DownloadFailureKind.retryable,
       );
     } on SocketException {
+      throw const DownloadTaskFailure(
+        '连接失败，请检查网络后重试。',
+        kind: DownloadFailureKind.retryable,
+      );
+    } on http.ClientException {
       throw const DownloadTaskFailure(
         '连接失败，请检查网络后重试。',
         kind: DownloadFailureKind.retryable,

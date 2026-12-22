@@ -51,12 +51,18 @@ HlsPlaylist parseHlsPlaylist(String text, Uri baseUrl) {
       if (line.trim().isNotEmpty) line.trim(),
   ];
   if (lines.isEmpty || lines.first != '#EXTM3U') {
-    throw const VideoDownloadException('这不是有效的 HLS 播放列表。');
+    throw const VideoDownloadException(
+      '这不是有效的 HLS 播放列表。',
+      reason: VideoDownloadFailureReason.formatChanged,
+    );
   }
   if (lines.any((line) =>
       line.startsWith('#EXT-X-SESSION-KEY:') ||
       (line.startsWith('#EXT-X-KEY:') && line != '#EXT-X-KEY:METHOD=NONE'))) {
-    throw const VideoDownloadException('这个视频是加密的，暂不支持保存。');
+    throw const VideoDownloadException(
+      '这个视频是加密的，暂不支持保存。',
+      reason: VideoDownloadFailureReason.formatChanged,
+    );
   }
   if (lines.any((line) => line.startsWith('#EXT-X-STREAM-INF'))) {
     return _parseMaster(lines, baseUrl);
@@ -64,7 +70,10 @@ HlsPlaylist parseHlsPlaylist(String text, Uri baseUrl) {
   if (lines.any((line) => line.startsWith('#EXTINF'))) {
     return _parseMedia(lines, baseUrl);
   }
-  throw const VideoDownloadException('这不是有效的 HLS 播放列表。');
+  throw const VideoDownloadException(
+    '这不是有效的 HLS 播放列表。',
+    reason: VideoDownloadFailureReason.formatChanged,
+  );
 }
 
 final _resolution =
@@ -78,11 +87,17 @@ HlsMasterPlaylist _parseMaster(List<String> lines, Uri baseUrl) {
     if (line.startsWith('#EXT-X-MEDIA:') &&
         line.contains('TYPE=AUDIO') &&
         line.contains('URI=')) {
-      throw const VideoDownloadException('这个视频的音频是单独的轨道，暂不支持保存。');
+      throw const VideoDownloadException(
+        '这个视频的音频是单独的轨道，暂不支持保存。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
     if (!line.startsWith('#EXT-X-STREAM-INF:')) continue;
     if (i + 1 >= lines.length || lines[i + 1].startsWith('#')) {
-      throw const VideoDownloadException('HLS 播放列表格式不对：缺少画质的地址。');
+      throw const VideoDownloadException(
+        'HLS 播放列表格式不对：缺少画质的地址。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
     final bandwidth = _bandwidth.firstMatch(line)?.group(1);
     final resolution = _resolution.firstMatch(line);
@@ -96,7 +111,10 @@ HlsMasterPlaylist _parseMaster(List<String> lines, Uri baseUrl) {
     );
   }
   if (variants.isEmpty) {
-    throw const VideoDownloadException('HLS 播放列表里没有可用的画质。');
+    throw const VideoDownloadException(
+      'HLS 播放列表里没有可用的画质。',
+      reason: VideoDownloadFailureReason.formatChanged,
+    );
   }
   return HlsMasterPlaylist(variants);
 }
@@ -106,19 +124,31 @@ HlsMediaPlaylist _parseMedia(List<String> lines, Uri baseUrl) {
   var ended = false;
   for (final line in lines) {
     if (line.startsWith('#EXT-X-MAP:')) {
-      throw const VideoDownloadException('这个视频是分段 mp4 格式，暂不支持保存。');
+      throw const VideoDownloadException(
+        '这个视频是分段 mp4 格式，暂不支持保存。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
     if (line.startsWith('#EXT-X-BYTERANGE:')) {
-      throw const VideoDownloadException('这个视频的分片按字节范围切分，暂不支持保存。');
+      throw const VideoDownloadException(
+        '这个视频的分片按字节范围切分，暂不支持保存。',
+        reason: VideoDownloadFailureReason.formatChanged,
+      );
     }
     if (line == '#EXT-X-ENDLIST') ended = true;
     if (!line.startsWith('#')) segments.add(baseUrl.resolve(line));
   }
   if (!ended) {
-    throw const VideoDownloadException('这是直播流，不能保存。');
+    throw const VideoDownloadException(
+      '这是直播流，不能保存。',
+      reason: VideoDownloadFailureReason.formatChanged,
+    );
   }
   if (segments.isEmpty) {
-    throw const VideoDownloadException('HLS 播放列表里没有视频分片。');
+    throw const VideoDownloadException(
+      'HLS 播放列表里没有视频分片。',
+      reason: VideoDownloadFailureReason.formatChanged,
+    );
   }
   return HlsMediaPlaylist(segments);
 }

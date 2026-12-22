@@ -1,10 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:html/parser.dart' as html;
 import 'package:http/http.dart' as http;
 
+import '../../shared/bounded_http.dart';
 import '../../shared/media_headers.dart';
 import '../discover/data/content_rules.dart';
 import '../discover/model/feed_item.dart';
@@ -15,8 +15,14 @@ import 'hls_playlist.dart';
 import 'video_download_exception.dart';
 import 'video_link.dart';
 
-const _denied = DownloadTaskFailure('这条作品没有可确认的下载许可。');
-const _missing = DownloadTaskFailure('原下载档位已不可用，请回到作品重新选择。');
+const _denied = DownloadTaskFailure(
+  '这条作品没有可确认的下载许可。',
+  kind: DownloadFailureKind.policyBlocked,
+);
+const _missing = DownloadTaskFailure(
+  '原下载档位已不可用，请回到作品重新选择。',
+  kind: DownloadFailureKind.reconfirmRequired,
+);
 
 /// 地址只在本次请求中使用。任务和收藏记录仅使用作品页与下载档位组成的稳定标识。
 class VideoDownloadOption {
@@ -46,6 +52,7 @@ class VideoDownloadCatalog {
     if (item.isPluginWork) return allowsPlugin(item, rules());
     if (item.source != SourceId.danbooru ||
         item.kind != MediaKind.video ||
+        !item.hasVerifiedOriginal ||
         !enabled() ||
         item.rating == ContentRating.adult ||
         item.hasExplicitAdultRating ||
@@ -74,6 +81,7 @@ class VideoDownloadCatalog {
     return item.isPluginWork &&
         item.source == SourceId.custom &&
         item.kind == MediaKind.video &&
+        item.hasVerifiedOriginal &&
         grant != null &&
         grant.canSaveLocally &&
         grant.workId == item.id &&
@@ -173,13 +181,19 @@ class VideoDownloadCatalog {
 
     final links =
         document.querySelectorAll('#post-option-download a[download][href]');
+    VideoDownloadException? variantFormatFailure;
+    var hasPolicyRejectedCandidate = false;
     for (final link in links) {
       if (['data-drm', 'data-live', 'data-encrypted']
           .any(link.attributes.containsKey)) {
+        hasPolicyRejectedCandidate = true;
         continue;
       }
       final url = page.resolve(link.attributes['href']!);
-      if (!isDownloadUri(url)) continue;
+      if (!isDownloadUri(url)) {
+        hasPolicyRejectedCandidate = true;
+        continue;
+      }
       final path = url.path.toLowerCase();
       final dims = links.length == 1 ? info : link;
       final width = _dimension(dims.attributes['data-width']);
@@ -189,32 +203,51 @@ class VideoDownloadCatalog {
         add(url, path.split('.').last, width, height);
       } else if (path.endsWith('.m3u8')) {
         final playlist = parseHlsPlaylist(await _read(url), url);
-        if (playlist is HlsMediaPlaylist &&
-            playlist.segments.every(isDownloadUri)) {
-          add(url, 'hls', width, height);
+        if (playlist is HlsMediaPlaylist) {
+          if (playlist.segments.every(isDownloadUri)) {
+            add(url, 'hls', width, height);
+          } else {
+            hasPolicyRejectedCandidate = true;
+          }
         } else if (playlist is HlsMasterPlaylist) {
           for (final variant in playlist.variants) {
-            if (variant.width == null ||
-                variant.height == null ||
-                !isDownloadUri(variant.url)) {
+            if (!isDownloadUri(variant.url)) {
+              hasPolicyRejectedCandidate = true;
+              continue;
+            }
+            if (variant.width == null || variant.height == null) {
               continue;
             }
             if (!allows(item)) throw _denied;
             try {
               final media =
                   parseHlsPlaylist(await _read(variant.url), variant.url);
-              if (media is HlsMediaPlaylist &&
-                  media.segments.every(isDownloadUri)) {
-                add(variant.url, 'hls', variant.width, variant.height);
+              if (media is HlsMediaPlaylist) {
+                if (media.segments.every(isDownloadUri)) {
+                  add(variant.url, 'hls', variant.width, variant.height);
+                } else {
+                  hasPolicyRejectedCandidate = true;
+                }
               }
-            } on VideoDownloadException {
-              // 直播、加密或不支持的分片格式不参与选档。
+            } on VideoDownloadException catch (error) {
+              // 直播、加密或不支持的分片格式不参与选档；仅在所有候选均因格式失效且
+              // 不存在策略拒绝候选时，按 reconfirmRequired 归类。
+              variantFormatFailure ??= error;
             }
           }
         }
       }
     }
-    if (choices.isEmpty || !allows(item) || tags.any(rules().isBlocked)) {
+    if (!allows(item) || tags.any(rules().isBlocked)) {
+      throw _denied;
+    }
+    if (choices.isEmpty) {
+      if (variantFormatFailure != null && !hasPolicyRejectedCandidate) {
+        throw DownloadTaskFailure(
+          variantFormatFailure.message,
+          kind: DownloadFailureKind.reconfirmRequired,
+        );
+      }
       throw _denied;
     }
     return choices.values.toList();
@@ -231,19 +264,28 @@ class VideoDownloadCatalog {
       ..followRedirects = false
       ..headers['User-Agent'] = hakoUserAgent;
     const timeout = Duration(seconds: 10);
-    final response = await client.send(request).timeout(timeout);
+    final response = await sendWithTimeout(client, request, timeout: timeout);
     if (response.statusCode != 200) {
-      await response.stream.listen(null).cancel();
-      throw DownloadTaskFailure('无法确认下载许可（HTTP ${response.statusCode}）。');
+      final status = response.statusCode;
+      discardHttpResponse(response);
+      final kind = switch (status) {
+        401 || 403 || 404 || 410 => DownloadFailureKind.reconfirmRequired,
+        _ => DownloadFailureKind.retryable,
+      };
+      throw DownloadTaskFailure(
+        '无法确认下载许可（HTTP $status）。',
+        kind: kind,
+      );
     }
-    final bytes = await response.stream.fold<BytesBuilder>(
-      BytesBuilder(copy: false),
-      (buffer, chunk) {
-        buffer.add(chunk);
-        if (buffer.length > 2 * 1024 * 1024) throw _denied;
-        return buffer;
-      },
-    ).timeout(timeout);
-    return utf8.decode(bytes.takeBytes());
+    try {
+      final bytes = await readBoundedHttpBytes(
+        response,
+        maxBytes: 2 * 1024 * 1024,
+        chunkTimeout: timeout,
+      );
+      return utf8.decode(bytes);
+    } on HttpBodyTooLargeException {
+      throw _denied;
+    }
   }
 }

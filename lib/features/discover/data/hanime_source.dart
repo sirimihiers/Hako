@@ -264,13 +264,17 @@ class HanimeFeedSource extends FeedSource {
   final int pageSize;
   HanimeCardPage? _cards;
   int? _cardsPage;
+  int _generation = 0;
   bool _disposed = false;
   final Set<_HanimeRequestToken> _activeRequests = {};
   Future<void> _unionTail = Future.value();
   final Set<http.Client> _ownedBrowseClients = {};
-  final Map<String,
-          Future<({HanimeDetailWithQualities? detail, bool unavailable})>>
-      _inFlightDetails = {};
+  final Map<
+      String,
+      ({
+        int generation,
+        Future<({HanimeDetailWithQualities? detail, bool unavailable})> future
+      })> _inFlightDetails = {};
   late final List<HanimeFeedSource> _unionChildren = [
     for (final genre in browseOptions!.genres)
       HanimeFeedSource(
@@ -304,8 +308,9 @@ class HanimeFeedSource extends FeedSource {
           ? browseOptions!.genres.first
           : HanimeGenre.all;
 
-  _HanimeRequestToken _beginRequest() {
-    final token = _HanimeRequestToken();
+  _HanimeRequestToken _beginRequest({bool newBrowse = false}) {
+    if (newBrowse) _generation++;
+    final token = _HanimeRequestToken(_generation);
     _activeRequests.add(token);
     return token;
   }
@@ -316,8 +321,13 @@ class HanimeFeedSource extends FeedSource {
 
   bool _isCancelled(_HanimeRequestToken token) => token.cancelled || _disposed;
 
+  bool _isCurrent(_HanimeRequestToken token) =>
+      !_isCancelled(token) && token.generation == _generation;
+
   @override
   void cancelActiveRequests() {
+    _generation++;
+    _inFlightDetails.clear();
     for (final token in _activeRequests.toList()) {
       token.cancel();
     }
@@ -342,8 +352,10 @@ class HanimeFeedSource extends FeedSource {
 
   @override
   void invalidateCache() {
+    _generation++;
     _cards = null;
     _cardsPage = null;
+    _inFlightDetails.clear();
     if (_isUnion) {
       for (final child in _unionChildren) {
         child.invalidateCache();
@@ -400,15 +412,22 @@ class HanimeFeedSource extends FeedSource {
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
     if (_disposed) return const FeedPage(items: []);
-    final token = _beginRequest();
-    if (_isUnion) return _queueUnion(cursor, token);
+    final token = _beginRequest(newBrowse: cursor == null);
+    if (_isUnion) {
+      if (cursor == null) {
+        for (final child in _unionChildren) {
+          child.cancelActiveRequests();
+        }
+      }
+      return _queueUnion(cursor, token);
+    }
     final client = _client ?? _openOwnedClient();
     try {
       final parts = (cursor ?? '1').split(':');
       final page = int.parse(parts.first);
       final offset = parts.length == 2 ? int.parse(parts.last) : 0;
       await cache?.load();
-      if (_isCancelled(token)) return const FeedPage(items: []);
+      if (!_isCurrent(token)) return const FeedPage(items: []);
       final saved = bookmarks;
       final index = saved != null
           ? (
@@ -429,8 +448,13 @@ class HanimeFeedSource extends FeedSource {
               ],
               more: false,
             )
-          : await _cardsFor(client, page, forceRefresh: cursor == null);
-      if (_isCancelled(token)) return const FeedPage(items: []);
+          : await _cardsFor(
+              client,
+              page,
+              token: token,
+              forceRefresh: cursor == null,
+            );
+      if (!_isCurrent(token)) return const FeedPage(items: []);
       final cards = index.cards;
       // 候选里混有真人/2.5D/黑名单内容，继续复核直到凑够目标条数；
       // 最多消耗三批候选，避免某一页全是不可展示内容时无限拉取。
@@ -452,7 +476,7 @@ class HanimeFeedSource extends FeedSource {
         );
         items.addAll(verified.items);
         failures.addAll(verified.failures);
-        if (_isCancelled(token)) return const FeedPage(items: []);
+        if (!_isCurrent(token)) return const FeedPage(items: []);
         cursorOffset += batch.length;
         if (failures.any((f) => _isSiteWideBlockingHanimeFailure(f.$1)) ||
             (items.isEmpty &&
@@ -510,9 +534,13 @@ class HanimeFeedSource extends FeedSource {
       if (saved == null &&
           cache != null &&
           _genre == HanimeGenre.all &&
-          next < cards.length) {
-        // 后台把下一批也复核进缓存，滚动续页时可以直接命中。
-        unawaited(_prefetch(cards.skip(next).take(pageSize).toList()));
+          next < cards.length &&
+          _isCurrent(token)) {
+        // 后台把下一批也复核进缓存，滚动续页时可以直接命中；继承父代次防止旧请求写缓存。
+        unawaited(_prefetch(
+          cards.skip(next).take(pageSize).toList(),
+          generation: token.generation,
+        ));
       }
       return FeedPage(
         items: items,
@@ -532,7 +560,7 @@ class HanimeFeedSource extends FeedSource {
   }
 
   Future<FeedPage> _queueUnion(String? cursor, _HanimeRequestToken token) {
-    final next = _unionTail.then<FeedPage>((_) => _isCancelled(token)
+    final next = _unionTail.then<FeedPage>((_) => !_isCurrent(token)
         ? const FeedPage(items: [])
         : _fetchUnion(cursor, token));
     // A refresh can replace an in-flight pagination receipt. Still serialize
@@ -547,6 +575,7 @@ class HanimeFeedSource extends FeedSource {
     String? cursor,
     _HanimeRequestToken token,
   ) async {
+    if (!_isCurrent(token)) return const FeedPage(items: []);
     const exhausted = '-';
     final children = _unionChildren;
     final decoded = cursor == null ? null : jsonDecode(cursor) as Map;
@@ -568,14 +597,14 @@ class HanimeFeedSource extends FeedSource {
     var visited = 0;
     var nextStart = start;
     for (var step = 0; step < children.length && visited < 2; step++) {
-      if (_isCancelled(token)) return const FeedPage(items: []);
+      if (!_isCurrent(token)) return const FeedPage(items: []);
       final i = (start + step) % children.length;
       if (cursors[i] == exhausted) continue;
       visited++;
       nextStart = (i + 1) % children.length;
       try {
         final page = await children[i].fetchPage(cursor: cursors[i]);
-        if (_isCancelled(token)) return const FeedPage(items: []);
+        if (!_isCurrent(token)) return const FeedPage(items: []);
         successful++;
         // FeedController deduplicates by ID and merges rating/tag evidence.
         // Keep duplicate receipts here so stricter evidence is not discarded.
@@ -591,7 +620,7 @@ class HanimeFeedSource extends FeedSource {
             ? exhausted
             : page.nextCursor ?? exhausted;
       } on FeedSourceException catch (error) {
-        if (_isCancelled(token)) return const FeedPage(items: []);
+        if (!_isCurrent(token)) return const FeedPage(items: []);
         if (error is HanimeFeedFailure &&
             _isSiteWideBlockingHanimeFailure(error.hanimeKind)) {
           if (items.isEmpty) rethrow;
@@ -606,6 +635,7 @@ class HanimeFeedSource extends FeedSource {
         next[i] = exhausted;
       }
     }
+    if (!_isCurrent(token)) return const FeedPage(items: []);
     final hasMore = next.any((value) => value != exhausted);
     if (successful == 0 && firstFailure != null && !hasMore) {
       throw firstFailure;
@@ -627,6 +657,7 @@ class HanimeFeedSource extends FeedSource {
   Future<HanimeCardPage> _cardsFor(
     http.Client client,
     int page, {
+    required _HanimeRequestToken token,
     bool forceRefresh = false,
   }) async {
     if (!forceRefresh && _cards != null && _cardsPage == page) return _cards!;
@@ -641,22 +672,32 @@ class HanimeFeedSource extends FeedSource {
       if (genre != null) 'genre': genre,
     });
     final parsed = parseHanimeCards(await _read(client, url), page);
-    _cards = parsed;
-    _cardsPage = page;
+    // 迟到或被新请求取代的响应不能覆盖当前分页状态。
+    if (_isCurrent(token)) {
+      _cards = parsed;
+      _cardsPage = page;
+    }
     return parsed;
   }
 
   Future<({HanimeDetailWithQualities? detail, bool unavailable})> _fetchDetail(
     http.Client client,
-    String cardId,
-  ) {
+    String cardId, {
+    required _HanimeRequestToken token,
+  }) {
     final existing = _inFlightDetails[cardId];
-    if (existing != null) return existing;
+    if (existing != null &&
+        existing.generation == token.generation &&
+        _isCurrent(token) &&
+        !_disposed &&
+        existing.generation == _generation) {
+      return existing.future;
+    }
     late final Future<({HanimeDetailWithQualities? detail, bool unavailable})>
         future;
     future = () async {
       final body = await _read(client, hanimeWatchUri(cardId));
-      if (_disposed) {
+      if (_disposed || token.cancelled) {
         return (detail: null, unavailable: false);
       }
       if (body.isEmpty) {
@@ -670,11 +711,12 @@ class HanimeFeedSource extends FeedSource {
       return (detail: detail, unavailable: false);
     }()
         .whenComplete(() {
-      if (identical(_inFlightDetails[cardId], future)) {
+      final entry = _inFlightDetails[cardId];
+      if (entry != null && identical(entry.future, future)) {
         _inFlightDetails.remove(cardId);
       }
     });
-    _inFlightDetails[cardId] = future;
+    _inFlightDetails[cardId] = (generation: token.generation, future: future);
     return future;
   }
 
@@ -741,7 +783,7 @@ class HanimeFeedSource extends FeedSource {
     var next = 0;
     var blocked = false;
     Future<void> worker() async {
-      while (!_isCancelled(token) && !blocked) {
+      while (_isCurrent(token) && !blocked) {
         final index = next++;
         if (index >= cards.length) return;
         final card = cards[index];
@@ -751,8 +793,8 @@ class HanimeFeedSource extends FeedSource {
           continue;
         }
         try {
-          final fetched = await _fetchDetail(client, card.id);
-          if (_isCancelled(token)) return;
+          final fetched = await _fetchDetail(client, card.id, token: token);
+          if (!_isCurrent(token)) return;
           if (fetched.unavailable) {
             // 404/410 indicate an unavailable watch page, not a policy rejection.
             if (trackUnavailable) {
@@ -769,7 +811,7 @@ class HanimeFeedSource extends FeedSource {
             }
           }
         } on HanimeFeedFailure catch (failure) {
-          if (_isCancelled(token)) return;
+          if (!_isCurrent(token)) return;
           if (_isSiteWideBlockingHanimeFailure(failure.hanimeKind)) {
             blocked = true;
           }
@@ -777,7 +819,7 @@ class HanimeFeedSource extends FeedSource {
             failures.add((failure.hanimeKind, failure.httpStatus));
           }
         } on Exception {
-          if (_isCancelled(token)) return;
+          if (!_isCurrent(token)) return;
           if (trackFailures) {
             failures.add((HanimeFeedFailureKind.detailsUnavailable, null));
           }
@@ -787,7 +829,8 @@ class HanimeFeedSource extends FeedSource {
 
     final workers = min(detailConcurrency, cards.length);
     await Future.wait([for (var i = 0; i < workers; i++) worker()]);
-    if (toCache.isNotEmpty) {
+    // 写缓存前再次复核令牌与代次，防止被取消的迟到请求污染缓存。
+    if (toCache.isNotEmpty && _isCurrent(token)) {
       unawaited(cache?.writeAll(toCache));
     }
     return (
@@ -799,9 +842,13 @@ class HanimeFeedSource extends FeedSource {
     );
   }
 
-  Future<void> _prefetch(List<HanimeCard> cards) async {
-    if (cards.isEmpty || _disposed) return;
-    final token = _beginRequest();
+  Future<void> _prefetch(
+    List<HanimeCard> cards, {
+    required int generation,
+  }) async {
+    if (cards.isEmpty || _disposed || generation != _generation) return;
+    final token = _HanimeRequestToken(generation);
+    _activeRequests.add(token);
     final client = _client ?? _openOwnedClient();
     try {
       await _verifyCards(client, cards, token: token);
@@ -813,6 +860,9 @@ class HanimeFeedSource extends FeedSource {
 }
 
 class _HanimeRequestToken {
+  _HanimeRequestToken(this.generation);
+
+  final int generation;
   bool cancelled = false;
 
   void cancel() => cancelled = true;

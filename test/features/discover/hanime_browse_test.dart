@@ -424,12 +424,14 @@ void main() {
       ),
     );
     final first = source.fetchPage();
+    await Future<void>.delayed(Duration.zero);
+    expect(searches, ['裏番']);
     final overlapping = source.fetchPage();
     await Future<void>.delayed(Duration.zero);
     expect(searches, ['裏番']);
     gate.complete(_html(_index([])));
     await Future.wait([first, overlapping]);
-    expect(searches, ['裏番', '3DCG', '裏番', '3DCG']);
+    expect(searches, ['裏番', '裏番', '3DCG']);
   });
 
   test('cancelling a union stops before the next category', () async {

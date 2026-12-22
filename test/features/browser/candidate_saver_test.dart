@@ -281,6 +281,37 @@ void main() {
     expect(captured[1].headers['Referer'], isNot(contains('/works/7')));
   });
 
+  test('图片重定向到流媒体禁存站点被拒绝且不请求目标站点', () async {
+    for (final location in [
+      'https://www.youtube.com/watch?v=1',
+      'https://www.bilibili.com/video/BV1xx411c7mD',
+      'https://hanime1.me/watch?v=1',
+      'https://b23.tv/abc',
+    ]) {
+      final requested = <Uri>[];
+      final client = MockClient((request) async {
+        requested.add(request.url);
+        if (request.url.path == '/jump.png') {
+          return http.Response('', 302, headers: {'location': location});
+        }
+        return _png('unused');
+      });
+      addTearDown(client.close);
+      final saver = CandidateSaver(repository: repository, client: client);
+
+      final report = await saver.saveAll(
+        scan: _scan(),
+        selected: [_image('/jump.png')],
+      );
+
+      expect(report.saved, 0, reason: location);
+      expect(report.failures.single, contains('只能在线观看'), reason: location);
+      expect(requested, hasLength(1), reason: location);
+      expect(requested.single.host, 'img.example.test');
+    }
+    expect(await database.watchActive().first, isEmpty);
+  });
+
   test('失败信息不泄露候选媒体地址或原始异常', () async {
     final client = MockClient((request) async {
       if (request.url.path == '/throws.png') {
@@ -473,6 +504,35 @@ void main() {
     final report = await saving;
     expect(report.saved, 0);
     expect(report.failures.single, contains('标签命中了黑名单'));
+    expect(await database.watchActive().first, isEmpty);
+  });
+
+  test('重定向到带末尾点的禁存域名时立即拒绝且不向目标发起请求', () async {
+    final requested = <Uri>[];
+    final client = MockClient((request) async {
+      requested.add(request.url);
+      if (request.url.host == 'img.example.test') {
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://youtube.com./watch?v=blocked'},
+        );
+      }
+      return _png('should-not-request');
+    });
+    final saver = CandidateSaver(repository: repository, client: client);
+
+    final report = await saver.saveSelected(
+      scan: _scan(),
+      images: [_image('/redirect-trailing-dot.png')],
+      videos: [
+        VideoCandidate(url: Uri.parse('https://hanime1.me./clip.mp4')),
+      ],
+    );
+
+    expect(report.saved, 0);
+    expect(report.failures, hasLength(2));
+    expect(requested.map((u) => u.host), ['img.example.test']);
     expect(await database.watchActive().first, isEmpty);
   });
 }

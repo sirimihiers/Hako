@@ -134,11 +134,12 @@ class CandidateSaver {
       final image = images[index];
       try {
         _checkSaveRules(restriction(), image.url);
-        final bytes = await _download(image.url, pageUrl: scan.pageUrl);
+        final downloaded = await _download(image.url, pageUrl: scan.pageUrl);
         _checkSaveRules(restriction(), image.url);
+        _checkSaveRules(restriction(), downloaded.finalUri);
         final outcome = await repository.save(
           item: _feedItemForImage(scan, image),
-          bytes: bytes,
+          bytes: downloaded.bytes,
         );
         if (outcome == SaveOutcome.saved) {
           saved++;
@@ -164,6 +165,10 @@ class CandidateSaver {
             _feedItemForVideo(scan, video),
             headers: browserMediaHeaders(
               mediaUrl: video.url.toString(),
+              pageUrl: scan.pageUrl.toString(),
+            ),
+            headersForUri: (uri) => browserMediaHeaders(
+              mediaUrl: uri.toString(),
               pageUrl: scan.pageUrl.toString(),
             ),
             canAccess: () => restriction() == null,
@@ -195,8 +200,13 @@ class CandidateSaver {
     }
   }
 
-  Future<Uint8List> _download(Uri url, {required Uri pageUrl}) async {
-    final response = await _open(url, pageUrl: pageUrl);
+  Future<({Uint8List bytes, Uri finalUri})> _download(
+    Uri url, {
+    required Uri pageUrl,
+  }) async {
+    final opened = await _open(url, pageUrl: pageUrl);
+    final response = opened.response;
+    final finalUri = opened.finalUri;
     if (response.statusCode == 403) {
       discardHttpResponse(response);
       throw const DownloadException('站点拒绝下载（可能需要登录或受防盗链限制）');
@@ -225,16 +235,22 @@ class CandidateSaver {
       throw const DownloadException('连接失败，请检查网络后重试');
     }
     if (bytes.isEmpty) throw const DownloadException('文件是空的');
-    return bytes;
+    return (bytes: bytes, finalUri: finalUri);
   }
 
-  Future<http.StreamedResponse> _open(
+  Future<({http.StreamedResponse response, Uri finalUri})> _open(
     Uri url, {
     required Uri pageUrl,
   }) async {
     var current = url;
     var redirects = 0;
     while (true) {
+      if (current.scheme != 'http' && current.scheme != 'https') {
+        throw const DownloadException('下载失败（重定向地址无效）');
+      }
+      if (isStreamingOnlySite(current)) {
+        throw const DownloadException(streamingOnlyMessage);
+      }
       final request = http.Request('GET', current)
         ..followRedirects = false
         ..headers.addAll(
@@ -267,10 +283,13 @@ class CandidateSaver {
         if (next.scheme != 'http' && next.scheme != 'https') {
           throw const DownloadException('下载失败（重定向地址无效）');
         }
+        if (isStreamingOnlySite(next)) {
+          throw const DownloadException(streamingOnlyMessage);
+        }
         current = next;
         continue;
       }
-      return streamed;
+      return (response: streamed, finalUri: current);
     }
   }
 

@@ -36,9 +36,18 @@ class VideoEmbed {
   final Map<String, String> headers;
 }
 
+String _normalizedHost(Uri url) {
+  final lower = url.host.toLowerCase();
+  var end = lower.length;
+  while (end > 0 && lower.codeUnitAt(end - 1) == 0x2e /* '.' */) {
+    end--;
+  }
+  return end == lower.length ? lower : lower.substring(0, end);
+}
+
 /// 把视频链接换成官方嵌入播放器。不是这三个站的视频页，或者认不出视频 id 时返回 null。
 VideoEmbed? videoEmbedFor(Uri url) {
-  final host = url.host.toLowerCase();
+  final host = _normalizedHost(url);
   if (_youtubeHosts.contains(host)) return _youtubeEmbed(url);
   if (host == 'youtu.be') {
     return _youtubeEmbedOf(_firstSegment(url));
@@ -49,9 +58,10 @@ VideoEmbed? videoEmbedFor(Uri url) {
   return null;
 }
 
-/// 这些来源（含短链接和子域名）不允许通过通用网页扫描保存。
+/// 这些来源（含短链接和子域名，以及带 DNS 末尾点的主机名）不允许通过通用网页扫描保存。
 bool isStreamingOnlySite(Uri url) {
-  final host = url.host.toLowerCase();
+  final host = _normalizedHost(url);
+  if (host.isEmpty) return false;
   return _streamingOnlyDomains.any(
     (domain) => host == domain || host.endsWith('.$domain'),
   );

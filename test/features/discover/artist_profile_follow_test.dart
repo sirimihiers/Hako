@@ -212,6 +212,166 @@ void main() {
         ),
       );
     });
+
+    test('登录态接口 302 跨域跳转时绝不把 Cookie 或 x-csrf-token 发往第三方', () async {
+      for (final location in [
+        'https://evil.example/steal',
+        '//evil.example/steal',
+        'https://x.com.evil.example/steal',
+        'http://x.com/steal',
+        'https://x.com:8443/steal',
+        'https://user:pass@x.com/steal',
+      ]) {
+        final requested = <Uri>[];
+        final client = MockClient((req) async {
+          requested.add(req.url);
+          if (req.url.host == 'x.com') {
+            expect(req.headers['Cookie'], 'auth_token=abc; ct0=token123');
+            expect(req.headers['x-csrf-token'], 'token123');
+            expect(req.followRedirects, isFalse);
+            return http.Response(
+              '',
+              302,
+              headers: {'location': location},
+            );
+          }
+          return http.Response('leaked', 200);
+        });
+        addTearDown(client.close);
+        final source = XArtistFeedSource(
+          artist: artist,
+          xCookie: 'auth_token=abc; ct0=token123',
+          client: client,
+        );
+
+        await expectLater(
+          source.fetchPage(),
+          throwsA(
+            isA<FeedSourceException>()
+                .having((e) => e.kind, 'kind', FeedFailureKind.accessDenied)
+                .having((e) => e.message, 'message', contains('跨域')),
+          ),
+        );
+        expect(requested, hasLength(1), reason: location);
+        expect(
+          requested.every(
+            (uri) => uri.host == 'x.com' && uri.scheme == 'https',
+          ),
+          isTrue,
+          reason: location,
+        );
+      }
+    });
+
+    test('登录态接口跨域跳转被拒后回退镜像，镜像请求不带登录凭据', () async {
+      final captured = <Uri, Map<String, String>>{};
+      final client = MockClient((req) async {
+        captured[req.url] = Map<String, String>.of(req.headers);
+        if (req.url.host == 'x.com') {
+          return http.Response(
+            '',
+            302,
+            headers: {'location': 'https://evil.example/steal'},
+          );
+        }
+        if (req.url.host == 'rsshub.local') {
+          return http.Response(
+            '<rss><channel><item><title>Fallback</title><link>https://x.com/alice_art/status/1</link><description>&lt;img src="https://pbs.twimg.com/media/fb.jpg"/&gt;</description></item></channel></rss>',
+            200,
+          );
+        }
+        return http.Response('leaked', 200);
+      });
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: artist,
+        xCookie: 'auth_token=abc; ct0=token123',
+        mirrorHost: 'rsshub.local',
+        client: client,
+      );
+
+      final page = await source.fetchPage();
+      expect(page.items, hasLength(1));
+      expect(
+        captured.keys.any((uri) => uri.host == 'evil.example'),
+        isFalse,
+      );
+      final mirror =
+          captured[Uri.parse('https://rsshub.local/twitter/user/alice_art')]!;
+      expect(mirror.containsKey('Cookie'), isFalse);
+      expect(mirror.containsKey('x-csrf-token'), isFalse);
+    });
+
+    test('登录态接口仅同源 https://x.com 最多跟随 3 跳', () async {
+      final requested = <Uri>[];
+      final client = MockClient((req) async {
+        requested.add(req.url);
+        expect(req.url.host, 'x.com');
+        expect(req.url.scheme, 'https');
+        expect(req.headers['Cookie'], 'auth_token=abc; ct0=token123');
+        expect(req.headers['x-csrf-token'], 'token123');
+        if (requested.length == 1) {
+          return http.Response(
+            '',
+            302,
+            headers: {'location': '/i/api/1.1/statuses/hop2.json'},
+          );
+        }
+        if (requested.length == 2) {
+          return http.Response(
+            '',
+            302,
+            headers: {'location': 'https://x.com/i/api/1.1/statuses/hop3.json'},
+          );
+        }
+        if (requested.length == 3) {
+          return http.Response(
+            '',
+            302,
+            headers: {'location': '/i/api/1.1/statuses/final.json'},
+          );
+        }
+        return http.Response('[]', 200);
+      });
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: artist,
+        xCookie: 'auth_token=abc; ct0=token123',
+        client: client,
+      );
+
+      final page = await source.fetchPage();
+      expect(page.items, isEmpty);
+      expect(requested, hasLength(4));
+    });
+
+    test('登录态接口同源重定向超过 3 跳后拒绝', () async {
+      final requested = <Uri>[];
+      final client = MockClient((req) async {
+        requested.add(req.url);
+        return http.Response(
+          '',
+          302,
+          headers: {'location': '/i/api/1.1/statuses/next.json'},
+        );
+      });
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: artist,
+        xCookie: 'auth_token=abc; ct0=token123',
+        client: client,
+      );
+
+      await expectLater(
+        source.fetchPage(),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((e) => e.kind, 'kind', FeedFailureKind.accessDenied)
+              .having((e) => e.message, 'message', contains('次数过多')),
+        ),
+      );
+      expect(requested, hasLength(4));
+    });
   });
 
   group('PixivArtistFeedSource', () {
@@ -490,6 +650,38 @@ void main() {
           ),
         );
       }
+    });
+
+    test('X 会话响应体超过 4 MiB 时立即取消流并抛出脱敏解析错误', () async {
+      final artist = parseArtistProfileUrl('https://x.com/alice_art')!;
+      var cancelled = false;
+      final client = MockClient.streaming((request, _) async {
+        final controller = StreamController<List<int>>(
+          onCancel: () {
+            cancelled = true;
+          },
+        );
+        return http.StreamedResponse(
+          controller.stream,
+          200,
+          contentLength: 5 * 1024 * 1024,
+        );
+      });
+      addTearDown(client.close);
+      final source = XArtistFeedSource(
+        artist: artist,
+        xCookie: 'auth_token=abc; ct0=token123',
+        client: client,
+      );
+
+      await expectLater(
+        source.fetchPage(),
+        throwsA(
+          isA<FeedSourceException>()
+              .having((e) => e.kind, 'kind', FeedFailureKind.parseError),
+        ),
+      );
+      expect(cancelled, isTrue);
     });
   });
 }

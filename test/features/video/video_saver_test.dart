@@ -11,7 +11,10 @@ import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:hako/features/discover/data/content_rules.dart';
+import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/plugin_work_access.dart';
+import 'package:hako/features/discover/model/source_capabilities.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/video/video_download_exception.dart';
@@ -58,6 +61,93 @@ FeedItem _video({
     publishedAt: DateTime.utc(2026, 12, 9),
     width: 1080,
     height: 1620,
+  );
+}
+
+final _pluginMp4 = [
+  0,
+  0,
+  0,
+  24,
+  0x66,
+  0x74,
+  0x79,
+  0x70,
+  0x69,
+  0x73,
+  0x6f,
+  0x6d,
+  ...List.filled(20, 1),
+];
+
+class _FakeVideoAccess implements PluginWorkAccess {
+  _FakeVideoAccess();
+
+  @override
+  final String workId = 'plugin:org.example.video:video.example:42';
+  @override
+  bool canSaveLocally = true;
+  @override
+  bool active = true;
+  @override
+  final List<String> detailTags = const [];
+  http.Client? videoClient;
+  Object? Function(int call)? verifyError;
+  void Function(int call)? onVerify;
+  int verifyCalls = 0;
+
+  @override
+  bool get canBookmark => false;
+  @override
+  Object get cacheScope => Object();
+  @override
+  bool get hasGallery => false;
+  @override
+  String? originalImageUrl(String handle) => null;
+  @override
+  String? get reusableMediaUrl => 'https://video.example/movie.mp4';
+  @override
+  String? get reusablePreviewUrl => null;
+
+  @override
+  Future<void> verifyVideoDownload() async {
+    verifyCalls++;
+    onVerify?.call(verifyCalls);
+    final error = verifyError?.call(verifyCalls);
+    if (error != null) throw error;
+  }
+
+  @override
+  http.Client openVideoClient() {
+    return videoClient ??
+        MockClient((request) async => http.Response.bytes(
+              _pluginMp4,
+              200,
+              headers: {'content-type': 'video/mp4'},
+            ));
+  }
+
+  @override
+  Future<Uint8List> readImage(
+          String handle, bool Function() stillNeeded) async =>
+      Uint8List(0);
+
+  @override
+  Future<List<String>> gallery(bool Function() stillNeeded) async => const [];
+}
+
+FeedItem _pluginVideo(PluginWorkAccess access) {
+  return FeedItem(
+    id: 'plugin:org.example.video:video.example:42',
+    source: SourceId.custom,
+    kind: MediaKind.video,
+    rating: ContentRating.general,
+    mediaUrl: 'https://video.example/movie.mp4',
+    pageUrl: 'https://video.example/works/42',
+    authorName: '画师甲',
+    tags: const ['anime'],
+    publishedAt: DateTime.utc(2026, 12, 9),
+    pluginAccess: access,
   );
 }
 
@@ -163,8 +253,13 @@ void main() {
       customBlockedTagsStore: rules,
     );
 
-    await expectLater(restricted.save(_video(mediaUrl: _mp4Url)),
-        throwsA(isA<VideoDownloadException>()));
+    await expectLater(
+        restricted.save(_video(mediaUrl: _mp4Url)),
+        throwsA(isA<VideoDownloadException>().having(
+          (e) => e.reason,
+          'reason',
+          VideoDownloadFailureReason.policyBlocked,
+        )));
     expect(await database.watchActive().first, isEmpty);
     expectNoTempFiles();
   });
@@ -330,7 +425,11 @@ void main() {
     ]) {
       await expectLater(
         saver().save(item),
-        throwsA(isA<VideoDownloadException>()),
+        throwsA(isA<VideoDownloadException>().having(
+          (e) => e.reason,
+          'reason',
+          VideoDownloadFailureReason.policyBlocked,
+        )),
       );
     }
 
@@ -512,6 +611,218 @@ void main() {
     );
     expect(thumbHeaders['Referer'], item.pageUrl);
     expect(thumbHeaders['User-Agent'], hakoUserAgent);
+  });
+
+  test('浏览器封面重定向跨源时按目标地址重算最小请求头', () async {
+    final captured = <String, Map<String, String>>{};
+    final client = MockClient((request) async {
+      captured[request.url.toString()] =
+          Map<String, String>.of(request.headers);
+      if (request.url.path == '/img/thumb.jpg') {
+        return http.Response(
+          '',
+          302,
+          headers: {'location': 'https://cdn.example.test/final/thumb.jpg'},
+        );
+      }
+      if (request.url.path == '/final/thumb.jpg') {
+        return http.Response.bytes(
+          _thumb,
+          200,
+          headers: {'content-type': 'image/jpeg'},
+        );
+      }
+      return routes[request.url.path] ?? http.Response('not found', 404);
+    });
+    addTearDown(client.close);
+    final pageUrl = 'https://page.example.test/watch/1?token=page-secret#part';
+    final item = _video(
+      mediaUrl: 'https://video.example.test/v/clip.mp4',
+      thumbnailUrl:
+          'https://page.example.test/img/thumb.jpg?token=thumb-secret',
+      source: SourceId.browser,
+      pageUrl: pageUrl,
+    );
+
+    final outcome =
+        await VideoSaver(repository: repository, client: client).save(
+      item,
+      headers: browserMediaHeaders(
+        mediaUrl: item.mediaUrl,
+        pageUrl: pageUrl,
+      ),
+    );
+
+    expect(outcome, SaveOutcome.saved);
+    final first =
+        captured['https://page.example.test/img/thumb.jpg?token=thumb-secret']!;
+    expect(first['Referer'], 'https://page.example.test/watch/1');
+    final redirected = captured['https://cdn.example.test/final/thumb.jpg']!;
+    expect(redirected['Referer'], 'https://page.example.test/');
+    expect(redirected['Referer'], isNot(contains('watch')));
+    expect(redirected['Referer'], isNot(contains('secret')));
+    final row = (await database.watchActive().first).single;
+    expect(File(repository.thumbnailPathOf(row)).readAsBytesSync(), _thumb);
+  });
+
+  test('浏览器封面重定向到流媒体禁存站点时丢弃封面且不请求目标', () async {
+    routes['/v/copy.mp4'] = routes['/v/clip.mp4']!;
+    final captured = <Uri>[];
+    final client = MockClient((request) async {
+      captured.add(request.url);
+      if (request.url.path == '/v/thumb.jpg') {
+        final location = request.url.queryParameters['to'] == 'bilibili'
+            ? 'https://www.bilibili.com/video/BV1xx411c7mD'
+            : 'https://www.youtube.com/watch?v=1';
+        return http.Response('', 302, headers: {'location': location});
+      }
+      return routes[request.url.path] ?? http.Response('not found', 404);
+    });
+    addTearDown(client.close);
+    final saver = VideoSaver(repository: repository, client: client);
+
+    final first = _video(
+      mediaUrl: 'https://video.example.test/v/clip.mp4',
+      thumbnailUrl: '$_thumbUrl?to=youtube',
+      source: SourceId.browser,
+      pageUrl: 'https://page.example.test/watch/1',
+    );
+    expect(
+      await saver.save(
+        first,
+        headers: browserMediaHeaders(
+          mediaUrl: first.mediaUrl,
+          pageUrl: first.pageUrl,
+        ),
+      ),
+      SaveOutcome.saved,
+    );
+    final second = _video(
+      mediaUrl: 'https://video.example.test/v/copy.mp4',
+      thumbnailUrl: '$_thumbUrl?to=bilibili',
+      source: SourceId.browser,
+      pageUrl: 'https://page.example.test/watch/2',
+    );
+    expect(
+      await saver.save(
+        second,
+        headers: browserMediaHeaders(
+          mediaUrl: second.mediaUrl,
+          pageUrl: second.pageUrl,
+        ),
+      ),
+      SaveOutcome.alreadySaved,
+    );
+    expect(
+      captured.where((uri) =>
+          uri.host.contains('youtube') || uri.host.contains('bilibili')),
+      isEmpty,
+    );
+    expect(captured.where((uri) => uri.path == '/v/thumb.jpg'), hasLength(2));
+    final row = (await database.watchActive().first).single;
+    expect(File(repository.thumbnailPathOf(row)).existsSync(), isFalse);
+  });
+
+  test('插件视频详情核验错误按结构化原因映射，撤销授权优先归为 policyBlocked', () async {
+    final cases = <(FeedFailureKind, VideoDownloadFailureReason)>[
+      (FeedFailureKind.timeout, VideoDownloadFailureReason.timeout),
+      (FeedFailureKind.network, VideoDownloadFailureReason.network),
+      (FeedFailureKind.rateLimited, VideoDownloadFailureReason.serverError),
+      (FeedFailureKind.serverError, VideoDownloadFailureReason.serverError),
+      (
+        FeedFailureKind.parseError,
+        VideoDownloadFailureReason.reconfirmRequired
+      ),
+    ];
+    for (final (kind, reason) in cases) {
+      final access = _FakeVideoAccess()
+        ..verifyError = (call) => call == 1
+            ? FeedSourceException(
+                '插件详情核验失败',
+                failureKind: kind,
+                httpStatus: 503,
+              )
+            : null;
+      final client = MockClient(
+        (request) async => fail('详情核验失败不应下载视频'),
+      );
+      addTearDown(client.close);
+      final saver = VideoSaver(repository: repository, client: client);
+
+      await expectLater(
+        saver.save(_pluginVideo(access)),
+        throwsA(
+          isA<VideoDownloadException>()
+              .having((e) => e.reason, 'reason', reason)
+              .having((e) => e.httpStatus, 'httpStatus', 503)
+              .having((e) => e.message, 'message', '来源未能确认视频文件和下载许可。'),
+        ),
+      );
+    }
+
+    // 详情发现禁用内容并撤销授权：即使抛出的是解析类错误也归为规则拦截。
+    final revoked = _FakeVideoAccess();
+    revoked.onVerify = (call) {
+      if (call == 1) revoked.canSaveLocally = false;
+    };
+    revoked.verifyError = (call) => call == 1
+        ? FeedSourceException(
+            '详情身份或内容规则复核失败。',
+            failureKind: FeedFailureKind.parseError,
+          )
+        : null;
+    final client = MockClient((request) async => fail('不应下载视频'));
+    addTearDown(client.close);
+    await expectLater(
+      VideoSaver(repository: repository, client: client)
+          .save(_pluginVideo(revoked)),
+      throwsA(
+        isA<VideoDownloadException>().having(
+          (e) => e.reason,
+          'reason',
+          VideoDownloadFailureReason.policyBlocked,
+        ),
+      ),
+    );
+    expect(await database.watchActive().first, isEmpty);
+    expectNoTempFiles();
+  });
+
+  test('插件视频传输后复核发现撤销授权时归为 policyBlocked', () async {
+    final access = _FakeVideoAccess()
+      ..videoClient = MockClient(
+        (request) async => http.Response.bytes(
+          _pluginMp4,
+          200,
+          headers: {'content-type': 'video/mp4'},
+        ),
+      );
+    access.onVerify = (call) {
+      if (call == 2) access.canSaveLocally = false;
+    };
+    access.verifyError = (call) => call == 2
+        ? FeedSourceException(
+            '详情身份或内容规则复核失败。',
+            failureKind: FeedFailureKind.parseError,
+          )
+        : null;
+    final client = MockClient((request) async => fail('不应请求普通网络'));
+    addTearDown(client.close);
+
+    await expectLater(
+      VideoSaver(repository: repository, client: client)
+          .save(_pluginVideo(access)),
+      throwsA(
+        isA<VideoDownloadException>().having(
+          (e) => e.reason,
+          'reason',
+          VideoDownloadFailureReason.policyBlocked,
+        ),
+      ),
+    );
+    expect(await database.watchActive().first, isEmpty);
+    expect(savedFiles(), isEmpty);
+    expectNoTempFiles();
   });
 
   test('收藏库按文件保存：文件被移动，不留临时文件，记录可以查到', () async {

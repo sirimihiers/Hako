@@ -100,7 +100,9 @@ class LocalMediaExporter {
     String url, {
     String? referer,
     http.Client? client,
+    void Function()? checkAccess,
   }) async {
+    checkAccess?.call();
     final custom = onSaveNetworkImage;
     if (custom != null) {
       return custom(url, referer: referer);
@@ -160,7 +162,11 @@ class LocalMediaExporter {
         throw const LocalMediaExportException('下载失败，请稍后重试。');
       }
 
-      return await _exportBytes(bytes, _deriveFileName(uri, contentType));
+      return await _exportBytes(
+        bytes,
+        _deriveFileName(uri, contentType),
+        checkAccess: checkAccess,
+      );
     } finally {
       if (ownsClient) effectiveClient.close();
     }
@@ -234,6 +240,7 @@ class LocalMediaExporter {
     String? fileName,
     void Function()? checkAccess,
   }) async {
+    checkAccess?.call();
     final custom = onSaveLocalFile;
     if (custom != null) {
       return custom(filePath, isVideo: isVideo, fileName: fileName);
@@ -254,6 +261,7 @@ class LocalMediaExporter {
     }
 
     try {
+      checkAccess?.call();
       await _channel.invokeMethod<dynamic>('saveToGallery', {
         'path': file.path,
         'isVideo': isVideo,
