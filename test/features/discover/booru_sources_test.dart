@@ -507,6 +507,65 @@ void main() {
     expect(page.items, isEmpty);
     expect(bodyCancelledOnCancel, isTrue);
   });
+
+  test('Danbooru 开启刷新轮转后连续刷新推进页码、尾页空结果自动回绕第 1 页且超时回最新', () async {
+    var now = DateTime(2026, 12, 22, 12, 0, 0);
+    final requestedPages = <String?>[];
+    final client = MockClient((request) async {
+      final page = request.url.queryParameters['page'];
+      requestedPages.add(page);
+      if (page == '3') {
+        // 模拟推进到空页：应自动回退到 page=1，不返回空列表
+        return http.Response('[]', 200);
+      }
+      final pNum = int.parse(page ?? '1');
+      return http.Response(
+        jsonEncode([
+          {
+            'id': pNum * 10 + 1,
+            'file_url': 'https://example.test/${pNum}a.jpg',
+            'file_ext': 'jpg',
+            'rating': 'g',
+          },
+          {
+            'id': pNum * 10 + 2,
+            'file_url': 'https://example.test/${pNum}b.jpg',
+            'file_ext': 'jpg',
+            'rating': 'g',
+          },
+        ]),
+        200,
+      );
+    });
+    addTearDown(client.close);
+
+    final source = DanbooruFeedSource(
+      limit: 2,
+      client: client,
+      rotatePageOnRefresh: true,
+      clock: () => now,
+    );
+
+    final first = await source.fetchPage();
+    expect(first.items.map((e) => e.id), ['danbooru:11', 'danbooru:12']);
+    expect(first.nextCursor, '2');
+
+    // 窗口内再次刷新应自动推进到第 2 页，给出新作品
+    final second = await source.fetchPage();
+    expect(second.items.map((e) => e.id), ['danbooru:21', 'danbooru:22']);
+    expect(second.nextCursor, '3');
+
+    // 第 3 页为空时，自动在同一次刷新回退到第 1 页，避免白屏空态
+    final third = await source.fetchPage();
+    expect(third.items.map((e) => e.id), ['danbooru:11', 'danbooru:12']);
+    expect(requestedPages, ['1', '2', '3', '1']);
+
+    // 超过新鲜窗口（>= 3 分钟）直接回到第 1 页抓最新
+    now = now.add(const Duration(minutes: 4));
+    final fresh = await source.fetchPage();
+    expect(fresh.items.map((e) => e.id), ['danbooru:11', 'danbooru:12']);
+    expect(requestedPages.last, '1');
+  });
 }
 
 class _StubDanbooruFacetHost implements OnlineFacetHost {

@@ -7,6 +7,7 @@ import '../../../shared/media_headers.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
+import 'booru_refresh_pager.dart';
 import 'feed_source.dart';
 import 'managed_http_feed_source.dart';
 
@@ -49,9 +50,15 @@ class DanbooruFeedSource extends FeedSource with ManagedHttpFeedSource {
     this.host = 'danbooru.donmai.us',
     http.Client? client,
     DanbooruTagSort? searchOrder,
+    bool rotatePageOnRefresh = false,
+    DateTime Function()? clock,
   })  : searchOrder = DanbooruTagSort.supportsTags(tags) ? searchOrder : null,
         _client = client ?? http.Client(),
-        _ownsClient = client == null;
+        _ownsClient = client == null,
+        _refreshPager = rotatePageOnRefresh &&
+                !(DanbooruTagSort.supportsTags(tags) && searchOrder != null)
+            ? BooruRefreshPager(clock: clock)
+            : null;
 
   /// 可选搜索标签（空格分隔）；留空返回最新作品。
   final String tags;
@@ -60,6 +67,7 @@ class DanbooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   final http.Client _client;
   final bool _ownsClient;
   final DanbooruTagSort? searchOrder;
+  final BooruRefreshPager? _refreshPager;
 
   @override
   void closeOwnedResources() {
@@ -98,7 +106,27 @@ class DanbooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   Future<FeedPage> fetchPage({String? cursor}) async {
     if (disposed) return const FeedPage(items: []);
     final generation = beginRequest();
-    final page = int.tryParse(cursor ?? '') ?? 1;
+    final pager = _refreshPager;
+    final page = pager != null
+        ? pager.resolvePage(cursor)
+        : (int.tryParse(cursor ?? '') ?? 1);
+    final result = await _fetchSinglePage(page, generation);
+    if (result == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
+    }
+    if (cursor == null && pager != null && page > 1 && result.items.isEmpty) {
+      final fallback = await _fetchSinglePage(1, generation);
+      if (fallback == null || !isRequestCurrent(generation)) {
+        return const FeedPage(items: []);
+      }
+      pager.recordPage(1, hasNextPage: fallback.nextCursor != null);
+      return fallback;
+    }
+    pager?.recordPage(page, hasNextPage: result.nextCursor != null);
+    return result;
+  }
+
+  Future<FeedPage?> _fetchSinglePage(int page, int generation) async {
     final query = searchOrder == null
         ? tags.trim()
         : '${tags.trim()} order:${searchOrder!.order}';
@@ -120,20 +148,20 @@ class DanbooruFeedSource extends FeedSource with ManagedHttpFeedSource {
           }),
       );
     } on TimeoutException {
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       throw const FeedSourceException(
         'Danbooru 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       throw const FeedSourceException(
         'Danbooru 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
     if (response == null || !isRequestCurrent(generation)) {
-      return const FeedPage(items: []);
+      return null;
     }
 
     if (response.statusCode != 200) {
@@ -153,7 +181,7 @@ class DanbooruFeedSource extends FeedSource with ManagedHttpFeedSource {
       }
 
       final items = parseDanbooruPosts(decoded, host: host);
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       final nextCursor = decoded.length >= limit ? '${page + 1}' : null;
       return FeedPage(items: items, nextCursor: nextCursor);
     } on FeedSourceException {

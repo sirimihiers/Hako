@@ -641,6 +641,61 @@ void main() {
     final page = await source.fetchPage();
     expect(page.items, hasLength(1));
   });
+
+  test('CustomBooruFeedSource 开启刷新轮转后支持 Gelbooru 0 基 pid 推进与空页回绕', () async {
+    const config = CustomSourceConfig(
+      id: 'gelbooru-rotate',
+      name: 'Gelbooru',
+      type: CustomSourceType.gelbooru,
+      host: 'gelbooru.com',
+    );
+    var now = DateTime(2026, 12, 22, 12, 0, 0);
+    final requestedPids = <String?>[];
+    final client = MockClient((request) async {
+      final pid = request.url.queryParameters['pid'];
+      requestedPids.add(pid);
+      if (pid == '2') {
+        return http.Response('{"post":[]}', 200);
+      }
+      final idx = int.parse(pid ?? '0');
+      return http.Response(
+        jsonEncode({
+          'post': [
+            {
+              'id': idx * 10 + 1,
+              'file_url': 'https://img.gelbooru.com/${idx}a.jpg',
+              'preview_url': 'https://img.gelbooru.com/${idx}a_thumb.jpg',
+              'rating': 'general',
+              'tags': 'sky',
+            },
+          ],
+        }),
+        200,
+      );
+    });
+    addTearDown(client.close);
+
+    final source = CustomBooruFeedSource(
+      config: config,
+      limit: 1,
+      client: client,
+      rotatePageOnRefresh: true,
+      clock: () => now,
+    );
+
+    final first = await source.fetchPage();
+    expect(first.items.single.id, 'custom:gelbooru-rotate:1');
+    expect(first.nextCursor, '1');
+
+    final second = await source.fetchPage();
+    expect(second.items.single.id, 'custom:gelbooru-rotate:11');
+    expect(second.nextCursor, '2');
+
+    // pid=2 为空时自动在本次刷新回绕到 pid=0
+    final third = await source.fetchPage();
+    expect(third.items.single.id, 'custom:gelbooru-rotate:1');
+    expect(requestedPids, ['0', '1', '2', '0']);
+  });
 }
 
 class _TrackingClient extends http.BaseClient {

@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
+import 'booru_refresh_pager.dart';
 import 'feed_source.dart';
 import 'managed_http_feed_source.dart';
 
@@ -21,8 +22,12 @@ class SakugabooruFeedSource extends FeedSource with ManagedHttpFeedSource {
     this.limit = 25,
     this.host = 'www.sakugabooru.com',
     http.Client? client,
+    bool rotatePageOnRefresh = false,
+    DateTime Function()? clock,
   })  : _client = client ?? http.Client(),
-        _ownsClient = client == null;
+        _ownsClient = client == null,
+        _refreshPager =
+            rotatePageOnRefresh ? BooruRefreshPager(clock: clock) : null;
 
   /// 可选标签过滤（空格分隔）；留空则返回最新作画视频与条目。
   final String tags;
@@ -30,6 +35,7 @@ class SakugabooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   final String host;
   final http.Client _client;
   final bool _ownsClient;
+  final BooruRefreshPager? _refreshPager;
 
   @override
   void closeOwnedResources() {
@@ -56,7 +62,27 @@ class SakugabooruFeedSource extends FeedSource with ManagedHttpFeedSource {
   Future<FeedPage> fetchPage({String? cursor}) async {
     if (disposed) return const FeedPage(items: []);
     final generation = beginRequest();
-    final page = int.tryParse(cursor ?? '') ?? 1;
+    final pager = _refreshPager;
+    final page = pager != null
+        ? pager.resolvePage(cursor)
+        : (int.tryParse(cursor ?? '') ?? 1);
+    final result = await _fetchSinglePage(page, generation);
+    if (result == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
+    }
+    if (cursor == null && pager != null && page > 1 && result.items.isEmpty) {
+      final fallback = await _fetchSinglePage(1, generation);
+      if (fallback == null || !isRequestCurrent(generation)) {
+        return const FeedPage(items: []);
+      }
+      pager.recordPage(1, hasNextPage: fallback.nextCursor != null);
+      return fallback;
+    }
+    pager?.recordPage(page, hasNextPage: result.nextCursor != null);
+    return result;
+  }
+
+  Future<FeedPage?> _fetchSinglePage(int page, int generation) async {
     final params = <String, String>{
       'api_version': '2',
       'include_tags': '1',
@@ -77,20 +103,20 @@ class SakugabooruFeedSource extends FeedSource with ManagedHttpFeedSource {
           }),
       );
     } on TimeoutException {
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       throw const FeedSourceException(
         'Sakugabooru 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       throw const FeedSourceException(
         'Sakugabooru 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
     if (response == null || !isRequestCurrent(generation)) {
-      return const FeedPage(items: []);
+      return null;
     }
 
     if (response.statusCode != 200) {
@@ -116,7 +142,7 @@ class SakugabooruFeedSource extends FeedSource with ManagedHttpFeedSource {
         host: host,
         tagTypes: decoded.tagTypes,
       );
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       final nextCursor = decoded.posts.length >= limit ? '${page + 1}' : null;
       return FeedPage(items: items, nextCursor: nextCursor);
     } on FeedSourceException {

@@ -708,5 +708,41 @@ void main() {
       expect(criteria.value, const DiscoverFilterCriteria());
       expect(coordinator.browseState, const DiscoverBrowseState());
     });
+
+    test('刷新后首屏作品全被当前分级过滤且仍有下一页时自动补拉避免落入空态', () async {
+      final source = _TestFeedSource(
+        sourceId: SourceId.danbooru,
+        handlers: [
+          // 首次加载：返回可见作品
+          (_) => FeedPage(items: [_item('initial-sfw')], nextCursor: '2'),
+          // 刷新首屏：全部是成人分级，SFW 模式下 0 可见，但仍有下一页
+          (_) => FeedPage(
+                items: [
+                  _item('adult-only', rating: ContentRating.adult),
+                ],
+                nextCursor: '3',
+              ),
+          // 自动补拉下一页：命中可见作品
+          (_) => FeedPage(items: [_item('backfilled-sfw')], nextCursor: '4'),
+        ],
+      );
+      final controller = FeedController(sources: [source]);
+      addTearDown(controller.dispose);
+      final coordinator = DiscoverFeedCoordinator(controller: controller);
+      addTearDown(coordinator.dispose);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+        coordinator.buildProjection().items.map((e) => e.id),
+        ['initial-sfw'],
+      );
+
+      final outcome = await coordinator.requestRefresh(isAtTop: () => true);
+      expect(outcome, DiscoverRefreshOutcome.appliedImmediately);
+      expect(
+        coordinator.buildProjection().items.map((e) => e.id),
+        ['backfilled-sfw'],
+      );
+      expect(source.requestedCursors, [null, null, '3']);
+    });
   });
 }

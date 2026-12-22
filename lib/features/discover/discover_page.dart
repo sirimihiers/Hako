@@ -625,6 +625,9 @@ class _DiscoverPageState extends State<DiscoverPage> {
         return '所选来源当前不可用，请重新选择浏览范围。';
       }
       if (state.activeQuery.isEmpty) {
+        if (controller.hasMore && state.hasAnyFilter) {
+          return '当前页没有符合筛选的内容，可加载更多。';
+        }
         return state.hasAnyFilter ? '当前筛选下没有内容。' : '暂时没有内容，可切换标签筛查或下拉刷新。';
       }
       if (_coordinator.onlyRankings) {
@@ -807,18 +810,40 @@ class _DiscoverPageState extends State<DiscoverPage> {
                     ? 'Vid. // EMPTY'
                     : 'Channel // EMPTY',
                 message: emptyMessage(),
-                action: state.hasAnyFilter
-                    ? FilledButton.tonal(
-                        style: channelTonalButtonStyle(context),
-                        onPressed: _coordinator.clearAllFilters,
-                        child: const Text('重置筛选'),
+                action: controller.hasMore
+                    ? Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          FilledButton.tonal(
+                            style: channelTonalButtonStyle(context),
+                            onPressed: controller.isLoading
+                                ? null
+                                : () => unawaited(controller.loadMore()),
+                            child: const Text('加载更多'),
+                          ),
+                          if (state.hasAnyFilter)
+                            OutlinedButton(
+                              style: channelSecondaryButtonStyle(context),
+                              onPressed: _coordinator.clearAllFilters,
+                              child: const Text('重置筛选'),
+                            ),
+                        ],
                       )
-                    : FilledButton.tonal(
-                        style: channelTonalButtonStyle(context),
-                        onPressed:
-                            _coordinator.refreshBusy ? null : _requestRefresh,
-                        child: const Text('刷新'),
-                      ),
+                    : state.hasAnyFilter
+                        ? FilledButton.tonal(
+                            style: channelTonalButtonStyle(context),
+                            onPressed: _coordinator.clearAllFilters,
+                            child: const Text('重置筛选'),
+                          )
+                        : FilledButton.tonal(
+                            style: channelTonalButtonStyle(context),
+                            onPressed: _coordinator.refreshBusy
+                                ? null
+                                : _requestRefresh,
+                            child: const Text('刷新'),
+                          ),
               ),
             )
           else if (items.isNotEmpty)

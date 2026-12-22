@@ -208,6 +208,7 @@ class DiscoverFeedCoordinator extends ChangeNotifier {
       return DiscoverRefreshOutcome.skipped;
     }
     final target = controller;
+    final hadVisibleBefore = buildProjection().items.isNotEmpty;
     final session = _refreshSession = Object();
     _refreshStayedAtTop = isAtTop();
     await target.stageRefresh();
@@ -220,6 +221,9 @@ class DiscoverFeedCoordinator extends ChangeNotifier {
     if (_refreshStayedAtTop && isAtTop()) {
       if (target.hasStagedRefreshPages) _presentedOrder.clear();
       target.applyStagedRefresh();
+      if (hadVisibleBefore) {
+        await _backfillIfEmpty(target);
+      }
       return DiscoverRefreshOutcome.appliedImmediately;
     }
     if (target.hasStagedRefreshPages) {
@@ -240,11 +244,32 @@ class DiscoverFeedCoordinator extends ChangeNotifier {
   /// 应用待定刷新结果并回到顶部。
   void applyPendingRefresh() {
     if (_disposed || !_refreshPending) return;
+    final target = controller;
+    final hadVisibleBefore = buildProjection().items.isNotEmpty;
     _refreshPending = false;
     _presentedOrder.clear();
     onResetScroll?.call();
-    controller.applyStagedRefresh();
+    target.applyStagedRefresh();
     notifyListeners();
+    if (hadVisibleBefore) {
+      unawaited(_backfillIfEmpty(target));
+    }
+  }
+
+  /// 刷新替换首屏后若当前筛选下无可见项但还有后续页，自动补拉最多 2 页，
+  /// 避免 Booru 最新页恰好全被分级或类型过滤时误落入空态死胡同。
+  Future<void> _backfillIfEmpty(FeedController target) async {
+    for (var step = 0; step < 2; step++) {
+      if (_disposed ||
+          !identical(controller, target) ||
+          target.isLoading ||
+          !target.hasMore ||
+          target.errors.isNotEmpty ||
+          buildProjection().items.isNotEmpty) {
+        return;
+      }
+      await target.loadMore();
+    }
   }
 
   /// 响应列表滚动：记录刷新期间是否离开顶部，并在接近底部时续页。

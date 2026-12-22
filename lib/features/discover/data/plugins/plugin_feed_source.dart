@@ -8,6 +8,7 @@ import '../../model/feed_item.dart';
 import '../../model/plugin_work_access.dart';
 import '../../model/source_capabilities.dart';
 import '../../source_request_queue.dart';
+import '../booru_refresh_pager.dart';
 import '../content_policy.dart';
 import '../custom_booru_source.dart';
 import '../feed_source.dart';
@@ -111,15 +112,45 @@ final class PluginRuntime {
 }
 
 final class PluginFeedSource extends FeedSource {
-  PluginFeedSource(this.runtime, this.channel, this.query);
+  PluginFeedSource(
+    this.runtime,
+    this.channel,
+    this.query, {
+    bool rotatePageOnRefresh = false,
+    DateTime Function()? clock,
+  }) : _refreshPager = _buildRefreshPager(
+          runtime.manifest,
+          rotatePageOnRefresh: rotatePageOnRefresh,
+          clock: clock,
+        );
 
   final PluginRuntime runtime;
   final SourceChannel channel;
   final PluginQuery query;
+  final BooruRefreshPager? _refreshPager;
   final _active = <PluginCancellation>{};
   final _visited = <String>{};
   int _consecutiveIncompleteEmptyPages = 0;
   bool _disposed = false;
+
+  static BooruRefreshPager? _buildRefreshPager(
+    SourceManifest manifest, {
+    required bool rotatePageOnRefresh,
+    DateTime Function()? clock,
+  }) {
+    if (!rotatePageOnRefresh) return null;
+    final template = manifest.template;
+    if (template != null) {
+      return BooruRefreshPager(
+        startPage: template == CustomSourceType.gelbooru ? 0 : 1,
+        clock: clock,
+      );
+    }
+    if (manifest.rules?.pagination == RulePagination.page) {
+      return BooruRefreshPager(startPage: 1, clock: clock);
+    }
+    return null;
+  }
 
   /// 整页全部残缺且没有有效作品时，最多继续一页，避免无限请求空页。
   static const _maxConsecutiveIncompleteEmptyPages = 1;
@@ -143,6 +174,40 @@ final class PluginFeedSource extends FeedSource {
   @override
   Future<FeedPage> fetchPage({String? cursor}) async {
     if (_disposed || !runtime.enabled) throw const PluginCancelled();
+    final pager = _refreshPager;
+    final pageNumber = pager?.resolvePage(cursor);
+    final effectiveCursor =
+        cursor ?? (pageNumber != null ? '$pageNumber' : null);
+    final first = await _fetchSinglePage(
+      cursor: effectiveCursor,
+      resetVisited: cursor == null,
+    );
+    if (cursor == null &&
+        pager != null &&
+        pageNumber != null &&
+        pageNumber > pager.startPage &&
+        first.items.isEmpty &&
+        first.partialFailure == null) {
+      final fallback = await _fetchSinglePage(
+        cursor: '${pager.startPage}',
+        resetVisited: true,
+      );
+      pager.recordPage(
+        pager.startPage,
+        hasNextPage: fallback.nextCursor != null,
+      );
+      return fallback;
+    }
+    if (pager != null && pageNumber != null) {
+      pager.recordPage(pageNumber, hasNextPage: first.nextCursor != null);
+    }
+    return first;
+  }
+
+  Future<FeedPage> _fetchSinglePage({
+    required String? cursor,
+    required bool resetVisited,
+  }) async {
     final token = PluginCancellation();
     _active.add(token);
     try {
@@ -161,7 +226,7 @@ final class PluginFeedSource extends FeedSource {
       };
       token.check();
 
-      if (cursor == null) {
+      if (resetVisited) {
         _visited.clear();
         _consecutiveIncompleteEmptyPages = 0;
       }

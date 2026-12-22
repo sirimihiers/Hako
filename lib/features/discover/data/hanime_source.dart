@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../../../shared/media_headers.dart';
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
+import 'booru_refresh_pager.dart';
 import 'feed_source.dart';
 import 'hanime_browse_options.dart';
 import 'hanime_feed_cache.dart';
@@ -253,7 +254,16 @@ class HanimeFeedSource extends FeedSource {
     this.cache,
     this.detailConcurrency = 6,
     this.pageSize = 8,
-  }) : _client = client;
+    bool rotatePageOnRefresh = false,
+    DateTime Function()? clock,
+  })  : _client = client,
+        _rotatePageOnRefresh = rotatePageOnRefresh,
+        _refreshPager = rotatePageOnRefresh &&
+                bookmarks == null &&
+                !(browseOptions?.sort.isRanking ?? false) &&
+                browseOptions?.isUnion != true
+            ? BooruRefreshPager(startPage: 1, clock: clock)
+            : null;
 
   final http.Client? _client;
   final String query;
@@ -262,6 +272,8 @@ class HanimeFeedSource extends FeedSource {
   final HanimeFeedCache? cache;
   final int detailConcurrency;
   final int pageSize;
+  final bool _rotatePageOnRefresh;
+  final BooruRefreshPager? _refreshPager;
   HanimeCardPage? _cards;
   int? _cardsPage;
   int _generation = 0;
@@ -299,6 +311,7 @@ class HanimeFeedSource extends FeedSource {
         cache: cache,
         detailConcurrency: detailConcurrency,
         pageSize: pageSize,
+        rotatePageOnRefresh: _rotatePageOnRefresh,
       );
 
   bool get _isUnion => bookmarks == null && browseOptions?.isUnion == true;
@@ -423,9 +436,14 @@ class HanimeFeedSource extends FeedSource {
     }
     final client = _client ?? _openOwnedClient();
     try {
+      final pager = _refreshPager;
       final parts = (cursor ?? '1').split(':');
-      final page = int.parse(parts.first);
-      final offset = parts.length == 2 ? int.parse(parts.last) : 0;
+      final page = cursor == null && pager != null
+          ? pager.resolvePage(null)
+          : int.parse(parts.first);
+      final offset = cursor != null && parts.length == 2
+          ? int.parse(parts.last)
+          : 0;
       await cache?.load();
       if (!_isCurrent(token)) return const FeedPage(items: []);
       final saved = bookmarks;
@@ -531,6 +549,9 @@ class HanimeFeedSource extends FeedSource {
               : index.more
                   ? '${page + 1}'
                   : null;
+      if (pager != null && saved == null && failures.isEmpty) {
+        pager.recordPage(page, hasNextPage: index.more);
+      }
       if (saved == null &&
           cache != null &&
           _genre == HanimeGenre.all &&

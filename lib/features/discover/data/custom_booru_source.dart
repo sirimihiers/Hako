@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../model/feed_item.dart';
 import '../model/source_capabilities.dart';
 import 'booru_metadata.dart';
+import 'booru_refresh_pager.dart';
 import 'feed_source.dart';
 import 'managed_http_feed_source.dart';
 
@@ -182,15 +183,24 @@ class CustomBooruFeedSource extends FeedSource with ManagedHttpFeedSource {
     String? tags,
     this.limit = 25,
     http.Client? client,
+    bool rotatePageOnRefresh = false,
+    DateTime Function()? clock,
   })  : tags = (tags ?? config.tags).trim(),
         _client = client ?? http.Client(),
-        _ownsClient = client == null;
+        _ownsClient = client == null,
+        _refreshPager = rotatePageOnRefresh
+            ? BooruRefreshPager(
+                startPage: config.type == CustomSourceType.gelbooru ? 0 : 1,
+                clock: clock,
+              )
+            : null;
 
   final CustomSourceConfig config;
   final String tags;
   final int limit;
   final http.Client _client;
   final bool _ownsClient;
+  final BooruRefreshPager? _refreshPager;
 
   @override
   void closeOwnedResources() {
@@ -233,7 +243,44 @@ class CustomBooruFeedSource extends FeedSource with ManagedHttpFeedSource {
         notConfigured: true,
       );
     }
+    final pager = _refreshPager;
+    final startPage = config.type == CustomSourceType.gelbooru ? 0 : 1;
+    final page = pager != null
+        ? pager.resolvePage(cursor)
+        : (int.tryParse(cursor ?? '') ?? startPage);
+    final effectiveCursor = cursor ?? (pager != null ? '$page' : null);
+    final result = await _fetchSinglePage(
+      host: host,
+      cursor: effectiveCursor,
+      generation: generation,
+    );
+    if (result == null || !isRequestCurrent(generation)) {
+      return const FeedPage(items: []);
+    }
+    if (cursor == null &&
+        pager != null &&
+        page > startPage &&
+        result.items.isEmpty) {
+      final fallback = await _fetchSinglePage(
+        host: host,
+        cursor: '$startPage',
+        generation: generation,
+      );
+      if (fallback == null || !isRequestCurrent(generation)) {
+        return const FeedPage(items: []);
+      }
+      pager.recordPage(startPage, hasNextPage: fallback.nextCursor != null);
+      return fallback;
+    }
+    pager?.recordPage(page, hasNextPage: result.nextCursor != null);
+    return result;
+  }
 
+  Future<FeedPage?> _fetchSinglePage({
+    required String host,
+    required String? cursor,
+    required int generation,
+  }) async {
     final uri = _buildRequestUri(host: host, cursor: cursor);
     final http.Response? response;
     try {
@@ -247,20 +294,20 @@ class CustomBooruFeedSource extends FeedSource with ManagedHttpFeedSource {
           }),
       );
     } on TimeoutException {
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       throw FeedSourceException(
         '${config.name} 连接超时，请稍后重试。',
         failureKind: FeedFailureKind.timeout,
       );
     } catch (_) {
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       throw FeedSourceException(
         '${config.name} 连接失败，请检查网络后重试。',
         failureKind: FeedFailureKind.network,
       );
     }
     if (response == null || !isRequestCurrent(generation)) {
-      return const FeedPage(items: []);
+      return null;
     }
 
     if (response.statusCode != 200) {
@@ -307,7 +354,7 @@ class CustomBooruFeedSource extends FeedSource with ManagedHttpFeedSource {
           ),
       };
 
-      if (!isRequestCurrent(generation)) return const FeedPage(items: []);
+      if (!isRequestCurrent(generation)) return null;
       final nextCursor = _nextCursor(cursor: cursor, rawCount: rawPosts.length);
       return FeedPage(items: items, nextCursor: nextCursor);
     } on FeedSourceException {

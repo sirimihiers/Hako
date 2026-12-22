@@ -39,6 +39,7 @@ final class SourceRegistry {
           remote: capabilities.supportsRemoteTagSearch ? word : '',
           local: parsed.normalized,
         ),
+        rotatePageOnRefresh: !searchOnly,
       );
     }
   }
@@ -90,17 +91,21 @@ final class SourceRegistry {
           query: hanimeOverride,
           client: client,
           cache: HanimeFeedCache.shared,
+          rotatePageOnRefresh: true,
         ),
       if (prefs.enableSakugabooru)
         SakugabooruFeedSource(
           tags:
               booruOverride.isNotEmpty ? booruOverride : prefs.sakugabooruTags,
           client: client,
+          rotatePageOnRefresh: true,
         ),
       if (prefs.enableDanbooru)
         DanbooruFeedSource(
           tags: booruOverride.isNotEmpty ? booruOverride : prefs.danbooruTags,
+          limit: 40,
           client: client,
+          rotatePageOnRefresh: true,
         ),
       if (prefs.enablePixivFollowLatest && prefs.hasPixivSession)
         PixivFollowLatestFeedSource(
@@ -132,7 +137,9 @@ final class SourceRegistry {
           CustomBooruFeedSource(
             config: custom,
             tags: booruOverride.isNotEmpty ? booruOverride : custom.tags,
+            limit: 40,
             client: client,
+            rotatePageOnRefresh: true,
           ),
       for (final artist in prefs.followedArtists)
         if (artist.enabled)
