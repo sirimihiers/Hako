@@ -1070,6 +1070,131 @@ void main() {
     await tester.pumpAndSettle();
     await tester.runAsync(db.close);
   });
+
+  testWidgets('多图在线作品全屏重试后重开若解析失败，顶栏仍显示重试组图并可重新触发解析', (tester) async {
+    const p0 =
+        'https://i.pximg.net/img-original/img/2026/12/01/00/00/00/902_p0.png';
+    const p1 =
+        'https://i.pximg.net/img-original/img/2026/12/01/00/00/00/902_p1.png';
+    const workPage = 'https://www.pixiv.net/artworks/902';
+    final pngBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6kwAAAAASUVORK5CYII=',
+    );
+
+    final db = SavedDatabase(NativeDatabase.memory());
+    final tempDir =
+        Directory.systemTemp.createTempSync('hako_saved_gallery_hint_');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final repository = SavedRepository(database: db, filesDirectory: tempDir);
+    await tester.runAsync(() => repository.bookmarkImage(
+          FeedItem(
+            id: 'pixiv:902',
+            source: SourceId.custom,
+            sourceLabelOverride: 'Pixiv',
+            kind: MediaKind.image,
+            rating: ContentRating.general,
+            mediaUrl: p0,
+            pageUrl: workPage,
+            authorName: '多图画师',
+            tags: const ['sky'],
+            publishedAt: DateTime.utc(2026),
+            pixivPageCount: 2,
+          ),
+          knownOriginalUrl: p0,
+        ));
+    final savedItem =
+        (await tester.runAsync(() => db.watchActive().first))!.single;
+
+    final store = _ReopenFailingPixivGalleryStore(p0: p0, p1: p1);
+    addTearDown(store.dispose);
+
+    late ChannelMediaDetail detail;
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(builder: (context) {
+            detail = buildSavedMediaDetail(
+              context,
+              repository: repository,
+              item: savedItem,
+              sourcesStore: store,
+            )!;
+            return SizedBox(height: 220, child: detail.preview!);
+          }),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.drag(find.byType(PageView), const Offset(-260, 0));
+      await tester.pumpAndSettle();
+
+      detail.onOpenFullImage!();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+      expect(find.text('重试原图'), findsOneWidget);
+
+      await tester.tap(find.text('重试原图'));
+      await tester.pumpAndSettle();
+      expect(store.refreshCalls, 1);
+      expect(find.text('重试原图'), findsNothing);
+
+      // 退出后再次打开：已清空的 providers 触发二次解析且返回 null，应展示「重试组图」。
+      Navigator.of(tester.element(find.byType(ChannelImageViewerPage))).pop();
+      await tester.pumpAndSettle();
+
+      detail.onOpenFullImage!();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+      expect(find.text('重试组图'), findsOneWidget);
+
+      await tester.tap(find.text('重试组图'));
+      await tester.pumpAndSettle();
+      expect(store.refreshCalls, 2);
+      expect(find.text('重试组图'), findsNothing);
+      expect(
+        find.descendant(
+          of: find.byType(ChannelImageViewerPage),
+          matching: find.text('2/2'),
+        ),
+        findsOneWidget,
+      );
+    },
+        () => MockClient((request) async {
+              return http.Response.bytes(pngBytes, 200);
+            }));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.runAsync(db.close);
+  });
+}
+
+class _ReopenFailingPixivGalleryStore extends SourcesStore {
+  _ReopenFailingPixivGalleryStore({required this.p0, required this.p1})
+      : super.memory();
+
+  final String p0;
+  final String p1;
+  int nonRefreshCalls = 0;
+  int refreshCalls = 0;
+
+  @override
+  Future<List<String?>?> resolvePixivArtworkPages(
+    FeedItem item,
+    bool Function() stillNeeded, {
+    bool refresh = false,
+    bool foreground = false,
+  }) async {
+    if (refresh) {
+      refreshCalls++;
+      return [p0, p1];
+    }
+    nonRefreshCalls++;
+    if (nonRefreshCalls == 1) return [p0, null];
+    return null;
+  }
 }
 
 class _RetryingPixivGalleryStore extends SourcesStore {

@@ -70,7 +70,7 @@ void main() {
         await File(repo.filePathOf(old)).readAsString(), 'existing original');
     final version =
         await database.customSelect('PRAGMA user_version').getSingle();
-    expect(version.read<int>('user_version'), 5);
+    expect(version.read<int>('user_version'), 6);
     final usage = await repo.checkStorage();
     expect(usage.onlineReferenceCount, 0);
     expect(usage.mediaFileCount, 1);

@@ -239,6 +239,20 @@ extension SavedRepositoryBackup on SavedRepository {
                     FileSystemEntityType.file) {
               continue;
             }
+            final page = _portablePage(item.pageUrl);
+            final preview = reference
+                ? _portablePreview(item.onlinePreviewUrl ?? '', page: page)
+                : '';
+            final duration = item.kind == MediaKind.video.name &&
+                    (item.durationSeconds ?? 0) > 0 &&
+                    item.durationSeconds! <= 864000
+                ? item.durationSeconds
+                : null;
+            final pageCount = item.kind == MediaKind.image.name &&
+                    (item.pageCount ?? 0) > 0 &&
+                    item.pageCount! <= 10000
+                ? item.pageCount
+                : null;
             final candidate = _BackupItem._decode({
               'sha256': item.sha256,
               'size': reference ? 0 : await input.length(),
@@ -248,12 +262,15 @@ extension SavedRepositoryBackup on SavedRepository {
               'r18': item.isR18Confirmed,
               'tags': jsonDecode(item.tags),
               'author': _safeLabel(item.authorName, 512) ? item.authorName : '',
-              'page': _portablePage(item.pageUrl),
+              'page': page,
               'media': _portableMedia(
                   reference ? item.onlineImageUrl ?? '' : item.mediaUrl),
               'width': item.width,
               'height': item.height,
               'savedAt': item.savedAt.millisecondsSinceEpoch,
+              if (preview.isNotEmpty) 'preview': preview,
+              if (duration != null) 'duration': duration,
+              if (pageCount != null) 'pageCount': pageCount,
             }, allowReferences: reference);
             if (!_passesBackupRules(candidate, preferences.blockedTags)) {
               continue;
@@ -402,9 +419,18 @@ extension SavedRepositoryBackup on SavedRepository {
 
   /// 恢复前摘要：数量、冲突与总大小都在导入前算好。
   Future<SavedBackupPreview> _previewFor(_BackupManifest manifest) async {
-    final rows = await database.select(database.savedItems).get();
-    final hashes = {for (final row in rows) row.sha256};
-    final urls = {for (final row in rows) row.mediaUrl};
+    final table = database.savedItems;
+    final rows = await (database.selectOnly(table)
+          ..addColumns([table.sha256, table.mediaUrl]))
+        .get();
+    final hashes = {
+      for (final row in rows)
+        if (row.read(table.sha256) case final hash?) hash,
+    };
+    final urls = {
+      for (final row in rows)
+        if (row.read(table.mediaUrl) case final url?) url,
+    };
     var conflicts = 0;
     for (final item in manifest.items) {
       final url = _resolvedUrl(item);
@@ -438,6 +464,33 @@ extension SavedRepositoryBackup on SavedRepository {
       final created = <File>[];
       try {
         await filesDirectory.create(recursive: true);
+        final denied = {
+          ...currentBlockedTags,
+          ...prepared.preferences.blockedTags,
+        }.map(ContentRules.normalizeCustomTag).toSet();
+        // 在进入 SQLite 写事务前完成已有本地文件的流式校验，缩短写锁持有时间。
+        final verifiedExistingFiles = <String>{};
+        for (final item in prepared._manifest.items) {
+          if (item.isReference || !_passesBackupRules(item, denied)) continue;
+          final preExisting = await _findByHash(item.hash);
+          final urlMatch = await database.findByMediaUrl(_resolvedUrl(item));
+          final urlTakenByOther =
+              urlMatch != null && urlMatch.id != preExisting?.id;
+          if (strategy == BackupConflictStrategy.onlyMissing) {
+            if (preExisting != null || urlTakenByOther) continue;
+          } else if (preExisting?.deletedAt != null ||
+              preExisting?.isOnlineReference == true ||
+              urlTakenByOther) {
+            continue;
+          }
+          final target = File(p.join(filesDirectory.path, item.hash));
+          if (!await _regularFileExists(target)) continue;
+          if ((await sha256.bind(target.openRead()).first).toString() !=
+              item.hash) {
+            throw const FormatException('现有收藏文件校验失败，未覆盖任何文件');
+          }
+          verifiedExistingFiles.add(item.hash);
+        }
         return await database.transaction(() async {
           var added = 0,
               skipped = 0,
@@ -445,10 +498,6 @@ extension SavedRepositoryBackup on SavedRepository {
               collectionsAdded = 0,
               updated = 0;
           final importedIds = <String, int>{};
-          final denied = {
-            ...currentBlockedTags,
-            ...prepared.preferences.blockedTags,
-          }.map(ContentRules.normalizeCustomTag).toSet();
           for (final item in prepared._manifest.items) {
             if (!_passesBackupRules(item, denied)) {
               skipped++;
@@ -493,9 +542,7 @@ extension SavedRepositoryBackup on SavedRepository {
             }
             final target = File(p.join(filesDirectory.path, item.hash));
             final existed = await _regularFileExists(target);
-            if (existed &&
-                (await sha256.bind(target.openRead()).first).toString() !=
-                    item.hash) {
+            if (existed && !verifiedExistingFiles.contains(item.hash)) {
               throw const FormatException('现有收藏文件校验失败，未覆盖任何文件');
             }
             await _publish(
@@ -581,6 +628,13 @@ extension SavedRepositoryBackup on SavedRepository {
       width: Value(item.width),
       height: Value(item.height),
       isR18Confirmed: Value(item.r18),
+      onlinePreviewUrl: item.isReference && item.preview != null
+          ? Value(item.preview)
+          : const Value.absent(),
+      durationSeconds:
+          item.duration != null ? Value(item.duration) : const Value.absent(),
+      pageCount:
+          item.pageCount != null ? Value(item.pageCount) : const Value.absent(),
     ));
   }
 
@@ -696,13 +750,17 @@ class _BackupItem {
     required this.width,
     required this.height,
     required this.savedAt,
+    this.preview,
+    this.duration,
+    this.pageCount,
   });
 
   final String hash, source, kind, rating, author, page, media;
+  final String? preview;
   final int size;
   final bool? r18;
   final List<String> tags;
-  final int? width, height;
+  final int? width, height, duration, pageCount;
   final DateTime savedAt;
 
   Map<String, Object?> _toJson() => {
@@ -719,6 +777,9 @@ class _BackupItem {
         'width': width,
         'height': height,
         'savedAt': savedAt.millisecondsSinceEpoch,
+        if (preview != null) 'preview': preview,
+        if (duration != null) 'duration': duration,
+        if (pageCount != null) 'pageCount': pageCount,
       };
 
   bool get isReference => size == 0;
@@ -727,21 +788,25 @@ class _BackupItem {
     Object? input, {
     required bool allowReferences,
   }) {
-    final map = _object(input, const {
-      'sha256',
-      'size',
-      'source',
-      'kind',
-      'rating',
-      'r18',
-      'tags',
-      'author',
-      'page',
-      'media',
-      'width',
-      'height',
-      'savedAt',
-    });
+    final map = _object(
+      input,
+      const {
+        'sha256',
+        'size',
+        'source',
+        'kind',
+        'rating',
+        'r18',
+        'tags',
+        'author',
+        'page',
+        'media',
+        'width',
+        'height',
+        'savedAt',
+      },
+      optional: const {'preview', 'duration', 'pageCount'},
+    );
     final hash = _string(map['sha256'], 64);
     if (!_backupHash.hasMatch(hash)) _invalid();
     final size = _integer(map['size'], maxSavedBackupBytes,
@@ -752,13 +817,27 @@ class _BackupItem {
     final page = _string(map['page'], 2048);
     final media = _string(map['media'], 2048);
     final r18 = map['r18'] == null ? null : _boolean(map['r18']);
+    final rawPreview = map['preview'];
+    final preview = rawPreview == null ? null : _string(rawPreview, 2048);
+    final duration = map['duration'] == null
+        ? null
+        : _integer(map['duration'], 864000, min: 1);
+    final pageCount = map['pageCount'] == null
+        ? null
+        : _integer(map['pageCount'], 10000, min: 1);
     if (!SourceId.values.any((v) => v.name == source) ||
         !MediaKind.values.any((v) => v.name == kind) ||
         !ContentRating.values.any((v) => v.name == rating) ||
         (r18 == true && rating != ContentRating.adult.name) ||
         (size == 0 && (kind != MediaKind.image.name || page.isEmpty)) ||
         _portablePage(page) != page ||
-        _portableMedia(media) != media) {
+        _portableMedia(media) != media ||
+        (preview != null &&
+            (size != 0 ||
+                preview.isEmpty ||
+                _portablePreview(preview, page: page) != preview)) ||
+        (duration != null && kind != MediaKind.video.name) ||
+        (pageCount != null && kind != MediaKind.image.name)) {
       _invalid();
     }
     return _BackupItem(
@@ -775,6 +854,9 @@ class _BackupItem {
       width: map['width'] == null ? null : _integer(map['width'], 100000),
       height: map['height'] == null ? null : _integer(map['height'], 100000),
       savedAt: _date(map['savedAt']),
+      preview: preview,
+      duration: duration,
+      pageCount: pageCount,
     );
   }
 
@@ -785,12 +867,15 @@ class _BackupItem {
         mediaUrl: url,
         isOnlineReference: Value(isReference ? true : null),
         onlineImageUrl: Value(isReference && media.isNotEmpty ? media : null),
+        onlinePreviewUrl: Value(isReference ? preview : null),
         authorName: author,
         kind: kind,
         rating: rating,
         isR18Confirmed: Value(r18),
         width: Value(width),
         height: Value(height),
+        durationSeconds: Value(duration),
+        pageCount: Value(pageCount),
         tags: jsonEncode(tags),
         savedAt: savedAt,
       );
@@ -836,6 +921,22 @@ String _portableMedia(String raw) {
   ).hasMatch(uri.path)
       ? Uri.https(uri.host, uri.path).toString()
       : '';
+}
+
+/// Only retain tightly shaped public Pixiv preview URLs that match the
+/// work page ID; never persist signed queries, private hosts or arbitrary URLs.
+String _portablePreview(String raw, {required String page}) {
+  if (raw.isEmpty) return '';
+  final uri = _publicUri(raw);
+  if (uri == null ||
+      uri.host != 'i.pximg.net' ||
+      Uri.https(uri.host, uri.path).toString() != raw ||
+      reusableOnlineImageLink(raw) != raw) {
+    return '';
+  }
+  final pixivId = _pixivWorkKey(_publicUri(page)?.toString());
+  if (pixivId == null) return '';
+  return _pixivPreview(raw, pixivId) ?? '';
 }
 
 Uri? _publicUri(String raw) {

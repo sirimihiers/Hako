@@ -9,7 +9,7 @@ import 'package:hako/shared/app_lock_preference.dart';
 import 'package:hako/shared/incognito_preference.dart';
 
 void main() {
-  test('真实 v1 数据库升级至 v5 时保留旧记录', () async {
+  test('真实 v1 数据库升级至 v6 时保留旧记录并补建索引', () async {
     final dir = await Directory.systemTemp.createTemp('hako-v1-upgrade-');
     addTearDown(() => dir.delete(recursive: true));
     final database = SavedDatabase(NativeDatabase(
@@ -41,13 +41,30 @@ void main() {
     expect(
         (await database.customSelect('PRAGMA user_version').getSingle())
             .read<int>('user_version'),
-        5);
+        6);
     final tables = await database
         .customSelect(
           "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('collections','collection_items')",
         )
         .get();
     expect(tables, hasLength(2));
+    final collectionIndexes = {
+      for (final row in await database
+          .customSelect("PRAGMA index_list('collection_items')")
+          .get())
+        row.read<String>('name'),
+    };
+    final savedIndexes = {
+      for (final row in await database
+          .customSelect("PRAGMA index_list('saved_items')")
+          .get())
+        row.read<String>('name'),
+    };
+    expect(collectionIndexes, contains('idx_collection_items_item_id'));
+    expect(
+      savedIndexes,
+      containsAll(['idx_saved_items_active_order', 'idx_saved_items_page_url']),
+    );
   });
   test('旧版缺少字段的偏好文件可以读取', () async {
     final dir = await Directory.systemTemp.createTemp('hako-old-prefs-');

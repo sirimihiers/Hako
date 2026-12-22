@@ -23,6 +23,8 @@ import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/saved/data/browse_history_store.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/discover/data/plugins/plugin_image_provider.dart';
+import 'package:hako/features/search/online/online_item_actions.dart';
+import 'package:hako/features/search/online/online_search_session.dart';
 import 'package:hako/features/video/inline_video_preview.dart';
 import 'package:hako/features/video/online_video.dart';
 import 'package:hako/features/video/video_player_page.dart';
@@ -922,6 +924,228 @@ void main() {
     );
     expect(beforeRevoke, isTrue);
     expect(afterRevoke, isFalse);
+  });
+
+  group('OnlineItemActions 委托一致性', () {
+    OnlineSearchSession sessionFor(FeedController controller) {
+      final session = OnlineSearchSession(
+        customBlockedTagsStore: null,
+        diagnosticFilter: () => NsfwFilter.sfwOnly,
+      );
+      final initial = session.controller;
+      session.reference.value = controller;
+      initial.dispose();
+      return session;
+    }
+
+    testWidgets('onTapItem 对敏感条目先触发揭开，揭开后再打开详情', (tester) async {
+      final sensitive = FeedItem(
+        id: 'danbooru:808',
+        source: SourceId.danbooru,
+        kind: MediaKind.image,
+        rating: ContentRating.sensitive,
+        hasVerifiedOriginal: true,
+        mediaUrl: 'https://cdn.donmai.us/original/808.png',
+        pageUrl: 'https://danbooru.donmai.us/posts/808',
+        authorName: '画师',
+        tags: const ['sky'],
+        publishedAt: DateTime.utc(2026),
+      );
+      final controller = await _loadedController(sensitive);
+      final session = sessionFor(controller);
+      addTearDown(session.dispose);
+      final db = SavedDatabase(NativeDatabase.memory());
+      final folder = Directory.systemTemp.createTempSync('item-actions-tap-');
+      final repo = SavedRepository(database: db, filesDirectory: folder);
+      final revealed = <String>[];
+      final itemActions = OnlineItemActions(
+        session: session,
+        repository: Future.value(repo),
+        sourcesStore: null,
+        customBlockedTagsStore: null,
+        nsfwFilter: () => NsfwFilter.includeNsfw,
+        onSaveImage: null,
+        onTagSelected: (_) {},
+        onReveal: (id) {
+          revealed.add(id);
+          session.reveal(id);
+        },
+        browseHistoryStore: BrowseHistoryStore(resolveFile: () async => null),
+      );
+      final context = await _hostContext(tester);
+
+      itemActions.onTapItem(context, sensitive, null, null, null);
+      await tester.pump();
+      expect(revealed, [sensitive.id]);
+      expect(find.byType(ChannelSheetHandle), findsNothing);
+
+      itemActions.onTapItem(context, sensitive, null, null, null);
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelSheetHandle), findsOneWidget);
+
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.pumpAndSettle();
+      await tester.runAsync(db.close);
+      folder.deleteSync(recursive: true);
+    });
+
+    testWidgets('共享动态下载撤权：搜索侧导出复核与播放器 canDownload 同步失效', (tester) async {
+      final allowedVideo = FeedItem(
+        id: 'danbooru:909',
+        source: SourceId.danbooru,
+        kind: MediaKind.video,
+        rating: ContentRating.general,
+        hasVerifiedOriginal: true,
+        mediaUrl: 'https://cdn.donmai.us/original/909.mp4',
+        pageUrl: 'https://danbooru.donmai.us/posts/909',
+        authorName: '画师',
+        tags: const ['sky'],
+        publishedAt: DateTime.utc(2026),
+      );
+      final forbiddenVideo = FeedItem(
+        id: 'danbooru:909',
+        source: SourceId.danbooru,
+        kind: MediaKind.video,
+        rating: ContentRating.general,
+        hasVerifiedOriginal: false,
+        mediaUrl: 'https://cdn.donmai.us/sample/909.mp4',
+        pageUrl: 'https://danbooru.donmai.us/posts/909',
+        authorName: '画师',
+        tags: const ['sky'],
+        publishedAt: DateTime.utc(2026),
+      );
+      final chA = _PagedFixtureSource('chA', [allowedVideo]);
+      final chB =
+          _PagedFixtureSource('chB', const [], nextPage: [forbiddenVideo]);
+      final controller = FeedController(sources: [chA, chB]);
+      final session = sessionFor(controller);
+      addTearDown(session.dispose);
+      await controller.refresh();
+
+      final db = SavedDatabase(NativeDatabase.memory());
+      final folder = Directory.systemTemp.createTempSync('item-actions-video-');
+      final repo = SavedRepository(database: db, filesDirectory: folder);
+      VideoPlayerPage? pushed;
+      final observer = _VideoPageCaptureObserver((page) => pushed = page);
+      late BuildContext hostContext;
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorObservers: [observer],
+          home: Scaffold(
+            body: Builder(builder: (context) {
+              hostContext = context;
+              return const SizedBox.shrink();
+            }),
+          ),
+        ),
+      );
+      final itemActions = OnlineItemActions(
+        session: session,
+        repository: Future.value(repo),
+        sourcesStore: null,
+        customBlockedTagsStore: null,
+        nsfwFilter: () => NsfwFilter.sfwOnly,
+        onSaveImage: null,
+        onTagSelected: (_) {},
+        onReveal: (_) {},
+        browseHistoryStore: BrowseHistoryStore(resolveFile: () async => null),
+      );
+      final opened =
+          itemActions.showDetail(hostContext, allowedVideo, null, null, null);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('播放'));
+      await tester.tap(find.text('播放'));
+      await tester.pump();
+      expect(pushed, isNotNull);
+      expect(pushed!.canAccess!(), isTrue);
+      expect(pushed!.canDownload!(), isTrue);
+
+      await controller.loadMore();
+      expect(pushed!.canAccess!(), isTrue);
+      expect(pushed!.canDownload!(), isFalse);
+      expect(
+        await itemActions.exportImage(allowedVideo, () => true),
+        unverifiedOriginalImageMessage,
+      );
+
+      Navigator.of(hostContext).pop();
+      await tester.pumpAndSettle();
+      if (Navigator.of(hostContext).canPop()) {
+        Navigator.of(hostContext).pop();
+        await tester.pumpAndSettle();
+      }
+      await opened;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(db.close);
+      folder.deleteSync(recursive: true);
+    });
+
+    testWidgets('搜索侧异步导出中途被撤权时在落盘前中止', (tester) async {
+      final allowed = FeedItem(
+        id: 'pixiv:910',
+        source: SourceId.custom,
+        kind: MediaKind.image,
+        rating: ContentRating.general,
+        hasVerifiedOriginal: true,
+        mediaUrl: 'https://i.pximg.net/img-master/910_p0_master1200.jpg',
+        pageUrl: 'https://www.pixiv.net/artworks/910',
+        authorName: '画师',
+        tags: const ['sky'],
+        publishedAt: DateTime.utc(2026),
+      );
+      final forbidden = FeedItem(
+        id: 'pixiv:910',
+        source: SourceId.custom,
+        kind: MediaKind.image,
+        rating: ContentRating.general,
+        hasVerifiedOriginal: false,
+        mediaUrl: 'https://i.pximg.net/img-master/910_p0_master1200.jpg',
+        pageUrl: 'https://www.pixiv.net/artworks/910',
+        authorName: '画师',
+        tags: const ['sky'],
+        publishedAt: DateTime.utc(2026),
+      );
+      final chA = _PagedFixtureSource('chA', [allowed]);
+      final chB = _PagedFixtureSource('chB', const [], nextPage: [forbidden]);
+      final controller = FeedController(sources: [chA, chB]);
+      final session = sessionFor(controller);
+      addTearDown(session.dispose);
+      await controller.refresh();
+
+      bool? beforeRevoke;
+      bool? afterRevoke;
+      final store = _MidFlightRevokingStore(
+        onResolve: (stillNeeded) async {
+          beforeRevoke = stillNeeded();
+          await controller.loadMore();
+          afterRevoke = stillNeeded();
+          return 'https://i.pximg.net/img-original/910_p0.png';
+        },
+      );
+      addTearDown(store.dispose);
+      final db = SavedDatabase(NativeDatabase.memory());
+      final folder = Directory.systemTemp.createTempSync('item-actions-exp-');
+      final repo = SavedRepository(database: db, filesDirectory: folder);
+      final itemActions = OnlineItemActions(
+        session: session,
+        repository: Future.value(repo),
+        sourcesStore: store,
+        customBlockedTagsStore: null,
+        nsfwFilter: () => NsfwFilter.sfwOnly,
+        onSaveImage: null,
+        onTagSelected: (_) {},
+        onReveal: (_) {},
+      );
+
+      await expectLater(
+        itemActions.exportImage(allowed, () => true),
+        throwsA(isA<ImageDownloadException>()),
+      );
+      expect(beforeRevoke, isTrue);
+      expect(afterRevoke, isFalse);
+      await tester.runAsync(db.close);
+      folder.deleteSync(recursive: true);
+    });
   });
 }
 

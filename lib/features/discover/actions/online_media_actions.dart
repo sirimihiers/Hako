@@ -130,6 +130,7 @@ class OnlineMediaActions {
     this.onSaveImage,
     this.onExportToLocal,
     this.onTapTag,
+    this.onReveal,
     this.browseHistoryStore,
     this.repository = defaultSavedRepository,
   });
@@ -155,6 +156,7 @@ class OnlineMediaActions {
   final Future<String?> Function(FeedItem item)? onExportToLocal;
 
   final ValueChanged<String>? onTapTag;
+  final ValueChanged<String>? onReveal;
   final Future<SavedRepository> Function() repository;
 
   FeedController get controller => controllerRef.value;
@@ -822,6 +824,34 @@ class OnlineMediaActions {
       );
     } finally {
       session.release();
+    }
+  }
+
+  /// 卡片点击：先揭开敏感模糊，已揭开或全年龄时打开详情。
+  void onTapItem(
+    BuildContext context,
+    FeedItem item,
+    ImageProvider<Object>? gridImage,
+    String? originalUrl,
+    Object? motionTag, {
+    bool Function(String itemId)? isRevealed,
+  }) {
+    if (!controller.canDisplayItem(item, nsfwFilter())) return;
+    final rated = controller.itemWithCurrentRating(item);
+    final revealed = isRevealed?.call(item.id) ?? true;
+    final blurred = ratingRequiresBlur(rated.rating) && !revealed;
+    if (blurred) {
+      onReveal?.call(item.id);
+    } else {
+      unawaited(
+        showDetail(
+          context,
+          rated,
+          gridImage: gridImage,
+          originalUrl: originalUrl,
+          motionTag: motionTag,
+        ),
+      );
     }
   }
 }

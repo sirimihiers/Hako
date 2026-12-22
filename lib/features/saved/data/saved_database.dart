@@ -89,12 +89,32 @@ class SavedDatabase extends _$SavedDatabase {
   SavedDatabase(super.executor);
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
+
+  Future<void> _createIndexes() async {
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_collection_items_item_id '
+      'ON collection_items (item_id)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_saved_items_active_order '
+      'ON saved_items (deleted_at, saved_at DESC, id DESC)',
+    );
+    await customStatement(
+      'CREATE INDEX IF NOT EXISTS idx_saved_items_page_url '
+      'ON saved_items (page_url)',
+    );
+  }
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
-        onCreate: (m) => m.createAll(),
-        onUpgrade: (m, from, to) async {
+        onCreate: (m) => transaction(() async {
+          await m.createAll();
+          await _createIndexes();
+          // 将版本号与建表/索引纳入同一事务，避免提交后、Drift 写版本号前崩溃造成状态分裂。
+          await customStatement('PRAGMA user_version = $schemaVersion');
+        }),
+        onUpgrade: (m, from, to) => transaction(() async {
           if (from < 2) {
             await m.createTable(collections);
             await m.createTable(collectionItems);
@@ -111,7 +131,11 @@ class SavedDatabase extends _$SavedDatabase {
             await m.addColumn(savedItems, savedItems.durationSeconds);
             await m.addColumn(savedItems, savedItems.pageCount);
           }
-        },
+          if (from < 6) {
+            await _createIndexes();
+          }
+          await customStatement('PRAGMA user_version = $to');
+        }),
         beforeOpen: (details) async {
           await customStatement('PRAGMA foreign_keys = ON');
         },

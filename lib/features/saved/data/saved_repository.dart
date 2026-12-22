@@ -325,6 +325,85 @@ class SavedRepository {
   Directory get tempDirectory =>
       Directory(p.join(filesDirectory.parent.path, 'saved_tmp'));
 
+  static const _staleTempPrefixes = [
+    'backup-restore-',
+    'backup-picker-',
+    'save-',
+  ];
+
+  /// 清理 [tempDirectory] 中超过 [maxAge] 的孤立临时条目。
+  ///
+  /// 仅删除明确前缀的临时文件或目录，忽略单个 IO 失败，绝不触碰收藏目录。
+  Future<int> cleanupStaleTempEntries({
+    Duration maxAge = const Duration(hours: 6),
+  }) async {
+    final tempDir = tempDirectory;
+    final normalizedTemp = p.normalize(tempDir.absolute.path);
+    final filesKey = _directoryKey;
+    if (normalizedTemp == filesKey || p.isWithin(filesKey, normalizedTemp)) {
+      return 0;
+    }
+    final cutoff = DateTime.now().subtract(maxAge);
+    var removed = 0;
+    try {
+      // 必须先以 followLinks: false 确认根目录本身是真实目录（绝非符号链接）。
+      final rootType =
+          await FileSystemEntity.type(tempDir.path, followLinks: false);
+      if (rootType != FileSystemEntityType.directory) return 0;
+      final resolvedTemp =
+          p.normalize(await tempDir.resolveSymbolicLinks());
+      if (!await tempDir.parent.exists()) return 0;
+      final resolvedParent =
+          p.normalize(await tempDir.parent.resolveSymbolicLinks());
+      final expectedTemp =
+          p.normalize(p.join(resolvedParent, p.basename(normalizedTemp)));
+      if (resolvedTemp != expectedTemp) return 0;
+      final resolvedFiles = await filesDirectory.exists()
+          ? p.normalize(await filesDirectory.resolveSymbolicLinks())
+          : filesKey;
+      if (resolvedTemp == resolvedFiles ||
+          p.isWithin(resolvedFiles, resolvedTemp) ||
+          p.isWithin(resolvedTemp, resolvedFiles)) {
+        return 0;
+      }
+      await for (final entity in tempDir.list(followLinks: false)) {
+        final name = p.basename(entity.path);
+        if (!_staleTempPrefixes.any(name.startsWith)) continue;
+        final normalizedEntity = p.normalize(entity.absolute.path);
+        if (normalizedEntity == filesKey ||
+            p.isWithin(filesKey, normalizedEntity) ||
+            !p.isWithin(normalizedTemp, normalizedEntity)) {
+          continue;
+        }
+        try {
+          final type =
+              await FileSystemEntity.type(entity.path, followLinks: false);
+          if (type != FileSystemEntityType.file &&
+              type != FileSystemEntityType.directory) {
+            continue;
+          }
+          final resolvedEntity =
+              p.normalize(await entity.resolveSymbolicLinks());
+          if (resolvedEntity == resolvedFiles ||
+              p.isWithin(resolvedFiles, resolvedEntity) ||
+              !p.isWithin(resolvedTemp, resolvedEntity)) {
+            continue;
+          }
+          final stat = await entity.stat();
+          if (stat.modified.isAfter(cutoff)) continue;
+          await entity.delete(
+              recursive: type == FileSystemEntityType.directory);
+          removed++;
+        } on FileSystemException {
+          // 单个临时条目可能已被占用或移除，忽略并继续扫描。
+        }
+      }
+    } on FileSystemException {
+      // 临时目录不可读或并发移除时不阻断收藏库正常使用。
+    }
+    return removed;
+  }
+
   /// 核对收藏目录的普通文件和数据库引用。缩略图可以缺省，检查不会修改文件。
   Future<SavedStorageReport> checkStorage() {
     return _withLibraryLock(() async {
@@ -487,7 +566,14 @@ Future<SavedRepository> openSavedRepository(
       File(p.join(appDataDirectory.path, 'saved.sqlite')),
     ),
   );
-  return SavedRepository(
+  try {
+    // 立即触发底层连接与 schema 迁移，避免 createInBackground 把启动失败延迟到缓存之后。
+    await database.customSelect('SELECT 1').get();
+  } catch (_) {
+    await database.close().catchError((Object _) {});
+    rethrow;
+  }
+  final repository = SavedRepository(
     database: database,
     filesDirectory: filesDirectory,
     recentCollections: recentCollections ??
@@ -495,13 +581,23 @@ Future<SavedRepository> openSavedRepository(
             resolveFile: () async => File(
                 p.join(appDataDirectory.path, RecentCollections.fileName))),
   );
+  unawaited(
+    repository.cleanupStaleTempEntries().then<void>(
+          (_) {},
+          onError: (Object _, StackTrace __) {},
+        ),
+  );
+  return repository;
 }
 
 Future<SavedRepository>? _defaultRepository;
 
 /// app 自己的收藏库。整个 app 只打开一次，已保存页和网页页共用同一个实例。
 Future<SavedRepository> defaultSavedRepository() {
-  return _defaultRepository ??= () async {
+  final existing = _defaultRepository;
+  if (existing != null) return existing;
+  late final Future<SavedRepository> created;
+  created = () async {
     final documents = await getApplicationDocumentsDirectory();
     return openSavedRepository(
       documents,
@@ -510,5 +606,13 @@ Future<SavedRepository> defaultSavedRepository() {
         return File(p.join(support.path, RecentCollections.fileName));
       }),
     );
-  }();
+  }()
+      .catchError((Object error, StackTrace stackTrace) {
+    if (identical(_defaultRepository, created)) {
+      _defaultRepository = null;
+    }
+    Error.throwWithStackTrace(error, stackTrace);
+  });
+  _defaultRepository = created;
+  return created;
 }

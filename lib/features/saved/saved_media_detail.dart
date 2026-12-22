@@ -255,6 +255,7 @@ ChannelMediaDetail? buildSavedMediaDetail(
                   return pages;
                 },
               ),
+              galleryCountHint: item.pageCount,
               authorName: savedAuthorLabel(item),
               sourceLabel: sourceLabel,
               onSaveToGallery: exportToLocal,

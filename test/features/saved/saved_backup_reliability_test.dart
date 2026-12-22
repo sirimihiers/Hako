@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -56,6 +57,28 @@ Future<void> _tamperMedia(File archive) async {
   final tampered = List<int>.of(bytes);
   tampered[mediaStart] ^= 0x01;
   await archive.writeAsBytes(tampered);
+}
+
+/// 解码并重写归档清单，保留原始签名与媒体字节，用于构造兼容与边界测试。
+Future<void> _rewriteManifest(
+  File source,
+  File destination,
+  void Function(Map<String, dynamic> manifest) mutate,
+) async {
+  final bytes = await source.readAsBytes();
+  final length = ByteData.sublistView(bytes, 8, 12).getUint32(0);
+  final manifest = jsonDecode(utf8.decode(bytes.sublist(44, 44 + length)))
+      as Map<String, dynamic>;
+  mutate(manifest);
+  final encoded = utf8.encode(jsonEncode(manifest));
+  final size = ByteData(4)..setUint32(0, encoded.length);
+  await destination.writeAsBytes([
+    ...bytes.take(8),
+    ...size.buffer.asUint8List(),
+    ...sha256.convert(encoded).bytes,
+    ...encoded,
+    ...bytes.skip(44 + length),
+  ]);
 }
 
 void main() {
@@ -291,5 +314,174 @@ void main() {
       ),
     );
     expect(await target.database.watchActive().first, isEmpty);
+  });
+
+  test('备份导出导入往返保留 preview / duration / pageCount，且旧版清单仍可正常导入', () async {
+    const validPreview =
+        'https://i.pximg.net/c/540x540_70/img-master/img/2026/12/01/00/00/00/9002_p0_master1200.jpg';
+    final richSource = repo('rich-source');
+    addTearDown(richSource.database.close);
+    await richSource.save(
+      item: FeedItem(
+        id: 'video:1',
+        source: SourceId.bluesky,
+        kind: MediaKind.video,
+        rating: ContentRating.general,
+        mediaUrl: 'https://example.test/video-1.mp4',
+        pageUrl: 'https://example.test/video-1',
+        authorName: '视频画师',
+        tags: const ['sakuga'],
+        publishedAt: DateTime.utc(2026, 12, 13),
+        durationSeconds: 185,
+      ),
+      bytes: _bytes('video-bytes'),
+    );
+    await richSource.bookmarkImage(
+      FeedItem(
+        id: 'pixiv:9002',
+        source: SourceId.custom,
+        kind: MediaKind.image,
+        rating: ContentRating.general,
+        mediaUrl: validPreview,
+        pageUrl: 'https://www.pixiv.net/artworks/9002',
+        authorName: '多图引用画师',
+        tags: const ['original'],
+        publishedAt: DateTime.utc(2026, 12, 13),
+        pixivPageCount: 6,
+      ),
+    );
+    final richArchive = File(p.join(dir.path, 'Rich.hakobak'));
+    await richSource.exportPortableBackup(
+      richArchive,
+      const SavedBackupPreferences(),
+    );
+
+    final target = repo('rich-target');
+    addTearDown(target.database.close);
+    final merge = await target.mergePortableBackup(
+      await target.preparePortableBackup(richArchive),
+    );
+    expect(merge.addedItems, 2);
+    final active = await target.database.watchActive().first;
+    final video = active.singleWhere((row) => row.kind == 'video');
+    final ref = active.singleWhere((row) => row.isOnlineReference == true);
+    expect(video.durationSeconds, 185);
+    expect(ref.pageCount, 6);
+    expect(ref.onlinePreviewUrl, validPreview);
+
+    // 移除 3 个可选字段模拟旧版清单：应可正常导入，且覆盖元数据不清空已有可选值。
+    final legacyArchive = File(p.join(dir.path, 'Legacy.hakobak'));
+    await _rewriteManifest(richArchive, legacyArchive, (manifest) {
+      for (final raw in manifest['items'] as List<dynamic>) {
+        final item = raw as Map<String, dynamic>;
+        item
+          ..remove('preview')
+          ..remove('duration')
+          ..remove('pageCount');
+      }
+    });
+
+    final legacyEmpty = repo('legacy-empty');
+    addTearDown(legacyEmpty.database.close);
+    final legacyMerge = await legacyEmpty.mergePortableBackup(
+      await legacyEmpty.preparePortableBackup(legacyArchive),
+    );
+    expect(legacyMerge.addedItems, 2);
+    final legacyItems = await legacyEmpty.database.watchActive().first;
+    expect(
+      legacyItems.singleWhere((row) => row.kind == 'video').durationSeconds,
+      isNull,
+    );
+    final legacyRef =
+        legacyItems.singleWhere((row) => row.isOnlineReference == true);
+    expect(legacyRef.pageCount, isNull);
+    expect(legacyRef.onlinePreviewUrl, isNull);
+
+    final overwriteMerge = await target.mergePortableBackup(
+      await target.preparePortableBackup(legacyArchive),
+      strategy: BackupConflictStrategy.overwriteMetadata,
+    );
+    expect(overwriteMerge.updatedItems, 2);
+    final preserved = await target.database.watchActive().first;
+    expect(
+      preserved.singleWhere((row) => row.kind == 'video').durationSeconds,
+      185,
+    );
+    final preservedRef =
+        preserved.singleWhere((row) => row.isOnlineReference == true);
+    expect(preservedRef.pageCount, 6);
+    expect(preservedRef.onlinePreviewUrl, validPreview);
+  });
+
+  test('非法 preview 在导出时安全剥离，在导入时严格拒收', () async {
+    const queryPreview =
+        'https://i.pximg.net/c/540x540_70/img-master/img/2026/12/01/00/00/00/9003_p0_master1200.jpg?token=secret';
+    const privatePreview = 'https://127.0.0.1/preview.jpg';
+    final unsafeSource = repo('unsafe-preview-source');
+    addTearDown(unsafeSource.database.close);
+    await unsafeSource.bookmarkImage(_reference('9003'));
+    final unsafeRow = (await unsafeSource.database.watchActive().first).single;
+    await (unsafeSource.database.update(unsafeSource.database.savedItems)
+          ..where((t) => t.id.equals(unsafeRow.id)))
+        .write(const SavedItemsCompanion(
+      onlinePreviewUrl: Value(queryPreview),
+    ));
+
+    final cleanArchive = File(p.join(dir.path, 'Cleaned.hakobak'));
+    await unsafeSource.exportPortableBackup(
+      cleanArchive,
+      const SavedBackupPreferences(),
+    );
+    final cleanTarget = repo('clean-target');
+    addTearDown(cleanTarget.database.close);
+    await cleanTarget.mergePortableBackup(
+      await cleanTarget.preparePortableBackup(cleanArchive),
+    );
+    expect(
+      (await cleanTarget.database.watchActive().first).single.onlinePreviewUrl,
+      isNull,
+    );
+
+    for (final bad in [
+      queryPreview,
+      privatePreview,
+      'http://i.pximg.net/c/540x540_70/img-master/img/2026/12/01/00/00/00/9003_p0_master1200.jpg',
+      'https://i.pximg.net/c/540x540_70/img-master/img/2026/12/01/00/00/00/9999_p0_master1200.jpg',
+    ]) {
+      final badArchive = File(p.join(dir.path, 'BadPreview.hakobak'));
+      await _rewriteManifest(cleanArchive, badArchive, (manifest) {
+        final items = manifest['items'] as List<dynamic>;
+        (items.single as Map<String, dynamic>)['preview'] = bad;
+      });
+      await expectLater(
+        cleanTarget.preparePortableBackup(badArchive),
+        throwsFormatException,
+      );
+    }
+  });
+
+  test('mergePortableBackup 在事务前校验现存损坏文件并整体拒绝，不写入部分记录', () async {
+    final target = repo('corrupt-existing');
+    addTearDown(target.database.close);
+    // 备份包含 a、b 和引用；先写入 b 并损坏磁盘上的 b 文件。
+    await target.save(item: _image('b'), bytes: _bytes('beta-bytes'));
+    final existingB = _byBytes(
+      await target.database.watchActive().first,
+      'beta-bytes',
+    );
+    final bFile = File(target.filePathOf(existingB));
+    await bFile.writeAsString('corrupted-local-content');
+
+    final prepared = await target.preparePortableBackup(archive);
+    await expectLater(
+      target.mergePortableBackup(prepared),
+      throwsFormatException,
+    );
+
+    // 事务启动前已拒绝，备份中的 a 与在线引用均未写入，损坏文件也未被覆盖。
+    final active = await target.database.watchActive().first;
+    expect(active, hasLength(1));
+    expect(active.single.sha256, existingB.sha256);
+    expect(await bFile.readAsString(), 'corrupted-local-content');
   });
 }
