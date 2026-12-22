@@ -69,9 +69,9 @@ python3 tool/secret_scan.py --tree HEAD
 
 ### 标签与触发边界
 
-- Android 产物标签格式：`android-v<主>.<次>.<修订>[-预发布]`，例如 `android-v0.4.0`、`android-v0.4.0-beta.1`。
-- `.github/workflows/android-tag-build.yml` 只监听 `push` 标签 `android-v*`，仅构建与验证，**不上传 Actions artifact、不创建 Release**。公开仓库的 Actions artifact 可能在批准前被下载，因此不在批准前保留构建产物。
-- 只做源码的发布使用普通 `v*` 标签（或其他非 `android-v*` 标签）：不会触发 Android 打包、签名或发布工作流；`ci.yml` 的 `push` 只会执行只读测试与 `make -n apk` 干跑检查，不产生 APK、不使用签名密钥、不发布 Release。
+- 发布标签格式：`v<主>.<次>.<修订>[-预发布]`，例如 `v1.0.0`、`v1.0.0-beta.1`。
+- `.github/workflows/android-tag-build.yml` 监听 `push` 标签 `v*`，仅构建与验证，**不上传 Actions artifact、不创建 Release**。公开仓库的 Actions artifact 可能在批准前被下载，因此不在批准前保留构建产物。
+- 其他非 `v*` 标签不会触发 Android 打包、签名或发布工作流；`ci.yml` 的 `push` 只会执行只读测试与 `make -n apk` 干跑检查，不产生 APK、不使用签名密钥、不发布 Release。
 - `.github/workflows/android-release.yml` 只支持 `workflow_dispatch`，没有任何 `push` / 标签 / PR 自动触发路径；未经过人工触发、显式确认和环境批准，不会上传到 Release 或产生公开下载。
 
 ### 签名构建与校验
@@ -92,7 +92,7 @@ python3 tool/secret_scan.py --tree HEAD
 `.github/workflows/android-release.yml` 的 `preflight` job 先执行 `python3 tool/android_release.py preflight`：
 
 - 必须由 `workflow_dispatch` 触发且来源为 `refs/heads/main`；
-- 输入 `tag` 必须符合 `android-v*` 严格格式，`tag_sha` 必须是 40 位小写十六进制提交 SHA；
+- 输入 `tag` 必须符合 `v*` 严格格式，`tag_sha` 必须是 40 位小写十六进制提交 SHA；
 - 输入 `confirm` 必须严格等于 `RELEASE <tag> <tag_sha>`；
 - 通过 GitHub API 解析标签（兼容轻量标签与附注标签），要求解析出的提交 SHA 与 `tag_sha` 完全一致；
 - 通过 GitHub API 检查环境 `android-release`：必须已存在、包含至少一个非空 `required_reviewers` 保护规则，且部署分支策略受限（受保护分支，或自定义策略明确允许 `main`）。环境不存在、没有审批人、没有分支限制都会直接失败，**不会因为环境未配置而自动放行**。
@@ -125,11 +125,11 @@ python3 tool/secret_scan.py --tree HEAD
 
 4. **分支与标签保护**：
    - 保护 `main`（要求 PR、限制强推与直接推送），并用 `CODEOWNERS` 覆盖 `.github/workflows/`；
-   - 为 `android-v*` 标签设置规则，只允许维护者创建/移动/删除标签；
+   - 为 `v*` 标签设置规则，只允许维护者创建/移动/删除标签；
    - 限制可以批准 `android-release` 环境部署的人员；定期审计 Secrets 并在疑似泄露时立即轮换。
 
 5. **发布操作**：
-   - 推送 `android-vX.Y.Z` 标签，确认 `Android tag build` 成功（该工作流只验证，不发布）；
+   - 推送 `vX.Y.Z` 标签，确认 `Android tag build` 成功（该工作流只验证，不发布）；
    - 在 Actions 中于 `main` 分支手动运行 `Android release (manual)`，填写标签、`git rev-parse <tag>^{commit}` 得到的完整提交 SHA，以及完全一致的确认短语 `RELEASE <tag> <sha>`；
    - `preflight` 通过后，指定维护者在 `android-release` 环境审批部署；
    - 审批通过后工作流重新构建、校验签名并发布 GitHub Release，核对三个 ABI 的 APK 与 `SHA256SUMS.txt`。

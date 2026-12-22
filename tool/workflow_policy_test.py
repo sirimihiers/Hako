@@ -62,7 +62,7 @@ class WorkflowPolicyTest(unittest.TestCase):
 
     def test_android_tag_build_has_no_publish_or_artifact_upload(self):
         text = read("android-tag-build.yml")
-        self.assertIn("'android-v*'", text)
+        self.assertIn("'v*'", text)
         self.assertIn("permissions:\n  contents: read", text)
         self.assertNotIn("workflow_dispatch", text)
         self.assertNotIn("pull_request", text)

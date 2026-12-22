@@ -7,7 +7,7 @@ name: Android release (manual)
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Android tag to release (android-vMAJOR.MINOR.PATCH[-prerelease])'
+        description: 'Release tag (vMAJOR.MINOR.PATCH[-prerelease])'
         required: true
         type: string
       tag_sha:
@@ -118,7 +118,7 @@ jobs:
             build/app/outputs/flutter-apk/SHA256SUMS.txt
           )
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
-            --title "Hako Android $TAG" \
-            --notes "Android 分架构发布包；来源标签 $TAG，提交 $TAG_SHA。"
+            --title "Hako $TAG" \
+            --notes "Hako $TAG（提交 $TAG_SHA）。"
           gh release upload "$TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY"
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

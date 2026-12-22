@@ -1,7 +1,7 @@
 name: hako
 description: Hako 是开源、本地优先的二次元图片与视频客户端，支持跨站浏览、搜索与收藏，不含分享功能。
 publish_to: 'none'
-version: 0.1.0+1
+version: 1.0.0+4
 
 environment:
   sdk: ^3.5.0

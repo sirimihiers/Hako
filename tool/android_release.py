@@ -21,7 +21,7 @@ class GuardError(Exception):
 
 
 TAG_RE = re.compile(
-    r"^android-v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
+    r"^v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
 )
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 FINGERPRINT_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -50,7 +50,7 @@ def validate_dispatch(
     if source_ref != SOURCE_REF:
         raise GuardError("release workflow must run from refs/heads/main")
     if not TAG_RE.fullmatch(tag or ""):
-        raise GuardError("tag must match android-vMAJOR.MINOR.PATCH[-prerelease]")
+        raise GuardError("tag must match vMAJOR.MINOR.PATCH[-prerelease]")
     if not SHA_RE.fullmatch(tag_sha or ""):
         raise GuardError("tag_sha must be a lowercase 40-character commit SHA")
     if confirm != "RELEASE %s %s" % (tag, tag_sha):
@@ -64,7 +64,7 @@ def validate_tag_push(event_name: str, ref_type: str, source_ref: str, tag: str)
     if source_ref != "refs/tags/" + (tag or ""):
         raise GuardError("tag push ref does not match tag name")
     if not TAG_RE.fullmatch(tag or ""):
-        raise GuardError("tag must match android-vMAJOR.MINOR.PATCH[-prerelease]")
+        raise GuardError("tag must match vMAJOR.MINOR.PATCH[-prerelease]")
     return tag
 
 

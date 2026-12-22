@@ -22,7 +22,7 @@ BUILD_SCRIPT = ROOT / "tool" / "build_signed_apks.sh"
 
 SHA = "a" * 40
 OTHER_SHA = "b" * 40
-TAG = "android-v1.2.3"
+TAG = "v1.2.3"
 EXPECTED = "ab" * 32
 EXPECTED_COLON = ":".join("ab" for _ in range(32)).upper()
 
@@ -55,8 +55,8 @@ class GuardUnitTest(unittest.TestCase):
             ("push", "refs/heads/main", TAG, SHA, confirm),
             ("workflow_dispatch", "refs/tags/" + TAG, TAG, SHA, confirm),
             ("workflow_dispatch", "refs/heads/feature", TAG, SHA, confirm),
-            ("workflow_dispatch", "refs/heads/main", "v1.2.3", SHA, "RELEASE v1.2.3 " + SHA),
-            ("workflow_dispatch", "refs/heads/main", "android-v1.2", SHA, "RELEASE android-v1.2 " + SHA),
+            ("workflow_dispatch", "refs/heads/main", "android-v1.2.3", SHA, "RELEASE android-v1.2.3 " + SHA),
+            ("workflow_dispatch", "refs/heads/main", "v1.2", SHA, "RELEASE v1.2 " + SHA),
             ("workflow_dispatch", "refs/heads/main", TAG + ";id", SHA, confirm),
             ("workflow_dispatch", "refs/heads/main", TAG, SHA.upper(), confirm),
             ("workflow_dispatch", "refs/heads/main", TAG, SHA, "RELEASE " + TAG),
@@ -77,7 +77,7 @@ class GuardUnitTest(unittest.TestCase):
         for args in [
             ("pull_request", "tag", "refs/tags/" + TAG, TAG),
             ("push", "branch", "refs/heads/main", TAG),
-            ("push", "tag", "refs/tags/v1.2.3", "v1.2.3"),
+            ("push", "tag", "refs/tags/android-v1.2.3", "android-v1.2.3"),
             ("push", "tag", "refs/tags/" + TAG, TAG + "-x"),
         ]:
             with self.subTest(args=args):

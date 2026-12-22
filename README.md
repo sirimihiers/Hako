@@ -5,21 +5,21 @@
 <p align="center"><strong>跨站看图与视频，收藏留在本机。</strong></p>
 
 <p align="center">
-  <a href="https://github.com/sirimihiers/Hako/releases/tag/v0.4.0-beta.1"><img src="https://img.shields.io/badge/Preview-v0.4.0--beta.1-108579" alt="下载 v0.4.0-beta.1 预览版"></a>
+  <a href="https://github.com/sirimihiers/Hako/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-108579" alt="下载 v1.0.0"></a>
   <a href="#下载"><img src="https://img.shields.io/badge/Android-7%2B-147568" alt="Android 7.0+"></a>
   <a href="#下载"><img src="https://img.shields.io/badge/iOS-15%2B-465875" alt="iOS 15.0+"></a>
 </p>
 
 ## 下载
 
-[**v0.4.0-beta.1**](https://github.com/sirimihiers/Hako/releases/tag/v0.4.0-beta.1) · [SHA-256](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/SHA256SUMS.txt)
+[**v1.0.0**](https://github.com/sirimihiers/Hako/releases/tag/v1.0.0) · [SHA-256](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/SHA256SUMS.txt)
 
 | 平台 | 安装包 |
 | --- | --- |
-| Android（主流手机） | **[ARM64 APK](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/app-arm64-v8a-release.apk)** |
-| Android（32 位 ARM） | [ARMv7 APK](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/app-armeabi-v7a-release.apk) |
-| Android（x86_64 / 模拟器） | [x86_64 APK](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/app-x86_64-release.apk) |
-| iOS / iPadOS 15+ | **[未签名 IPA](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/Hako-0.4.0-beta.1-ios-arm64-unsigned.ipa)** |
+| Android（主流手机） | **[ARM64 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/app-arm64-v8a-release.apk)** |
+| Android（32 位 ARM） | [ARMv7 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/app-armeabi-v7a-release.apk) |
+| Android（x86_64 / 模拟器） | [x86_64 APK](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/app-x86_64-release.apk) |
+| iOS / iPadOS 15+ | **[未签名 IPA](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-ios-arm64-unsigned.ipa)** |
 
 - Android 正式签名包不能直接覆盖调试版，升级前请先在 **设置 → 本地备份** 导出 `.hakobak`。
 - iOS 包需自签（含内嵌框架）；Windows 请按 [构建说明](docs/BUILD.md) 从源码编译。
@@ -59,7 +59,7 @@ make apk                                 # 生成并校验分架构 Release APK
 
 [GPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [原生库核查清单](NATIVE_APK_LICENSES.md)
 
-- Android：[原生许可](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/Hako-Android-0.4.0-beta.1-licenses.zip) · [第三方源码](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/Hako-Android-0.4.0-beta.1-ThirdParty-Sources.tar.gz)
-- iOS：[原生许可](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/Hako-0.4.0-beta.1-ios-native-licenses.tar.gz) · [第三方源码](https://github.com/sirimihiers/Hako/releases/download/v0.4.0-beta.1/Hako-0.4.0-beta.1-ios-native-sources.tar.gz)
+- Android：[原生许可](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-Android-1.0.0-licenses.zip) · [第三方源码](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-Android-1.0.0-ThirdParty-Sources.tar.gz)
+- iOS：[原生许可](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-ios-native-licenses.tar.gz) · [第三方源码](https://github.com/sirimihiers/Hako/releases/download/v1.0.0/Hako-1.0.0-ios-native-sources.tar.gz)
 
 Copyright © 2026 sirimihiers

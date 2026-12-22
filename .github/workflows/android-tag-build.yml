@@ -1,13 +1,13 @@
 name: Android tag build
 
-# Source-only release tags (for example v1.2.3) do not match android-v*.
+# Matches release tags (vMAJOR.MINOR.PATCH[-prerelease]).
 # This workflow deliberately uploads no artifacts and creates no releases:
 # Actions artifacts in a public repository can be downloaded before approval.
 # Publishing happens only in android-release.yml after manual approval.
 'on':
   push:
     tags:
-      - 'android-v*'
+      - 'v*'
 
 permissions:
   contents: read
