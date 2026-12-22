@@ -54,7 +54,7 @@ void main() {
                       Navigator.of(context).push(MaterialPageRoute<void>(
                           builder: (_) => ChannelImageViewerPage(
                                 imageProvider: image,
-                                loadGallery: (_, __, ___) async =>
+                                loadGallery: (_, __, ___, {retryPage}) async =>
                                     [image, image],
                               ))),
                   child: const Text('打开画廊'),

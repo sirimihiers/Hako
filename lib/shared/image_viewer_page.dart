@@ -1,7 +1,9 @@
 import 'dart:async';
 
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 
 import 'media/image_view_load_issue.dart';
 import 'media/media_action_copy.dart';
@@ -11,8 +13,9 @@ import 'channel_style.dart';
 typedef LoadArtworkGallery = Future<List<ImageProvider<Object>?>?> Function(
   bool retry,
   bool Function() isOpen,
-  bool Function(int index) isPageVisible,
-);
+  bool Function(int index) isPageVisible, {
+  int? retryPage,
+});
 
 /// The feature owns the archive receipt. A full-screen viewer only renders
 /// its state, and never infers success from a null reply or a message string.
@@ -85,18 +88,34 @@ class _ViewerKeyIntent extends Intent {
 }
 
 class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const double _minScale = 1.0;
   static const double _maxScale = 4.5;
   static const double _doubleTapScale = 2.5;
+  static const double _swipeLockScale = 1.02;
+  static const double _swipeCommitFraction = 0.2;
+  static const double _swipeFlingVelocity = 700;
+  static const double _pullRange = 220;
+  static const double _pullDismissDistance = 100;
+  static const double _pullDismissVelocity = 700;
+  static const SpringDescription _pullSpringDescription = SpringDescription(
+    mass: 1.0,
+    stiffness: 380,
+    damping: 30,
+  );
 
   final TransformationController _transformationController =
       TransformationController();
+  late final PageController _pageController;
   late final AnimationController _zoomController;
+  late final AnimationController _pullSpring;
   Animation<Matrix4>? _zoomAnimation;
 
   Offset _doubleTapLocalPosition = Offset.zero;
   bool _showOverlay = true;
+  bool _zoomHiddenOverlay = false;
+  bool _wasAboveZoomHide = false;
+  bool _scaleLocked = false;
   bool _exporting = false;
   late ImageProvider _currentImage;
   Object? _resolutionError;
@@ -105,22 +124,38 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
   final _hasPreview = ValueNotifier(false);
   List<ImageProvider<Object>?>? _artworkPages;
   var _page = 0;
+  int? _visibleNeighborPage;
+  final Map<int, int> _pageEpoch = <int, int>{};
+  final Set<int> _loadedPages = <int>{};
+  bool _pageAnimating = false;
+  int _pageAnimGeneration = 0;
   var _galleryAttempt = 0;
   var _galleryLoading = false;
   int? _retryingPage;
   var _galleryFailed = false;
-  Offset? _swipeStart;
-  Offset? _swipeLast;
+
+  double _pullDy = 0;
+  bool _pulling = false;
+  bool _pullHapticFired = false;
+  double? _swipeStartPixels;
+  double _swipeDistance = 0;
+  int _swipeBasePage = 0;
 
   int get _galleryCount => _artworkPages?.length ?? 1;
+
+  bool _isPageVisible(int index) =>
+      index == _page || index == _visibleNeighborPage;
+
+  bool get _isTransitioningPage => _swipeStartPixels != null || _pageAnimating;
 
   Future<void> _loadGallery({required bool retry}) async {
     final loader = widget.loadGallery;
     if (loader == null || _galleryLoading) return;
     final requestedPage = _page;
+    if (retry) _loadedPages.remove(requestedPage);
     setState(() {
       _galleryLoading = true;
-      _retryingPage = retry ? _page : null;
+      _retryingPage = retry ? requestedPage : null;
       _galleryFailed = false;
     });
     List<ImageProvider<Object>?>? result;
@@ -128,16 +163,15 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
       result = await loader(
         retry,
         () => mounted,
-        (index) =>
-            _page == index && (_retryingPage == null || _retryingPage == index),
+        _isPageVisible,
+        retryPage: retry ? requestedPage : null,
       );
       if (retry &&
           mounted &&
-          requestedPage == _page &&
-          _page > 0 &&
+          requestedPage > 0 &&
           result != null &&
-          _page < result.length) {
-        await result[_page]?.evict();
+          requestedPage < result.length) {
+        await result[requestedPage]?.evict();
       }
     } catch (_) {
       result = null;
@@ -151,10 +185,16 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
       if (!_galleryFailed) {
         _artworkPages = result;
         _page = _page.clamp(0, _galleryCount - 1);
+        if (_page != previousPage) {
+          _swipeStartPixels = null;
+          _pageAnimating = false;
+          _pageAnimGeneration++;
+        }
         _galleryAttempt++;
       }
     });
     if (!_galleryFailed && _page != previousPage) {
+      if (_pageController.hasClients) _pageController.jumpToPage(_page);
       widget.onPageChanged?.call(_page);
     }
   }
@@ -166,6 +206,7 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
       return;
     }
     final index = _page;
+    _loadedPages.remove(index);
     await _artworkPages?[index]?.evict();
     if (mounted && _page == index) setState(() => _galleryAttempt++);
   }
@@ -173,38 +214,204 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
   void _movePage(int offset) {
     final next = _page + offset;
     if (next < 0 || next >= _galleryCount) return;
-    _zoomController.stop();
-    _zoomAnimation = null;
-    _transformationController.value = Matrix4.identity();
-    setState(() => _page = next);
-    widget.onPageChanged?.call(next);
+    _swipeStartPixels = null;
+    _commitPage(next, fling: true);
   }
 
-  void _onImageGestureStart(ScaleStartDetails details) {
-    _swipeStart = _galleryCount > 1 &&
-            details.pointerCount == 1 &&
-            _transformationController.value.getMaxScaleOnAxis() <= 1.01
-        ? details.localFocalPoint
-        : null;
-    _swipeLast = null;
-  }
-
-  void _onImageGestureUpdate(ScaleUpdateDetails details) {
-    if (details.pointerCount != 1 ||
-        _transformationController.value.getMaxScaleOnAxis() > 1.01) {
-      _swipeStart = null;
+  void _handleTransformationChanged() {
+    final scale = _transformationController.value.getMaxScaleOnAxis();
+    final locked = scale > _swipeLockScale;
+    final aboveHide = scale > 1.15;
+    var overlay = _showOverlay;
+    var zoomHidden = _zoomHiddenOverlay;
+    var overlayChanged = false;
+    if (aboveHide && !_wasAboveZoomHide && overlay) {
+      overlay = false;
+      zoomHidden = true;
+      overlayChanged = true;
     }
-    _swipeLast = details.localFocalPoint;
+    if (scale <= 1.05 && zoomHidden) {
+      overlay = true;
+      zoomHidden = false;
+      overlayChanged = true;
+    }
+    _wasAboveZoomHide = aboveHide;
+    _zoomHiddenOverlay = zoomHidden;
+    final lockedChanged = locked != _scaleLocked;
+    if (!lockedChanged && !overlayChanged) return;
+    _scaleLocked = locked;
+    _showOverlay = overlay;
+    if (mounted) setState(() {});
   }
 
-  void _onImageGestureEnd(ScaleEndDetails details) {
-    final start = _swipeStart;
-    final end = _swipeLast;
-    _swipeStart = _swipeLast = null;
-    if (start == null || end == null) return;
-    final delta = end - start;
-    if (delta.dx.abs() >= 48 && delta.dx.abs() > delta.dy.abs() * 1.35) {
-      _movePage(delta.dx < 0 ? 1 : -1);
+  void _handleSwipeStart(DragStartDetails details) {
+    if (_galleryCount <= 1 || !_pageController.hasClients) return;
+    _pageAnimGeneration++;
+    _pageAnimating = false;
+    setState(() {
+      _swipeStartPixels = _pageController.position.pixels;
+      _swipeDistance = 0;
+      _swipeBasePage = _page;
+    });
+  }
+
+  void _handleSwipeUpdate(DragUpdateDetails details) {
+    final start = _swipeStartPixels;
+    if (start == null || !_pageController.hasClients) return;
+    _swipeDistance += details.primaryDelta ?? 0;
+    final position = _pageController.position;
+    final width = position.viewportDimension;
+    final minPixels = width > 0
+        ? ((_swipeBasePage - 1) * width).clamp(0.0, position.maxScrollExtent)
+        : 0.0;
+    final maxPixels = width > 0
+        ? ((_swipeBasePage + 1) * width).clamp(0.0, position.maxScrollExtent)
+        : position.maxScrollExtent;
+    final next = (start - _swipeDistance).clamp(minPixels, maxPixels);
+    if (next != position.pixels) _pageController.jumpTo(next);
+  }
+
+  void _handleSwipeEnd(DragEndDetails details) {
+    final start = _swipeStartPixels;
+    if (start == null || !_pageController.hasClients) {
+      _swipeStartPixels = null;
+      return;
+    }
+    _swipeStartPixels = null;
+    final velocity = details.primaryVelocity ?? 0;
+    final width = _pageController.position.viewportDimension;
+    final moved = -_swipeDistance;
+    final fraction = width > 0 ? moved / width : 0.0;
+    int offset = 0;
+    if (velocity <= -_swipeFlingVelocity) {
+      offset = 1;
+    } else if (velocity >= _swipeFlingVelocity) {
+      offset = -1;
+    } else if (fraction >= _swipeCommitFraction) {
+      offset = 1;
+    } else if (fraction <= -_swipeCommitFraction) {
+      offset = -1;
+    }
+    final target = (_swipeBasePage + offset).clamp(0, _galleryCount - 1);
+    _commitPage(target, fling: velocity.abs() >= _swipeFlingVelocity);
+  }
+
+  void _handlePointerCancel(PointerCancelEvent event) {
+    if (_swipeStartPixels != null) _handleSwipeCancel();
+    if (_pulling) _handlePullCancel();
+  }
+
+  void _handleSwipeCancel() {
+    if (_swipeStartPixels == null) return;
+    final restorePage = _swipeBasePage.clamp(0, _galleryCount - 1);
+    setState(() {
+      _swipeStartPixels = null;
+      _pageAnimating = false;
+    });
+    _pageAnimGeneration++;
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(restorePage);
+    }
+  }
+
+  void _commitPage(int target, {required bool fling}) {
+    final changed = target != _page;
+    final animate = fling &&
+        _pageController.hasClients &&
+        !MediaQuery.disableAnimationsOf(context);
+    final animGen = ++_pageAnimGeneration;
+    if (changed) {
+      _zoomController.stop();
+      _zoomAnimation = null;
+      _transformationController.value = Matrix4.identity();
+    }
+    setState(() {
+      if (changed) _page = target;
+      _pageAnimating = animate;
+    });
+    if (changed) {
+      widget.onPageChanged?.call(target);
+    }
+    if (!_pageController.hasClients) return;
+    if (animate) {
+      unawaited(
+        _pageController
+            .animateToPage(
+          target,
+          duration: HakoMotion.standard,
+          curve: HakoMotion.enterCurve,
+        )
+            .whenComplete(() {
+          if (!mounted || animGen != _pageAnimGeneration) return;
+          if (_pageAnimating) setState(() => _pageAnimating = false);
+        }),
+      );
+    } else {
+      _pageController.jumpToPage(target);
+    }
+  }
+
+  void _handlePullStart(DragStartDetails details) {
+    _pullSpring.stop();
+    _pulling = true;
+    _pullHapticFired = false;
+  }
+
+  void _handlePullUpdate(DragUpdateDetails details) {
+    if (!_pulling) return;
+    final next = (_pullDy + details.delta.dy).clamp(0.0, double.infinity);
+    if (next >= _pullDismissDistance && !_pullHapticFired) {
+      _pullHapticFired = true;
+      HakoMotion.lightImpact();
+    } else if (next < _pullDismissDistance) {
+      _pullHapticFired = false;
+    }
+    if (next == _pullDy) return;
+    setState(() => _pullDy = next);
+  }
+
+  void _handlePullEnd(DragEndDetails details) {
+    if (!_pulling) return;
+    _pulling = false;
+    final velocity = details.primaryVelocity ?? 0;
+    if (_pullDy >= _pullDismissDistance || velocity >= _pullDismissVelocity) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+    _springPullBack(velocity);
+  }
+
+  void _handlePullCancel() {
+    if (!_pulling) return;
+    _pulling = false;
+    _springPullBack(0);
+  }
+
+  void _springPullBack(double velocity) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pullSpring.stop();
+      if (_pullDy != 0) setState(() => _pullDy = 0);
+      return;
+    }
+    if (_pullDy <= 0 && velocity <= 0) {
+      if (_pullDy != 0) setState(() => _pullDy = 0);
+      return;
+    }
+    _pullSpring.stop();
+    _pullSpring.animateWith(
+      SpringSimulation(_pullSpringDescription, _pullDy, 0, velocity),
+    );
+  }
+
+  void _onPullSpringTick() {
+    final next = _pullSpring.value.clamp(0.0, double.infinity);
+    if (next == _pullDy) return;
+    if (mounted) setState(() => _pullDy = next);
+  }
+
+  void _onPullSpringStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _pullDy != 0) {
+      if (mounted) setState(() => _pullDy = 0);
     }
   }
 
@@ -214,39 +421,74 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
     _currentImage = widget.imageProvider;
     _page = widget.initialIndex < 0 ? 0 : widget.initialIndex;
     final initialPages = widget.initialGalleryPages;
-    if (initialPages != null && initialPages.isNotEmpty) {
+    final hasInitialPages = initialPages != null && initialPages.isNotEmpty;
+    if (hasInitialPages) {
       _artworkPages = initialPages;
       _page = _page.clamp(0, initialPages.length - 1);
-    } else if (widget.loadGallery != null) {
-      unawaited(_loadGallery(retry: false));
-    } else {
+    } else if (widget.loadGallery == null) {
       _page = 0;
     }
-    if (widget.resolveOriginalOnOpen && widget.resolveOriginal != null) {
-      _resolvingOriginal = true;
-      unawaited(_reloadOriginal(retry: false));
-    }
+    _pageController = PageController(initialPage: _page)
+      ..addListener(_syncVisibleNeighbor);
     _zoomController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 220),
+      duration: HakoMotion.standard,
     )..addListener(() {
         final anim = _zoomAnimation;
         if (anim != null) {
           _transformationController.value = anim.value;
         }
       });
+    _pullSpring = AnimationController.unbounded(vsync: this)
+      ..addListener(_onPullSpringTick)
+      ..addStatusListener(_onPullSpringStatus);
+    _transformationController.addListener(_handleTransformationChanged);
+    if (!hasInitialPages && widget.loadGallery != null) {
+      unawaited(_loadGallery(retry: false));
+    }
+    if (widget.resolveOriginalOnOpen && widget.resolveOriginal != null) {
+      _resolvingOriginal = true;
+      unawaited(_reloadOriginal(retry: false));
+    }
+  }
+
+  void _syncVisibleNeighbor() {
+    if (!_pageController.hasClients) return;
+    final current = _pageController.page;
+    final int? next;
+    if (current == null || (current - _page).abs() <= 0.001) {
+      next = null;
+    } else {
+      final candidate = current > _page ? _page + 1 : _page - 1;
+      next = candidate >= 0 && candidate < _galleryCount ? candidate : null;
+    }
+    if (next == _visibleNeighborPage) return;
+    final previous = _visibleNeighborPage;
+    if (previous != null &&
+        previous != _page &&
+        !_loadedPages.contains(previous)) {
+      _pageEpoch[previous] = (_pageEpoch[previous] ?? 0) + 1;
+    }
+    if (mounted) setState(() => _visibleNeighborPage = next);
   }
 
   @override
   void dispose() {
+    _pageController.removeListener(_syncVisibleNeighbor);
+    _transformationController.removeListener(_handleTransformationChanged);
     _hasPreview.dispose();
     _zoomController.dispose();
+    _pullSpring.dispose();
+    _pageController.dispose();
     _transformationController.dispose();
     super.dispose();
   }
 
   void _toggleOverlay() {
-    setState(() => _showOverlay = !_showOverlay);
+    setState(() {
+      _showOverlay = !_showOverlay;
+      if (_showOverlay) _zoomHiddenOverlay = false;
+    });
   }
 
   void _handleDoubleTapDown(TapDownDetails details) {
@@ -291,6 +533,7 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
   }
 
   Future<void> _handleSaveToGallery() async {
+    if (_isTransitioningPage) return;
     final pageCallback = widget.onSavePageToGallery;
     final callback = widget.onSaveToGallery;
     if ((pageCallback == null && callback == null) || _exporting) return;
@@ -313,6 +556,7 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
   }
 
   Future<void> _handleSaveToArchive() async {
+    if (_isTransitioningPage) return;
     final archive = widget.archive;
     if (archive == null || archive.busy || archive.archived) return;
     try {
@@ -367,8 +611,13 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
 
   // Keep status and retry controls outside the transformed canvas. Zooming a
   // preview while waiting for the first frame must not move its retry target.
-  Widget _surface({Widget? original, bool sync = false, Object? error}) {
-    final preview = _page == 0 ? widget.previewImageProvider : null;
+  Widget _surface(
+    int pageIndex, {
+    Widget? original,
+    bool sync = false,
+    Object? error,
+  }) {
+    final preview = pageIndex == 0 ? widget.previewImageProvider : null;
     final ready = original != null;
     final instant = sync || MediaQuery.disableAnimationsOf(context);
     final Widget media;
@@ -390,11 +639,11 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
                 fit: BoxFit.contain,
                 excludeFromSemantics: true,
                 frameBuilder: (context, child, frame, sync) {
-                  _reportPreview(sync || frame != null);
+                  _reportPreview(pageIndex, sync || frame != null);
                   return child;
                 },
                 errorBuilder: (_, __, ___) {
-                  _reportPreview(false);
+                  _reportPreview(pageIndex, false);
                   return const SizedBox.shrink();
                 },
               ),
@@ -416,11 +665,8 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
             transformationController: _transformationController,
             minScale: _minScale,
             maxScale: _maxScale,
-            panEnabled: true,
+            panEnabled: _scaleLocked,
             scaleEnabled: true,
-            onInteractionStart: _onImageGestureStart,
-            onInteractionUpdate: _onImageGestureUpdate,
-            onInteractionEnd: _onImageGestureEnd,
             child: media,
           ),
         ),
@@ -432,10 +678,12 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
                 padding: const EdgeInsets.only(top: 64, left: 12, right: 12),
                 child: error == null
                     ? _DelayedOriginalStatus(
-                        key: ValueKey((_page, _imageAttempt, _galleryAttempt)),
-                        child: _statusPanel(),
+                        key: ValueKey(
+                          (pageIndex, _imageAttempt, _galleryAttempt),
+                        ),
+                        child: _statusPanel(pageIndex: pageIndex),
                       )
-                    : _statusPanel(error: error),
+                    : _statusPanel(pageIndex: pageIndex, error: error),
               ),
             ),
           ),
@@ -443,15 +691,15 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
     );
   }
 
-  void _reportPreview(bool available) {
-    if (_hasPreview.value == available) return;
+  void _reportPreview(int pageIndex, bool available) {
+    if (pageIndex != 0 || _hasPreview.value == available) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && _page == 0) _hasPreview.value = available;
     });
   }
 
-  Widget _statusPanel({Object? error}) {
-    final gallery = _page != 0;
+  Widget _statusPanel({required int pageIndex, Object? error}) {
+    final gallery = pageIndex != 0;
     final status = error == null
         ? '正在获取原图…'
         : gallery
@@ -478,7 +726,7 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
             if (error != null &&
                 (!gallery ||
                     widget.loadGallery != null ||
-                    _artworkPages?[_page] != null))
+                    _artworkPages?[pageIndex] != null))
               TextButton(
                 onPressed: () => gallery
                     ? _retryGalleryImage()
@@ -491,31 +739,41 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
     );
   }
 
-  Widget _imageSurface() {
-    final gallery = _page != 0;
+  Widget _pageSurface(int index) {
+    if (!_isPageVisible(index)) {
+      return const SizedBox.expand();
+    }
+    final gallery = index != 0;
     if (gallery
-        ? (_galleryLoading && (_retryingPage ?? _page) == _page)
+        ? (_galleryLoading && (_retryingPage ?? _page) == index)
         : _resolvingOriginal) {
-      return _surface();
+      return _surface(index);
     }
     if (!gallery && _resolutionError != null) {
-      return _surface(error: _resolutionError);
+      return _surface(index, error: _resolutionError);
     }
-    final image = gallery ? (_artworkPages?[_page]) : _currentImage;
+    final image = gallery ? (_artworkPages?[index]) : _currentImage;
     if (image == null) {
-      return _surface(error: ImageViewLoadIssue.originalUnavailable);
+      return _surface(index, error: ImageViewLoadIssue.originalUnavailable);
     }
     // FeedOriginalImage has no chunk events. A decoded frame, not network
     // progress or a resolved URL, is the only safe handoff signal.
     return Image(
-      key: ValueKey((_page, gallery ? _galleryAttempt : _imageAttempt)),
+      key: ValueKey(
+        (index, gallery ? _galleryAttempt : _imageAttempt, _pageEpoch[index] ?? 0),
+      ),
       image: image,
       fit: BoxFit.contain,
-      frameBuilder: (context, child, frame, sync) => _surface(
-        original: frame != null || sync ? child : null,
-        sync: sync,
-      ),
-      errorBuilder: (_, error, ___) => _surface(error: error),
+      frameBuilder: (context, child, frame, sync) {
+        final ready = frame != null || sync;
+        if (ready) _loadedPages.add(index);
+        return _surface(
+          index,
+          original: ready ? child : null,
+          sync: sync,
+        );
+      },
+      errorBuilder: (_, error, ___) => _surface(index, error: error),
     );
   }
 
@@ -526,6 +784,47 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
 
   @override
   Widget build(BuildContext context) {
+    final hudDuration = HakoMotion.resolve(context, HakoMotion.hud);
+    final pullProgress = (_pullDy / _pullRange).clamp(0.0, 1.0);
+    final content = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerCancel: _handlePointerCancel,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        dragStartBehavior: DragStartBehavior.down,
+        onVerticalDragStart: _scaleLocked ? null : _handlePullStart,
+        onVerticalDragUpdate: _scaleLocked ? null : _handlePullUpdate,
+        onVerticalDragEnd: _scaleLocked ? null : _handlePullEnd,
+        onVerticalDragCancel: _scaleLocked ? null : _handlePullCancel,
+        onHorizontalDragStart: _scaleLocked ? null : _handleSwipeStart,
+        onHorizontalDragUpdate: _scaleLocked ? null : _handleSwipeUpdate,
+        onHorizontalDragEnd: _scaleLocked ? null : _handleSwipeEnd,
+        onHorizontalDragCancel: _scaleLocked ? null : _handleSwipeCancel,
+        child: PageView.builder(
+          controller: _pageController,
+          // The outer recognizer drives paging so a short drag commits at once;
+          // zooming above 1.02 locks horizontal paging completely.
+          physics: const NeverScrollableScrollPhysics(),
+          pageSnapping: false,
+          allowImplicitScrolling: false,
+          itemCount: _galleryCount,
+          itemBuilder: (context, index) => KeyedSubtree(
+            key: ValueKey(index),
+            child: _pageSurface(index),
+          ),
+        ),
+      ),
+    );
+    final viewer = Opacity(
+      opacity: (1.0 - pullProgress).clamp(0.0, 1.0),
+      child: Transform.translate(
+        offset: Offset(0, _pullDy),
+        child: Transform.scale(
+          scale: 1.0 - 0.14 * pullProgress,
+          child: content,
+        ),
+      ),
+    );
     return Shortcuts(
       shortcuts: const <ShortcutActivator, Intent>{
         SingleActivator(LogicalKeyboardKey.escape): _ViewerKeyIntent(0),
@@ -551,7 +850,7 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
               body: Stack(
                 fit: StackFit.expand,
                 children: [
-                  _imageSurface(),
+                  viewer,
                   if (MediaQuery.sizeOf(context).width >= 768 &&
                       _galleryCount > 1) ...[
                     if (_page > 0)
@@ -584,106 +883,117 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
                     top: 0,
                     child: IgnorePointer(
                       ignoring: !_showOverlay,
-                      child: AnimatedOpacity(
-                        opacity: _showOverlay ? 1.0 : 0.0,
-                        duration: MediaQuery.disableAnimationsOf(context)
-                            ? Duration.zero
-                            : const Duration(milliseconds: 180),
-                        child: DecoratedBox(
-                          decoration: const BoxDecoration(
-                            gradient: LinearGradient(
-                              begin: Alignment.topCenter,
-                              end: Alignment.bottomCenter,
-                              colors: [
-                                Color(0xCC000000),
-                                Color(0x66000000),
-                                Color(0x00000000),
-                              ],
-                            ),
-                          ),
-                          child: SafeArea(
-                            bottom: false,
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.fromLTRB(14, 10, 14, 16),
-                              child: Row(
-                                children: [
-                                  _ViewerCircleButton(
-                                    tooltip: '返回',
-                                    icon: Icons.arrow_back_rounded,
-                                    onPressed: () =>
-                                        Navigator.of(context).pop(),
-                                  ),
-                                  if (widget.loadGallery != null ||
-                                      _galleryCount > 1)
-                                    const Spacer(),
-                                  if (_galleryCount > 1)
-                                    Semantics(
-                                      liveRegion: true,
-                                      label:
-                                          '第 ${_page + 1} 张，共 $_galleryCount 张',
-                                      excludeSemantics: true,
-                                      onIncrease: _page + 1 == _galleryCount
-                                          ? null
-                                          : () => _movePage(1),
-                                      onDecrease: _page == 0
-                                          ? null
-                                          : () => _movePage(-1),
-                                      child: Text(
-                                        '${_page + 1}/$_galleryCount',
-                                        style: const TextStyle(
-                                            color: Colors.white),
-                                      ),
-                                    ),
-                                  if (_galleryFailed &&
-                                      (widget.galleryCountHint ?? 0) > 1)
-                                    TextButton(
-                                      onPressed: () =>
-                                          _loadGallery(retry: true),
-                                      child: const Text('重试组图'),
-                                    ),
-                                  const Spacer(),
-                                  if (widget.archive != null) ...[
-                                    ListenableBuilder(
-                                      listenable: widget.archive!,
-                                      builder: (context, _) {
-                                        final archive = widget.archive!;
-                                        return _ViewerPillAction(
-                                          label: archive.busy
-                                              ? MediaActionCopy.collecting
-                                              : archive.archived
-                                                  ? MediaActionCopy.collected
-                                                  : '收藏',
-                                          icon: archive.archived
-                                              ? Icons.check_rounded
-                                              : Icons.bookmark_add_outlined,
-                                          loading: archive.busy,
-                                          accent: archive.archived,
-                                          onPressed:
-                                              archive.busy || archive.archived
-                                                  ? null
-                                                  : _handleSaveToArchive,
-                                        );
-                                      },
-                                    ),
-                                    const SizedBox(width: 8),
-                                  ],
-                                  if (widget.onSavePageToGallery != null ||
-                                      (_page == 0 &&
-                                          widget.onSaveToGallery != null))
-                                    _ViewerPillAction(
-                                      label: _exporting
-                                          ? '导出中…'
-                                          : MediaActionCopy.exportLabel(
-                                              context),
-                                      icon: Icons.download_rounded,
-                                      loading: _exporting,
-                                      accent: true,
-                                      onPressed: _exporting
-                                          ? null
-                                          : _handleSaveToGallery,
-                                    ),
+                      child: AnimatedSlide(
+                        offset:
+                            _showOverlay ? Offset.zero : const Offset(0, -0.18),
+                        duration: hudDuration,
+                        curve: _showOverlay
+                            ? HakoMotion.enterCurve
+                            : HakoMotion.exitCurve,
+                        child: AnimatedOpacity(
+                          opacity: _showOverlay ? 1.0 : 0.0,
+                          duration: hudDuration,
+                          curve: _showOverlay
+                              ? HakoMotion.enterCurve
+                              : HakoMotion.exitCurve,
+                          child: DecoratedBox(
+                            decoration: const BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Color(0xCC000000),
+                                  Color(0x66000000),
+                                  Color(0x00000000),
                                 ],
+                              ),
+                            ),
+                            child: SafeArea(
+                              bottom: false,
+                              child: Padding(
+                                padding:
+                                    const EdgeInsets.fromLTRB(14, 10, 14, 16),
+                                child: Row(
+                                  children: [
+                                    _ViewerCircleButton(
+                                      tooltip: '返回',
+                                      icon: Icons.arrow_back_rounded,
+                                      onPressed: () =>
+                                          Navigator.of(context).pop(),
+                                    ),
+                                    if (widget.loadGallery != null ||
+                                        _galleryCount > 1)
+                                      const Spacer(),
+                                    if (_galleryCount > 1)
+                                      Semantics(
+                                        liveRegion: true,
+                                        label:
+                                            '第 ${_page + 1} 张，共 $_galleryCount 张',
+                                        excludeSemantics: true,
+                                        onIncrease: _page + 1 == _galleryCount
+                                            ? null
+                                            : () => _movePage(1),
+                                        onDecrease: _page == 0
+                                            ? null
+                                            : () => _movePage(-1),
+                                        child: Text(
+                                          '${_page + 1}/$_galleryCount',
+                                          style: const TextStyle(
+                                              color: Colors.white),
+                                        ),
+                                      ),
+                                    if (_galleryFailed &&
+                                        (widget.galleryCountHint ?? 0) > 1)
+                                      TextButton(
+                                        onPressed: () =>
+                                            _loadGallery(retry: true),
+                                        child: const Text('重试组图'),
+                                      ),
+                                    const Spacer(),
+                                    if (widget.archive != null) ...[
+                                      ListenableBuilder(
+                                        listenable: widget.archive!,
+                                        builder: (context, _) {
+                                          final archive = widget.archive!;
+                                          return _ViewerPillAction(
+                                            label: archive.busy
+                                                ? MediaActionCopy.collecting
+                                                : archive.archived
+                                                    ? MediaActionCopy.collected
+                                                    : '收藏',
+                                            icon: archive.archived
+                                                ? Icons.check_rounded
+                                                : Icons.bookmark_add_outlined,
+                                            loading: archive.busy,
+                                            accent: archive.archived,
+                                            onPressed: archive.busy ||
+                                                    archive.archived ||
+                                                    _isTransitioningPage
+                                                ? null
+                                                : _handleSaveToArchive,
+                                          );
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+                                    if (widget.onSavePageToGallery != null ||
+                                        (_page == 0 &&
+                                            widget.onSaveToGallery != null))
+                                      _ViewerPillAction(
+                                        label: _exporting
+                                            ? '导出中…'
+                                            : MediaActionCopy.exportLabel(
+                                                context),
+                                        icon: Icons.download_rounded,
+                                        loading: _exporting,
+                                        accent: true,
+                                        onPressed:
+                                            _exporting || _isTransitioningPage
+                                                ? null
+                                                : _handleSaveToGallery,
+                                      ),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -699,113 +1009,129 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
                       bottom: 0,
                       child: IgnorePointer(
                         ignoring: !_showOverlay,
-                        child: AnimatedOpacity(
-                          opacity: _showOverlay ? 1.0 : 0.0,
-                          duration: MediaQuery.disableAnimationsOf(context)
-                              ? Duration.zero
-                              : const Duration(milliseconds: 180),
-                          child: DecoratedBox(
-                            decoration: const BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.bottomCenter,
-                                end: Alignment.topCenter,
-                                colors: [
-                                  Color(0xD9000000),
-                                  Color(0x73000000),
-                                  Color(0x00000000),
-                                ],
+                        child: AnimatedSlide(
+                          offset: _showOverlay
+                              ? Offset.zero
+                              : const Offset(0, 0.18),
+                          duration: hudDuration,
+                          curve: _showOverlay
+                              ? HakoMotion.enterCurve
+                              : HakoMotion.exitCurve,
+                          child: AnimatedOpacity(
+                            opacity: _showOverlay ? 1.0 : 0.0,
+                            duration: hudDuration,
+                            curve: _showOverlay
+                                ? HakoMotion.enterCurve
+                                : HakoMotion.exitCurve,
+                            child: DecoratedBox(
+                              decoration: const BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.bottomCenter,
+                                  end: Alignment.topCenter,
+                                  colors: [
+                                    Color(0xD9000000),
+                                    Color(0x73000000),
+                                    Color(0x00000000),
+                                  ],
+                                ),
                               ),
-                            ),
-                            child: SafeArea(
-                              top: false,
-                              child: Padding(
-                                padding:
-                                    const EdgeInsets.fromLTRB(18, 22, 18, 16),
-                                child: Column(
-                                  mainAxisSize: MainAxisSize.min,
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    if ((widget.authorName?.trim().isNotEmpty ??
-                                            false) ||
-                                        (widget.sourceLabel
-                                                ?.trim()
-                                                .isNotEmpty ??
-                                            false))
-                                      Row(
-                                        children: [
-                                          if (widget.authorName
+                              child: SafeArea(
+                                top: false,
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(18, 22, 18, 16),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      if ((widget.authorName
                                                   ?.trim()
                                                   .isNotEmpty ??
-                                              false) ...[
-                                            if (widget.authorAvatarUrl
+                                              false) ||
+                                          (widget.sourceLabel
+                                                  ?.trim()
+                                                  .isNotEmpty ??
+                                              false))
+                                        Row(
+                                          children: [
+                                            if (widget.authorName
+                                                    ?.trim()
+                                                    .isNotEmpty ??
+                                                false) ...[
+                                              if (widget.authorAvatarUrl
+                                                      ?.trim()
+                                                      .isNotEmpty ==
+                                                  true)
+                                                ChannelAvatar.byline(
+                                                  url: widget.authorAvatarUrl!,
+                                                  size: 26,
+                                                  gap: 8,
+                                                  bordered: true,
+                                                ),
+                                              Expanded(
+                                                flex: 2,
+                                                child: Text(
+                                                  widget.authorName!,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                            if (widget.sourceLabel
                                                     ?.trim()
                                                     .isNotEmpty ==
                                                 true)
-                                              ChannelAvatar.byline(
-                                                url: widget.authorAvatarUrl!,
-                                                size: 26,
-                                                gap: 8,
-                                                bordered: true,
-                                              ),
-                                            Expanded(
-                                              flex: 2,
-                                              child: Text(
-                                                widget.authorName!,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: const TextStyle(
-                                                  color: Colors.white,
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w700,
+                                              Flexible(
+                                                child: Text(
+                                                  '// ${widget.sourceLabel}',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: channelMono(
+                                                    context,
+                                                    size: 11,
+                                                    color: Colors.white
+                                                        .withValues(
+                                                            alpha: 0.72),
+                                                  ),
                                                 ),
                                               ),
-                                            ),
                                           ],
-                                          if (widget.sourceLabel
-                                                  ?.trim()
-                                                  .isNotEmpty ==
-                                              true)
-                                            Flexible(
-                                              child: Text(
-                                                '// ${widget.sourceLabel}',
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: channelMono(
-                                                  context,
-                                                  size: 11,
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.72),
-                                                ),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    if (widget.title != null &&
-                                        widget.title!.trim().isNotEmpty) ...[
+                                        ),
+                                      if (widget.title != null &&
+                                          widget.title!.trim().isNotEmpty) ...[
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          widget.title!,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: Colors.white
+                                                .withValues(alpha: 0.90),
+                                            fontSize: 13,
+                                            height: 1.35,
+                                          ),
+                                        ),
+                                      ],
                                       const SizedBox(height: 6),
                                       Text(
-                                        widget.title!,
-                                        maxLines: 2,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: TextStyle(
+                                        '双击缩放 · 单击切换界面',
+                                        style: channelMono(
+                                          context,
+                                          size: 10,
                                           color: Colors.white
-                                              .withValues(alpha: 0.90),
-                                          fontSize: 13,
-                                          height: 1.35,
+                                              .withValues(alpha: 0.56),
                                         ),
                                       ),
                                     ],
-                                    const SizedBox(height: 6),
-                                    Text(
-                                      '双击缩放 · 单击切换界面',
-                                      style: channelMono(
-                                        context,
-                                        size: 10,
-                                        color: Colors.white
-                                            .withValues(alpha: 0.56),
-                                      ),
-                                    ),
-                                  ],
+                                  ),
                                 ),
                               ),
                             ),
@@ -832,13 +1158,18 @@ class _DelayedOriginalStatus extends StatefulWidget {
 
 class _DelayedOriginalStatusState extends State<_DelayedOriginalStatus> {
   bool _show = false;
+  bool _visible = false;
   late final Timer _timer;
 
   @override
   void initState() {
     super.initState();
     _timer = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
       setState(() => _show = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) setState(() => _visible = true);
+      });
     });
   }
 
@@ -849,8 +1180,15 @@ class _DelayedOriginalStatusState extends State<_DelayedOriginalStatus> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      _show ? widget.child : const SizedBox.shrink();
+  Widget build(BuildContext context) {
+    if (!_show) return const SizedBox.shrink();
+    return AnimatedOpacity(
+      opacity: _visible ? 1 : 0,
+      duration: HakoMotion.resolve(context, const Duration(milliseconds: 150)),
+      curve: HakoMotion.enterCurve,
+      child: widget.child,
+    );
+  }
 }
 
 class _ViewerCircleButton extends StatelessWidget {

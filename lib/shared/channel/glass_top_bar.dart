@@ -328,6 +328,9 @@ double inlineTitleEnterProgress(double collapse) {
   return Curves.easeOutCubic.transform(raw);
 }
 
+/// 减弱动效时大标题隐藏与小标题显示的统一临界点，避免滚动途中出现双标题同时消失的空窗。
+const double _reducedMotionTitleSwapThreshold = 0.25;
+
 /// 系统给滚动内容留的顶部空间，比导航栏本身再多出的一段（模拟器里量的）。
 const double _barExtra = 10;
 
@@ -350,6 +353,7 @@ class LargeTitleSliver extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final reduce = MediaQuery.disableAnimationsOf(context);
     return SliverToBoxAdapter(
       child: Padding(
         padding: EdgeInsets.only(top: channelTopInset(context) + _barExtra),
@@ -366,9 +370,12 @@ class LargeTitleSliver extends StatelessWidget {
                 child: ListenableBuilder(
                   listenable: controller,
                   builder: (context, child) {
-                    final t = largeTitleFadeOutProgress(
-                      titleCollapseProgress(controller),
-                    );
+                    final collapse = titleCollapseProgress(controller);
+                    final t = reduce
+                        ? (collapse >= _reducedMotionTitleSwapThreshold
+                            ? 1.0
+                            : 0.0)
+                        : largeTitleFadeOutProgress(collapse);
                     return Opacity(
                       opacity: (1 - t).clamp(0.0, 1.0),
                       child: Transform.translate(
@@ -412,7 +419,10 @@ Widget topBarTitle(String text, ScrollController controller) {
   return ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
-      final p = inlineTitleEnterProgress(titleCollapseProgress(controller));
+      final collapse = titleCollapseProgress(controller);
+      final p = MediaQuery.disableAnimationsOf(context)
+          ? (collapse >= _reducedMotionTitleSwapThreshold ? 1.0 : 0.0)
+          : inlineTitleEnterProgress(collapse);
       final inverse = 1.0 - p;
       return Opacity(
         opacity: p,
@@ -504,7 +514,9 @@ class _TopScrollEdgeState extends State<TopScrollEdge> {
 
   @override
   Widget build(BuildContext context) {
-    if (!useGlassTopBar) return widget.child;
+    if (!useGlassTopBar || MediaQuery.disableAnimationsOf(context)) {
+      return widget.child;
+    }
     return Stack(
       fit: StackFit.expand,
       children: [

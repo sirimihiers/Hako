@@ -240,4 +240,80 @@ void main() {
     expect(find.byType(ImageFiltered), findsNothing);
     expect(find.byType(Hero), findsOneWidget);
   });
+
+  testWidgets('重开全局模糊后异步重建仍保持模糊，同位置换作品立即取消揭开动画', (tester) async {
+    final previousBlurSetting = sensitiveBlurEnabled.value;
+    sensitiveBlurEnabled.value = false;
+    addTearDown(() => sensitiveBlurEnabled.value = previousBlurSetting);
+
+    var tick = 0;
+    var revealed = false;
+    var identity = 'work-1';
+    late StateSetter hostSetState;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              hostSetState = setState;
+              return SizedBox(
+                width: 240,
+                child: ChannelMediaCard.fromData(
+                  data: const MediaCardData(
+                    isVideo: false,
+                    aspectRatio: 1,
+                    authorName: '测试作者',
+                    sourceLabel: '本地测试',
+                    sensitive: true,
+                    badgeLabel: '敏感',
+                    // 模拟在模糊关闭期间构造出来的旧 blurred: false 属性。
+                    blurred: false,
+                  ),
+                  revealed: revealed,
+                  itemIdentity: identity,
+                  media: ColoredBox(
+                    key: ValueKey(tick),
+                    color: Colors.black,
+                  ),
+                  onTap: () {},
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(ImageFiltered), findsNothing);
+
+    // 重新开启全局模糊：首帧恢复模糊。
+    sensitiveBlurEnabled.value = true;
+    await tester.pump();
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // 模拟缩略图异步回调触发内部 rebuild，旧 blurred 仍为 false，但 revealed 仍为 false：
+    // 必须继续保持模糊，不得误启动揭开动画。
+    hostSetState(() => tick++);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(ImageFiltered), findsOneWidget);
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // 用户主动揭开 work-1：进入揭开过渡动画。
+    hostSetState(() => revealed = true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byType(ImageFiltered), findsNothing);
+    expect(find.byType(BackdropFilter), findsOneWidget);
+
+    // 动画进行中同位置切换为未揭开的新作品 work-2：立即取消旧动画并恢复模糊。
+    hostSetState(() {
+      identity = 'work-2';
+      revealed = false;
+    });
+    await tester.pump();
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(find.byType(ImageFiltered), findsOneWidget);
+  });
 }

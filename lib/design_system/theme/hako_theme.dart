@@ -6,18 +6,19 @@ import '../tokens/hako_radius.dart';
 import '../tokens/hako_spacing.dart';
 
 abstract final class HakoTheme {
-  /// 构建去 MD3 紫偏的频道风主题；在 iOS 上移除水波纹并启用原生 Cupertino 转场。
+  /// 构建去 MD3 紫偏的频道风主题；在 Apple 平台移除水波纹并启用原生 Cupertino 转场。
   static ThemeData build(
     Brightness brightness, {
     TargetPlatform? platform,
   }) {
     final targetPlatform = platform ?? defaultTargetPlatform;
-    final isIOS = targetPlatform == TargetPlatform.iOS;
+    final isApple = targetPlatform == TargetPlatform.iOS ||
+        targetPlatform == TargetPlatform.macOS;
     final isDark = brightness == Brightness.dark;
     final cardColor = channelCardColor(brightness);
     final borderColor = channelCardBorder(brightness);
     final scaffoldBg = channelBackground(brightness);
-    final splashFactory = isIOS ? NoSplash.splashFactory : null;
+    final splashFactory = isApple ? NoSplash.splashFactory : null;
 
     final colorScheme = HakoColors.materialScheme(brightness);
     final accentTextColor =
@@ -43,9 +44,9 @@ abstract final class HakoTheme {
       colorScheme: colorScheme,
       scaffoldBackgroundColor: scaffoldBg,
       splashFactory: splashFactory,
-      splashColor: isIOS ? Colors.transparent : null,
-      highlightColor: isIOS ? Colors.transparent : null,
-      hoverColor: isIOS ? Colors.transparent : null,
+      splashColor: isApple ? Colors.transparent : null,
+      highlightColor: isApple ? Colors.transparent : null,
+      hoverColor: isApple ? Colors.transparent : null,
       // material_ui 的默认 PageTransitionsTheme 已为 iOS/macOS 固定配置 CupertinoPageTransitionsBuilder。
       pageTransitionsTheme: const PageTransitionsTheme(),
       cupertinoOverrideTheme: cupertinoOverride,
@@ -172,7 +173,28 @@ abstract final class HakoTheme {
         style: ButtonStyle(
           splashFactory: splashFactory,
           overlayColor:
-              isIOS ? const WidgetStatePropertyAll(Colors.transparent) : null,
+              isApple ? const WidgetStatePropertyAll(Colors.transparent) : null,
+        ),
+      ),
+      popupMenuTheme: PopupMenuThemeData(
+        color: cardColor,
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        shadowColor: Colors.transparent,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(HakoRadius.control),
+          side: BorderSide(color: borderColor, width: HakoSpacing.hairline),
+        ),
+      ),
+      segmentedButtonTheme: SegmentedButtonThemeData(
+        style: SegmentedButton.styleFrom(
+          backgroundColor: cardColor,
+          foregroundColor: colorScheme.onSurface,
+          selectedBackgroundColor: HakoColors.selectedSurface,
+          selectedForegroundColor: HakoColors.onAccent,
+          surfaceTintColor: Colors.transparent,
+          splashFactory: splashFactory,
+          side: BorderSide(color: borderColor, width: HakoSpacing.hairline),
         ),
       ),
       navigationBarTheme: NavigationBarThemeData(

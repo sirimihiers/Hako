@@ -4,8 +4,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hako/shared/channel_filter_popup.dart';
 
 void main() {
-  Future<void> openPopup(WidgetTester tester, {double top = 40}) async {
+  Future<void> openPopup(
+    WidgetTester tester, {
+    double top = 40,
+    bool disableAnimations = false,
+  }) async {
     await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+          disableAnimations: disableAnimations,
+        ),
+        child: child!,
+      ),
       home: Scaffold(
         body: Stack(children: [
           Positioned(
@@ -104,6 +114,24 @@ void main() {
     await openPopup(tester);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
+    expect(find.text('筛选面板'), findsNothing);
+  });
+
+  testWidgets('正常模式使用 BackdropFilter，减弱动效时跳过模糊并零时长入退场', (tester) async {
+    await openPopup(tester);
+    expect(find.text('筛选面板'), findsOneWidget);
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    await tester.tapAt(const Offset(790, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('筛选面板'), findsNothing);
+
+    await openPopup(tester, disableAnimations: true);
+    expect(find.text('筛选面板'), findsOneWidget);
+    expect(find.byType(BackdropFilter), findsNothing);
+
+    // 退场也是零时长：Escape 后下一帧即移除。
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
     expect(find.text('筛选面板'), findsNothing);
   });
 }

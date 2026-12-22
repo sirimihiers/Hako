@@ -58,17 +58,15 @@ class ChannelFilterBubbleOverlay extends StatefulWidget {
 
 class _ChannelFilterBubbleOverlayState extends State<ChannelFilterBubbleOverlay>
     with SingleTickerProviderStateMixin {
-  static const _duration = Duration(milliseconds: 180);
-
   late final AnimationController _anim = AnimationController(
     vsync: this,
-    duration: _duration,
-    reverseDuration: _duration,
+    duration: HakoMotion.hud,
+    reverseDuration: HakoMotion.exit,
   );
   late final CurvedAnimation _curved = CurvedAnimation(
     parent: _anim,
-    curve: Curves.easeOutCubic,
-    reverseCurve: Curves.easeOutCubic,
+    curve: HakoMotion.enterCurve,
+    reverseCurve: HakoMotion.exitCurve,
   );
 
   bool _visible = false;
@@ -84,10 +82,8 @@ class _ChannelFilterBubbleOverlayState extends State<ChannelFilterBubbleOverlay>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final reduce = MediaQuery.disableAnimationsOf(context);
-    final duration = reduce ? Duration.zero : _duration;
-    _anim.duration = duration;
-    _anim.reverseDuration = duration;
+    _anim.duration = HakoMotion.resolve(context, HakoMotion.hud);
+    _anim.reverseDuration = HakoMotion.resolve(context, HakoMotion.exit);
     _scheduleEvaluate();
   }
 

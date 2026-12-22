@@ -74,6 +74,81 @@ void main() {
     expect(titleCollapseProgress(controller), 1.0);
   });
 
+  testWidgets('减弱动效时大标题直接落到终点状态', (tester) async {
+    final controller = NotifyingScrollController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(390, 844),
+            disableAnimations: true,
+          ),
+          child: Scaffold(
+            body: CustomScrollView(
+              controller: controller,
+              slivers: [
+                LargeTitleSliver(title: '发现', controller: controller),
+                const SliverToBoxAdapter(child: SizedBox(height: 800)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Opacity titleOpacity() => tester.widget<Opacity>(
+          find
+              .ancestor(
+                of: find.text('发现'),
+                matching: find.byType(Opacity),
+              )
+              .first,
+        );
+
+    expect(titleOpacity().opacity, 1.0);
+    controller.jumpTo(largeTitleHeight * 0.1);
+    await tester.pump();
+    expect(titleOpacity().opacity, 1.0);
+    controller.jumpTo(largeTitleHeight * 0.25);
+    await tester.pump();
+    expect(titleOpacity().opacity, 0.0);
+  });
+
+  testWidgets('磨砂顶栏在减弱动效时跳过 BackdropFilter 使用不透明底色', (tester) async {
+    Future<void> pumpBar({required bool reduce}) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(390, 844),
+              disableAnimations: reduce,
+            ),
+            child: Builder(
+              builder: (context) => Scaffold(
+                extendBodyBehindAppBar: true,
+                appBar: glassAwareAppBar(
+                  context,
+                  level: ChannelBarLevel.primary,
+                  title: const Text('发现'),
+                ),
+                body: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    await pumpBar(reduce: false);
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    await pumpBar(reduce: true);
+    expect(find.byType(BackdropFilter), findsNothing);
+  });
+
   testWidgets('非玻璃顶栏双击标题与空白工具栏回顶，状态栏与禁用按钮不误触发，且无障碍操作完整',
       (tester) async {
     var doubleTapCount = 0;
@@ -177,5 +252,43 @@ void main() {
     await tester.tapAt(disabledCenter);
     await tester.pumpAndSettle();
     expect(doubleTapCount, 2);
+  });
+
+  testWidgets('减弱动效下 LargeTitleSliver 与小标题共用 0.25 切换阈值避免空窗', (tester) async {
+    final controller = NotifyingScrollController();
+    addTearDown(controller.dispose);
+
+    await tester.pumpWidget(
+      MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: MaterialApp(
+          home: Scaffold(
+            body: CustomScrollView(
+              controller: controller,
+              slivers: [
+                LargeTitleSliver(title: '探索', controller: controller),
+                const SliverToBoxAdapter(child: SizedBox(height: 1200)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+
+    Opacity titleOpacity() => tester.widget<Opacity>(
+          find.ancestor(
+            of: find.text('探索'),
+            matching: find.byType(Opacity),
+          ),
+        );
+
+    // collapse == 0.22（在原 0.20..0.35 空窗内）仍保持大标题可见，直到 0.25 统一切换。
+    controller.jumpTo(largeTitleHeight * 0.22);
+    await tester.pump();
+    expect(titleOpacity().opacity, 1.0);
+
+    controller.jumpTo(largeTitleHeight * 0.28);
+    await tester.pump();
+    expect(titleOpacity().opacity, 0.0);
   });
 }

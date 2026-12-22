@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:hako/app.dart';
 import 'package:hako/features/saved/collections_page.dart';
 import 'package:hako/features/saved/data/saved_database.dart';
+import 'package:hako/features/search/filter/filter_sheet_widgets.dart';
 import 'package:hako/shared/channel_style.dart';
 
 import '../support/fake_inappwebview_platform.dart';
@@ -55,6 +56,35 @@ void main() {
         expect(theme.cardTheme.surfaceTintColor, Colors.transparent);
         expect(theme.dialogTheme.surfaceTintColor, Colors.transparent);
         expect(theme.bottomSheetTheme.surfaceTintColor, Colors.transparent);
+        expect(theme.popupMenuTheme.color, channelCardColor(theme.brightness));
+        expect(theme.popupMenuTheme.surfaceTintColor, Colors.transparent);
+        expect(theme.popupMenuTheme.elevation, 0);
+        final popupShape =
+            theme.popupMenuTheme.shape! as RoundedRectangleBorder;
+        expect(
+          popupShape.borderRadius,
+          BorderRadius.circular(HakoRadius.control),
+        );
+        expect(
+          popupShape.side,
+          BorderSide(
+            color: channelCardBorder(theme.brightness),
+            width: HakoSpacing.hairline,
+          ),
+        );
+        final segmented = theme.segmentedButtonTheme.style!;
+        expect(segmented.surfaceTintColor?.resolve({}), Colors.transparent);
+        expect(
+          segmented.backgroundColor?.resolve({WidgetState.selected}),
+          HakoColors.selectedSurface,
+        );
+        expect(
+          segmented.side?.resolve({}),
+          BorderSide(
+            color: channelCardBorder(theme.brightness),
+            width: HakoSpacing.hairline,
+          ),
+        );
         expect(theme.cupertinoOverrideTheme?.primaryColor, channelAccent);
         expect(
           theme.pageTransitionsTheme.builders[TargetPlatform.iOS]?.runtimeType
@@ -84,6 +114,62 @@ void main() {
       },
       variant: TargetPlatformVariant.only(TargetPlatform.iOS),
     );
+
+    testWidgets(
+      'macOS 平台同样禁用墨水涟漪并使用透明按压色',
+      (tester) async {
+        await tester.pumpWidget(const HakoApp());
+        await tester.pump();
+
+        final app = tester.widget<MaterialApp>(find.byType(MaterialApp));
+        for (final theme in [app.theme!, app.darkTheme!]) {
+          expect(theme.splashFactory, NoSplash.splashFactory);
+          expect(theme.splashColor, Colors.transparent);
+          expect(theme.highlightColor, Colors.transparent);
+          expect(theme.hoverColor, Colors.transparent);
+          expect(
+            theme.iconButtonTheme.style?.overlayColor?.resolve({}),
+            Colors.transparent,
+          );
+        }
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    testWidgets('点按模式胶囊保持至少 44pt 热区且窄屏不溢出', (tester) async {
+      var changed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: HakoTheme.build(
+            Brightness.light,
+            platform: TargetPlatform.android,
+          ),
+          home: Scaffold(
+            body: Center(
+              child: TapModeToggle(
+                excludeMode: false,
+                onChanged: (_) => changed++,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final pill = find.byType(TapModePill).first;
+      final size = tester.getSize(pill);
+      expect(size.width, greaterThanOrEqualTo(HakoInteraction.minTapTarget));
+      expect(size.height, greaterThanOrEqualTo(HakoInteraction.minTapTarget));
+
+      await tester.tap(find.text('排除 -'));
+      await tester.pump();
+      expect(changed, 1);
+
+      await tester.binding.setSurfaceSize(const Size(160, 320));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+    });
 
     testWidgets('深浅色主题在 HakoApp 下均能正常渲染', (tester) async {
       addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);

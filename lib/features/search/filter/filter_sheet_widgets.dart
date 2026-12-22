@@ -76,21 +76,31 @@ class TapModePill extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(999),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 32),
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-          decoration: BoxDecoration(
-            color: selected ? color : Colors.transparent,
-            borderRadius: BorderRadius.circular(999),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: HakoInteraction.minTapTarget,
+            minWidth: HakoInteraction.minTapTarget,
           ),
-          child: Text(
-            label,
-            style: channelMono(
-              context,
-              size: 10,
-              fontWeight: FontWeight.w700,
-              color: selected ? Colors.white : null,
+          child: Center(
+            widthFactor: 1,
+            heightFactor: 1,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 32),
+              alignment: Alignment.center,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: selected ? color : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                label,
+                style: channelMono(
+                  context,
+                  size: 10,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? Colors.white : null,
+                ),
+              ),
             ),
           ),
         ),

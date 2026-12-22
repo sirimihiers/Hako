@@ -325,6 +325,8 @@ class _FeedChannelCardState extends State<FeedChannelCard> {
         );
         return ChannelMediaCard.fromData(
           data: data,
+          revealed: widget.revealed,
+          itemIdentity: item.id,
           showVideoPlayBadge: widget.showVideoPlayBadge,
           motionTag: motionTag,
           media: _OnPreviewPaint(

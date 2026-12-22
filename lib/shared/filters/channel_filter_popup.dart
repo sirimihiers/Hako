@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../../design_system/tokens/hako_colors.dart'
     show channelCardBorder, channelCardColor;
+import '../../design_system/tokens/hako_motion.dart';
 
 /// 在锚点附近显示频道筛选内容，并返回面板通过 Navigator.pop 传出的值。
 Future<T?> showChannelFilterPopup<T>({
@@ -27,6 +28,7 @@ Future<T?> showChannelFilterPopup<T>({
       anchorContext: anchorContext,
       builder: builder,
       maxWidth: maxWidth,
+      reduceMotion: MediaQuery.disableAnimationsOf(context),
     ),
   );
 }
@@ -36,12 +38,14 @@ class _ChannelFilterRoute<T> extends PopupRoute<T> {
       {required this.anchorRect,
       required this.anchorContext,
       required this.builder,
-      required this.maxWidth});
+      required this.maxWidth,
+      required this.reduceMotion});
 
   final Rect anchorRect;
   final BuildContext anchorContext;
   final WidgetBuilder builder;
   final double maxWidth;
+  final bool reduceMotion;
 
   @override
   bool get barrierDismissible => true;
@@ -50,9 +54,11 @@ class _ChannelFilterRoute<T> extends PopupRoute<T> {
   @override
   String? get barrierLabel => '关闭筛选';
   @override
-  Duration get transitionDuration => const Duration(milliseconds: 230);
+  Duration get transitionDuration =>
+      reduceMotion ? Duration.zero : const Duration(milliseconds: 230);
   @override
-  Duration get reverseTransitionDuration => const Duration(milliseconds: 200);
+  Duration get reverseTransitionDuration =>
+      reduceMotion ? Duration.zero : const Duration(milliseconds: 200);
 
   @override
   Widget buildPage(BuildContext context, Animation<double> animation,
@@ -87,11 +93,11 @@ class _ChannelFilterRoute<T> extends PopupRoute<T> {
         final horizontalAnchor = width == 0
             ? 0.0
             : ((currentAnchor.center.dx - x) / width * 2 - 1).clamp(-1.0, 1.0);
-        final reducedMotion = media.disableAnimations;
+        final reducedMotion = media.disableAnimations || reduceMotion;
         final curved = CurvedAnimation(
             parent: animation,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic);
+            curve: HakoMotion.enterCurve,
+            reverseCurve: HakoMotion.exitCurve);
         final brightness = Theme.of(context).brightness;
         return CustomSingleChildLayout(
           delegate: _PopupLayout(
@@ -137,14 +143,20 @@ class _ChannelFilterRoute<T> extends PopupRoute<T> {
                         elevation: 12,
                         shadowColor: Colors.black.withValues(alpha: 0.22),
                         clipBehavior: Clip.antiAlias,
-                        child: BackdropFilter(
-                          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                          child: Material(
-                            color: channelCardColor(brightness)
-                                .withValues(alpha: 0.91),
-                            child: builder(context),
-                          ),
-                        ),
+                        child: reducedMotion
+                            ? Material(
+                                color: channelCardColor(brightness),
+                                child: builder(context),
+                              )
+                            : BackdropFilter(
+                                filter:
+                                    ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                                child: Material(
+                                  color: channelCardColor(brightness)
+                                      .withValues(alpha: 0.91),
+                                  child: builder(context),
+                                ),
+                              ),
                       ),
                     ),
                   ),

@@ -183,7 +183,7 @@ void main() {
         previewImageProvider: preview,
         initialIndex: 1,
         initialGalleryPages: [first, null],
-        loadGallery: (retry, _, __) async => [first, second],
+        loadGallery: (retry, _, __, {retryPage}) async => [first, second],
         onSavePageToGallery: (index) async {
           exports.add(index);
           return 'fixture';

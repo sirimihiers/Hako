@@ -1,4 +1,8 @@
+import 'package:flutter/gestures.dart' show DragStartBehavior;
+import 'package:flutter/physics.dart' show SpringDescription, SpringSimulation;
 import 'package:material_ui/material_ui.dart';
+
+import '../../design_system/tokens/hako_motion.dart';
 
 /// Keep the live decoder/listener on each side while the cached frame flies.
 Widget retainChannelHeroFrame(
@@ -27,26 +31,22 @@ Future<void> showChannelImageMotionSheet(
       opaque: false,
       barrierDismissible: true,
       barrierLabel: MaterialLocalizations.of(context).modalBarrierDismissLabel,
-      barrierColor: barrier,
-      transitionDuration: const Duration(milliseconds: 220),
-      reverseTransitionDuration: const Duration(milliseconds: 190),
+      barrierColor: Colors.transparent,
+      transitionDuration: HakoMotion.resolve(context, HakoMotion.standard),
+      reverseTransitionDuration: HakoMotion.resolve(
+        context,
+        const Duration(milliseconds: 190),
+      ),
       pageBuilder: (context, _, __) => themes.wrap(
-        SafeArea(
-          bottom: false,
-          child: Align(
-            alignment: Alignment.bottomCenter,
-            child: ConstrainedBox(
-              constraints: MediaQuery.sizeOf(context).width >= 720
-                  ? const BoxConstraints(maxWidth: 860)
-                  : Theme.of(context).bottomSheetTheme.constraints ??
-                      const BoxConstraints(maxWidth: 640),
-              child: _DragDetailPanel(
-                color: color,
-                shape: shape,
-                builder: builder,
-              ),
-            ),
-          ),
+        _DragDetailPanel(
+          color: color,
+          shape: shape,
+          barrier: barrier,
+          constraints: MediaQuery.sizeOf(context).width >= 720
+              ? const BoxConstraints(maxWidth: 860)
+              : Theme.of(context).bottomSheetTheme.constraints ??
+                  const BoxConstraints(maxWidth: 640),
+          builder: builder,
         ),
       ),
       transitionsBuilder: (_, animation, __, child) => AnimatedBuilder(
@@ -70,11 +70,15 @@ class _DragDetailPanel extends StatefulWidget {
   const _DragDetailPanel({
     required this.color,
     required this.shape,
+    required this.barrier,
+    required this.constraints,
     required this.builder,
   });
 
   final Color color;
   final ShapeBorder shape;
+  final Color barrier;
+  final BoxConstraints constraints;
   final Widget Function(BuildContext, Widget Function(Widget)) builder;
 
   @override
@@ -83,36 +87,80 @@ class _DragDetailPanel extends StatefulWidget {
 
 class _DragDetailPanelState extends State<_DragDetailPanel>
     with SingleTickerProviderStateMixin {
-  final _offset = ValueNotifier<double>(0);
-  late final AnimationController _settle = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 160),
-  )..addListener(() {
-      _offset.value =
-          _releasedOffset * (1 - Curves.easeOutCubic.transform(_settle.value));
-    });
-  double _releasedOffset = 0;
+  static const double _dismissOffset = 90.0;
+  static const double _progressRange = 220.0;
+  static const SpringDescription _spring = SpringDescription(
+    mass: 1.0,
+    stiffness: 360,
+    damping: 28,
+  );
 
-  void _restore() {
-    if (_offset.value == 0) return;
-    _releasedOffset = _offset.value;
-    _settle.forward(from: 0);
+  final _offset = ValueNotifier<double>(0);
+  late final AnimationController _settle;
+  bool _hapticFired = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _settle = AnimationController.unbounded(vsync: this)
+      ..addListener(_onSpringTick)
+      ..addStatusListener(_onSpringStatus);
+  }
+
+  void _onSpringTick() {
+    final next = _settle.value.clamp(0.0, double.infinity);
+    if (next == _offset.value) return;
+    _offset.value = next;
+  }
+
+  void _onSpringStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && _offset.value != 0) {
+      _offset.value = 0;
+    }
+  }
+
+  void _springBack(double velocity) {
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _settle.stop();
+      _offset.value = 0;
+      return;
+    }
+    if (_offset.value <= 0 && velocity <= 0) {
+      if (_offset.value != 0) _offset.value = 0;
+      return;
+    }
+    _settle.stop();
+    _settle.animateWith(
+      SpringSimulation(_spring, _offset.value, 0, velocity),
+    );
   }
 
   Widget _dragHandle(Widget handle) => GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onVerticalDragStart: (_) => _settle.stop(),
-        onVerticalDragUpdate: (details) {
-          _offset.value =
-              (_offset.value + details.delta.dy).clamp(0.0, double.infinity);
+        dragStartBehavior: DragStartBehavior.down,
+        onVerticalDragStart: (_) {
+          _settle.stop();
+          _hapticFired = false;
         },
-        onVerticalDragCancel: _restore,
+        onVerticalDragUpdate: (details) {
+          final next =
+              (_offset.value + details.delta.dy).clamp(0.0, double.infinity);
+          if (next > _dismissOffset && !_hapticFired) {
+            _hapticFired = true;
+            HakoMotion.lightImpact();
+          } else if (next <= _dismissOffset) {
+            _hapticFired = false;
+          }
+          _offset.value = next;
+        },
+        onVerticalDragCancel: () => _springBack(0),
         onVerticalDragEnd: (details) {
-          if (_offset.value > 90 ||
-              (_offset.value > 8 && (details.primaryVelocity ?? 0) > 650)) {
+          final velocity = details.primaryVelocity ?? 0;
+          if (_offset.value > _dismissOffset ||
+              (_offset.value > 8 && velocity > 650)) {
             Navigator.of(context).pop();
           } else {
-            _restore();
+            _springBack(velocity);
           }
         },
         child: handle,
@@ -126,21 +174,59 @@ class _DragDetailPanelState extends State<_DragDetailPanel>
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder<double>(
-        valueListenable: _offset,
-        builder: (context, offset, child) =>
-            Transform.translate(offset: Offset(0, offset), child: child),
-        child: RepaintBoundary(
-          child: Material(
-            color: widget.color,
-            shape: widget.shape,
-            clipBehavior: Clip.antiAlias,
-            child: Builder(
-              builder: (context) => widget.builder(context, _dragHandle),
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    return ValueListenableBuilder<double>(
+      valueListenable: _offset,
+      builder: (context, offset, child) {
+        final progress = (offset / _progressRange).clamp(0.0, 1.0);
+        final barrierAlpha = widget.barrier.a * (1 - 0.65 * progress);
+        final scale = reduce ? 1.0 : 1.0 - 0.03 * progress;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => Navigator.of(context).maybePop(),
+                child: ColoredBox(
+                  key: const ValueKey('channel-motion-barrier'),
+                  color: widget.barrier.withValues(alpha: barrierAlpha),
+                ),
+              ),
             ),
+            SafeArea(
+              bottom: false,
+              child: Align(
+                alignment: Alignment.bottomCenter,
+                child: ConstrainedBox(
+                  constraints: widget.constraints,
+                  child: Transform.translate(
+                    offset: Offset(0, offset),
+                    child: Transform.scale(
+                      scale: scale,
+                      alignment: Alignment.bottomCenter,
+                      child: child,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+      child: RepaintBoundary(
+        child: Material(
+          color: widget.color,
+          shape: widget.shape,
+          clipBehavior: Clip.antiAlias,
+          child: Builder(
+            builder: (context) => widget.builder(context, _dragHandle),
           ),
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// Paint a cache-only frame during the shared transition. A URL lookup or an

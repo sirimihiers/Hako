@@ -1,8 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -98,6 +101,65 @@ Future<void> _settleSaved(WidgetTester tester) async {
   }
 }
 
+Future<void> _pumpViewerHost(
+  WidgetTester tester,
+  Widget viewer, {
+  bool disableAnimations = false,
+}) async {
+  await tester.pumpWidget(MaterialApp(
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context).copyWith(
+        disableAnimations: disableAnimations,
+      ),
+      child: child!,
+    ),
+    home: Builder(
+      builder: (context) => Scaffold(
+        body: Center(
+          child: TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => viewer),
+            ),
+            child: const Text('打开大图'),
+          ),
+        ),
+      ),
+    ),
+  ));
+}
+
+Future<void> _pushViewer(
+  WidgetTester tester,
+  Widget viewer, {
+  bool disableAnimations = false,
+}) async {
+  await _pumpViewerHost(
+    tester,
+    viewer,
+    disableAnimations: disableAnimations,
+  );
+  await tester.tap(find.text('打开大图'));
+  await tester.pumpAndSettle();
+}
+
+double _pullOpacity(WidgetTester tester) => tester
+    .widget<Opacity>(
+      find
+          .ancestor(of: find.byType(PageView), matching: find.byType(Opacity))
+          .first,
+    )
+    .opacity;
+
+AnimatedOpacity _topHudOpacity(WidgetTester tester) =>
+    tester.widget<AnimatedOpacity>(
+      find
+          .ancestor(
+            of: find.byTooltip('返回'),
+            matching: find.byType(AnimatedOpacity),
+          )
+          .first,
+    );
+
 void main() {
   tearDown(() {
     LocalMediaExporter.override = null;
@@ -105,7 +167,8 @@ void main() {
 
   test('导出只展示明确的已知错误，未知的原生异常、路径和网址始终脱敏', () {
     for (final error in <Object>[
-      const LocalMediaExportException('没有相册写入权限 https://example.test/?token=secret'),
+      const LocalMediaExportException(
+          '没有相册写入权限 https://example.test/?token=secret'),
       const LocalMediaExportException('磁盘空间不足 /private/file.jpg'),
       StateError('https://example.test/?token=secret'),
     ]) {
@@ -527,9 +590,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      AnimatedOpacity topOpacity() => tester
-          .widgetList<AnimatedOpacity>(find.byType(AnimatedOpacity))
-          .first;
+      AnimatedOpacity topOpacity() => _topHudOpacity(tester);
 
       expect(topOpacity().opacity, 1.0);
 
@@ -592,6 +653,167 @@ void main() {
       await tester.pumpAndSettle();
       expect(exportedPages, [1]);
       expect(find.text('已保存第 2 页'), findsOneWidget);
+    });
+
+    testWidgets('1.0x 下拉未达阈值弹簧回弹，超过阈值或快滑关闭', (tester) async {
+      await _pushViewer(
+        tester,
+        ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          authorName: '画师A',
+        ),
+      );
+      expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+      expect(_pullOpacity(tester), 1.0);
+
+      // 未达 100dp：下拉时画面随位移变淡，松手后弹簧回弹归零。
+      await tester.drag(find.byType(InteractiveViewer), const Offset(0, 60));
+      await tester.pump();
+      expect(_pullOpacity(tester), lessThan(1.0));
+      expect(_pullOpacity(tester), greaterThan(0.0));
+      await tester.pumpAndSettle();
+      expect(_pullOpacity(tester), 1.0);
+      expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+
+      // 位移不足 100dp 但速度超过 700 的快滑也会关闭。
+      await tester.fling(
+        find.byType(InteractiveViewer),
+        const Offset(0, 60),
+        1000,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsNothing);
+
+      // 重新打开后，下拉超过 100dp 松手关闭。
+      await tester.tap(find.text('打开大图'));
+      await tester.pumpAndSettle();
+      await tester.drag(find.byType(InteractiveViewer), const Offset(0, 130));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsNothing);
+    });
+
+    testWidgets('多图跟手滑动翻页并同步 onPageChanged，放大后锁定横滑', (tester) async {
+      final changed = <int>[];
+      await tester.pumpWidget(MaterialApp(
+        home: ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          initialGalleryPages: [
+            MemoryImage(_samplePngBytes),
+            MemoryImage(_samplePngBytes),
+            MemoryImage(_samplePngBytes),
+          ],
+          onPageChanged: changed.add,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('1/3'), findsOneWidget);
+
+      // 位移不足阈值：回弹到原页，不触发回调。
+      await tester.drag(find.byType(InteractiveViewer), const Offset(-40, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('1/3'), findsOneWidget);
+      expect(changed, isEmpty);
+
+      // 超过阈值：松手立即提交到下一页并回调。
+      await tester.drag(find.byType(InteractiveViewer), const Offset(-220, 0));
+      await tester.pump();
+      expect(find.text('2/3'), findsOneWidget);
+      expect(changed, [1]);
+
+      // 放大超过 1.02 后横向拖拽不再翻页。
+      final viewer =
+          tester.widget<InteractiveViewer>(find.byType(InteractiveViewer));
+      viewer.transformationController!.value =
+          Matrix4.diagonal3Values(1.5, 1.5, 1);
+      await tester.pump();
+      await tester.drag(find.byType(InteractiveViewer), const Offset(-220, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('2/3'), findsOneWidget);
+      expect(changed, [1]);
+    });
+
+    testWidgets('缩放超过 1.15 自动收起 HUD，缩回 1.05 以下或轻点恢复', (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        home: ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          authorName: '画师A',
+          title: '测试插画',
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(_topHudOpacity(tester).opacity, 1.0);
+
+      final controller = tester
+          .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+          .transformationController!;
+      controller.value = Matrix4.diagonal3Values(1.2, 1.2, 1);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(_topHudOpacity(tester).opacity, 0.0);
+
+      controller.value = Matrix4.diagonal3Values(1.04, 1.04, 1);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(_topHudOpacity(tester).opacity, 1.0);
+
+      controller.value = Matrix4.diagonal3Values(1.2, 1.2, 1);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(_topHudOpacity(tester).opacity, 0.0);
+
+      // 放大状态下轻点画面可重新唤出 HUD。
+      await tester.tapAt(tester.getCenter(find.byType(InteractiveViewer)));
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpAndSettle();
+      expect(_topHudOpacity(tester).opacity, 1.0);
+    });
+
+    testWidgets('减弱动效时大图页 HUD 与下拉即时切换，不播放弹簧动画', (tester) async {
+      await _pushViewer(
+        tester,
+        ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          authorName: '画师A',
+          title: '测试插画',
+        ),
+        disableAnimations: true,
+      );
+      expect(_topHudOpacity(tester).duration, Duration.zero);
+      for (final slide
+          in tester.widgetList<AnimatedSlide>(find.byType(AnimatedSlide))) {
+        expect(slide.duration, Duration.zero);
+      }
+      expect(_topHudOpacity(tester).opacity, 1.0);
+
+      // 单击切换浮层。
+      await tester.tapAt(tester.getCenter(find.byType(InteractiveViewer)));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_topHudOpacity(tester).opacity, 0.0);
+      await tester.tapAt(tester.getCenter(find.byType(InteractiveViewer)));
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(_topHudOpacity(tester).opacity, 1.0);
+
+      // 缩放自动收起/恢复。
+      final controller = tester
+          .widget<InteractiveViewer>(find.byType(InteractiveViewer))
+          .transformationController!;
+      controller.value = Matrix4.diagonal3Values(1.2, 1.2, 1);
+      await tester.pump();
+      expect(_topHudOpacity(tester).opacity, 0.0);
+      controller.value = Matrix4.identity();
+      await tester.pump();
+      expect(_topHudOpacity(tester).opacity, 1.0);
+
+      // 下拉未达阈值松手立即归零，不保留弹簧动画。
+      await tester.drag(find.byType(InteractiveViewer), const Offset(0, 60));
+      await tester.pump();
+      expect(_pullOpacity(tester), 1.0);
+      await tester.pumpAndSettle();
+
+      // 下拉超过阈值仍可关闭。
+      await tester.drag(find.byType(InteractiveViewer), const Offset(0, 130));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsNothing);
     });
   });
 
@@ -758,5 +980,284 @@ void main() {
       await tester.runAsync(db.close);
       dir.deleteSync(recursive: true);
     });
+
+    testWidgets('慢拖过半页再取消不触发错页回调、禁用收藏导出且恢复首页；受守卫邻页可正常加载与提交', (tester) async {
+      final pageChanges = <int>[];
+      var exportCalls = 0;
+      var secondGuardPasses = 0;
+      var secondGuardFailures = 0;
+      final archive = _ToggleTestArchive();
+      addTearDown(archive.dispose);
+
+      await tester.pumpWidget(MaterialApp(
+        home: ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          loadGallery: (retry, isOpen, isPageVisible, {retryPage}) async {
+            return [
+              MemoryImage(_samplePngBytes),
+              _GuardedMemoryImage(
+                _samplePngBytes,
+                guard: () {
+                  final ok = isOpen() && isPageVisible(1);
+                  if (ok) {
+                    secondGuardPasses++;
+                  } else {
+                    secondGuardFailures++;
+                  }
+                  return ok;
+                },
+              ),
+            ];
+          },
+          onPageChanged: pageChanges.add,
+          onSavePageToGallery: (index) async {
+            exportCalls++;
+            return 'saved:$index';
+          },
+          archive: archive,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('1/2'), findsOneWidget);
+      expect(secondGuardPasses, 0);
+      expect(secondGuardFailures, 0);
+
+      // 慢拖超过半屏（20 × 26 = 520 / 800 = 65%）：邻页通过可见守卫加载，按住停顿 300ms 仍不自动吸附，
+      // 不提前提交页码，且禁用收藏与导出。
+      final pageViewFinder = find.byType(PageView);
+      final center = tester.getCenter(pageViewFinder);
+      final gesture = await tester.startGesture(center);
+      for (var i = 0; i < 20; i++) {
+        await gesture.moveBy(const Offset(-26, 0));
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final controller = tester.widget<PageView>(pageViewFinder).controller!;
+      expect(controller.page, closeTo(0.65, 0.02));
+      expect(pageChanges, isEmpty);
+      expect(find.text('1/2'), findsOneWidget);
+      expect(secondGuardPasses, greaterThan(0));
+      expect(secondGuardFailures, 0);
+
+      await tester.tap(find.text('收藏'));
+      await tester.tap(find.text(MediaActionCopy.exportLabel(
+        tester.element(pageViewFinder),
+      )));
+      await tester.pump();
+      expect(archive.submitCount, 0);
+      expect(exportCalls, 0);
+
+      // 拖过半页后再拉回（净位移 < 20%）并松手取消：恢复到起始第 1 页，不产生错页回调。
+      for (var i = 0; i < 18; i++) {
+        await gesture.moveBy(const Offset(26, 0));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(controller.page, closeTo(0.0, 0.01));
+      expect(pageChanges, isEmpty);
+      expect(find.text('1/2'), findsOneWidget);
+
+      // 正式左滑松手提交第 2 页：仅触发一次 onPageChanged(1)，第 2 页无报错。
+      await tester.drag(pageViewFinder, const Offset(-260, 0));
+      await tester.pumpAndSettle();
+      expect(pageChanges, [1]);
+      expect(find.text('2/2'), findsOneWidget);
+      expect(secondGuardFailures, 0);
+      expect(find.text('这张原图暂时无法加载'), findsNothing);
+      expect(find.text('原图加载失败'), findsNothing);
+      expect(find.text('重试原图'), findsNothing);
+    });
+
+    testWidgets('当前页重试进行中横滑到冷缓存邻页时，可见守卫不误拒且重试目标独立', (tester) async {
+      final retryCompleter = Completer<List<ImageProvider<Object>?>?>();
+      final receivedRetryPages = <int?>[];
+      var thirdGuardPasses = 0;
+      var thirdGuardFailures = 0;
+      late bool Function(int index) capturedVisible;
+      late bool Function() capturedOpen;
+
+      _GuardedMemoryImage guardedThird() => _GuardedMemoryImage(
+            _samplePngBytes,
+            guard: () {
+              final ok = capturedOpen() && capturedVisible(2);
+              if (ok) {
+                thirdGuardPasses++;
+              } else {
+                thirdGuardFailures++;
+              }
+              return ok;
+            },
+          );
+
+      await tester.pumpWidget(MaterialApp(
+        home: ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          loadGallery: (retry, isOpen, isPageVisible, {retryPage}) async {
+            capturedOpen = isOpen;
+            capturedVisible = isPageVisible;
+            receivedRetryPages.add(retryPage);
+            if (!retry) {
+              return [
+                MemoryImage(_samplePngBytes),
+                null,
+                guardedThird(),
+              ];
+            }
+            return retryCompleter.future;
+          },
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('1/3'), findsOneWidget);
+
+      // 翻到缺失的第 2 页并触发重试（保持重试请求在途）。
+      await tester.drag(find.byType(PageView), const Offset(-260, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('2/3'), findsOneWidget);
+      expect(find.text('这张原图暂时无法加载'), findsOneWidget);
+      expect(thirdGuardPasses, 0);
+      expect(thirdGuardFailures, 0);
+
+      await tester.tap(find.text('重试原图'));
+      await tester.pump();
+      expect(receivedRetryPages, [null, 1]);
+
+      // 第 2 页重试仍在进行中，慢拖露出冷缓存第 3 页：第 3 页不得被 _retryingPage 误拒。
+      final pageViewFinder = find.byType(PageView);
+      final gesture = await tester.startGesture(tester.getCenter(pageViewFinder));
+      for (var i = 0; i < 16; i++) {
+        await gesture.moveBy(const Offset(-26, 0));
+      }
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(thirdGuardPasses, greaterThan(0));
+      expect(thirdGuardFailures, 0);
+
+      // 松手提交到第 3 页（重试仍在途）：第 3 页正常展示且无错误提示。
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(find.text('3/3'), findsOneWidget);
+      expect(thirdGuardFailures, 0);
+      expect(find.text('这张原图暂时无法加载'), findsNothing);
+      expect(find.text('重试原图'), findsNothing);
+
+      // 第 2 页的重试完成后：第 3 页继续稳定展示，滑回第 2 页也能正常加载新原图。
+      retryCompleter.complete([
+        MemoryImage(_samplePngBytes),
+        MemoryImage(_samplePngBytes),
+        guardedThird(),
+      ]);
+      await tester.pumpAndSettle();
+      expect(find.text('3/3'), findsOneWidget);
+      expect(thirdGuardFailures, 0);
+      expect(find.text('这张原图暂时无法加载'), findsNothing);
+
+      await tester.drag(pageViewFinder, const Offset(260, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('2/3'), findsOneWidget);
+      expect(find.text('这张原图暂时无法加载'), findsNothing);
+      expect(find.text('重试原图'), findsNothing);
+    });
+
+    testWidgets('系统取消已接受的横滑与下拉手势时不提交翻页也不误关闭页面', (tester) async {
+      final pageChanges = <int>[];
+      final archive = _ToggleTestArchive();
+      addTearDown(archive.dispose);
+
+      await _pushViewer(
+        tester,
+        ChannelImageViewerPage(
+          imageProvider: MemoryImage(_samplePngBytes),
+          initialGalleryPages: [
+            MemoryImage(_samplePngBytes),
+            MemoryImage(_samplePngBytes),
+          ],
+          onPageChanged: pageChanges.add,
+          archive: archive,
+        ),
+      );
+      expect(find.text('1/2'), findsOneWidget);
+
+      // 慢拖至 65%（已接受拖动）后收到系统 PointerCancelEvent：恢复首页且不触发 onPageChanged。
+      final pageViewFinder = find.byType(PageView);
+      final swipe = await tester.startGesture(tester.getCenter(pageViewFinder));
+      for (var i = 0; i < 20; i++) {
+        await swipe.moveBy(const Offset(-26, 0));
+      }
+      await tester.pump();
+      final controller = tester.widget<PageView>(pageViewFinder).controller!;
+      expect(controller.page, closeTo(0.65, 0.02));
+
+      await swipe.cancel();
+      await tester.pumpAndSettle();
+      expect(controller.page, closeTo(0.0, 0.01));
+      expect(pageChanges, isEmpty);
+      expect(find.text('1/2'), findsOneWidget);
+
+      // 恢复后收藏按钮恢复可用。
+      await tester.tap(find.text('收藏'));
+      await tester.pump();
+      expect(archive.submitCount, 1);
+
+      // 下拉超过 100dp 关闭阈值后收到 PointerCancelEvent：不关闭页面并回弹归零。
+      final pull = await tester.startGesture(tester.getCenter(pageViewFinder));
+      for (var i = 0; i < 6; i++) {
+        await pull.moveBy(const Offset(0, 22));
+      }
+      await tester.pump();
+      expect(_pullOpacity(tester), lessThan(0.9));
+
+      await pull.cancel();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+      expect(_pullOpacity(tester), closeTo(1.0, 0.01));
+    });
   });
+}
+
+class _ToggleTestArchive extends ChangeNotifier implements ImageArchive {
+  int submitCount = 0;
+
+  @override
+  bool get busy => false;
+
+  @override
+  bool get archived => false;
+
+  @override
+  Future<String?> submit(BuildContext context) async {
+    submitCount++;
+    return 'ok';
+  }
+}
+
+class _GuardedMemoryImage extends ImageProvider<_GuardedMemoryImage> {
+  const _GuardedMemoryImage(this.bytes, {required this.guard});
+
+  final Uint8List bytes;
+  final bool Function() guard;
+
+  @override
+  Future<_GuardedMemoryImage> obtainKey(ImageConfiguration configuration) =>
+      SynchronousFuture<_GuardedMemoryImage>(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _GuardedMemoryImage key,
+    ImageDecoderCallback decode,
+  ) {
+    return MultiFrameImageStreamCompleter(
+      codec: _decode(decode),
+      scale: 1.0,
+    );
+  }
+
+  Future<ui.Codec> _decode(ImageDecoderCallback decode) async {
+    if (!guard()) {
+      throw StateError('page not visible during guarded decode');
+    }
+    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+    return decode(buffer);
+  }
 }

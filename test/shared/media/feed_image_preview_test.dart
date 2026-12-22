@@ -183,7 +183,7 @@ void main() {
     var metadataCalls = 0;
     await tester.pumpWidget(_host(ChannelImageViewerPage(
       imageProvider: first,
-      loadGallery: (_, __, ___) async {
+      loadGallery: (_, __, ___, {retryPage}) async {
         metadataCalls++;
         return [first, second, third];
       },
@@ -226,7 +226,7 @@ void main() {
     final retries = <bool>[];
     await tester.pumpWidget(_host(ChannelImageViewerPage(
       imageProvider: first,
-      loadGallery: (retry, __, ___) async {
+      loadGallery: (retry, __, ___, {retryPage}) async {
         retries.add(retry);
         return [first, retry ? second : null];
       },
@@ -1049,7 +1049,7 @@ void main() {
       imageProvider: p0,
       initialIndex: 1,
       initialGalleryPages: [p0, p1, p2],
-      loadGallery: (_, __, ___) async {
+      loadGallery: (_, __, ___, {retryPage}) async {
         loadGalleryCalls++;
         return [p0, p1, p2];
       },
@@ -1135,6 +1135,86 @@ void main() {
     expect(find.text('1/2'), findsOneWidget);
     expect(find.text('1/3'), findsNothing);
     expect(accessB.reads, contains(handle0));
+  });
+
+  testWidgets('feedFullscreenGallery 重试仅影响重试页，在途重试期间横滑冷缓存插件邻页正常解码',
+      (tester) async {
+    final pngBytes = (await tester.runAsync(() async {
+      final image = await createTestImage(width: 24, height: 24);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      return data!.buffer.asUint8List();
+    }))!;
+    final access =
+        _StubPluginAccess('plugin:org.example.p:p.example:9', pngBytes);
+    const handle0 = 'hako-plugin-image:g0';
+    const handle1 = 'hako-plugin-image:g1';
+    const handle2 = 'hako-plugin-image:g2';
+    final retryCompleter = Completer<List<String?>?>();
+
+    final item = FeedItem(
+      id: 'plugin:org.example.p:p.example:9',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl: handle0,
+      pageUrl: 'https://p.example/9',
+      authorName: '',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+      pluginAccess: access,
+    );
+
+    final galleryLoader = feedFullscreenGallery(
+      item,
+      canAccess: () => true,
+      resolvePages: (target, stillNeeded, {refresh = false}) {
+        if (!refresh) return Future.value([handle0, null, handle2]);
+        return retryCompleter.future;
+      },
+    )!;
+
+    await tester.pumpWidget(_host(ChannelImageViewerPage(
+      imageProvider: feedImageProvider(item, handle0),
+      loadGallery: galleryLoader,
+    )));
+    await tester.pumpAndSettle();
+    expect(find.text('1/3'), findsOneWidget);
+    expect(access.reads, [handle0]);
+
+    // 切到缺失第 2 页并触发重试（在途未完成）。
+    await tester.drag(find.byType(PageView), const Offset(-260, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('2/3'), findsOneWidget);
+    expect(find.text('这张原图暂时无法加载'), findsOneWidget);
+
+    await tester.tap(find.text('重试原图'));
+    await tester.pump();
+
+    // 重试在途期间慢拖到冷缓存第 3 页（PluginImageProvider）：不得抛 PluginImageUnavailable。
+    final pageViewFinder = find.byType(PageView);
+    final gesture = await tester.startGesture(tester.getCenter(pageViewFinder));
+    for (var i = 0; i < 16; i++) {
+      await gesture.moveBy(const Offset(-26, 0));
+    }
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    expect(find.text('3/3'), findsOneWidget);
+    expect(access.reads, contains(handle2));
+    expect(find.text('这张原图暂时无法加载'), findsNothing);
+    expect(find.text('重试原图'), findsNothing);
+
+    // 完成第 2 页重试后切回第 2 页正常读取。
+    retryCompleter.complete([handle0, handle1, handle2]);
+    await tester.pumpAndSettle();
+    await tester.drag(pageViewFinder, const Offset(260, 0));
+    await tester.pumpAndSettle();
+    expect(find.text('2/3'), findsOneWidget);
+    expect(access.reads, contains(handle1));
+    expect(find.text('这张原图暂时无法加载'), findsNothing);
   });
 }
 

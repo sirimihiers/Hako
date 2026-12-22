@@ -202,7 +202,7 @@ LoadArtworkGallery? feedFullscreenGallery(
   if (resolvePages == null || !supportsFeedGallery(item)) {
     return null;
   }
-  return (retry, isOpen, isPageVisible) async {
+  return (retry, isOpen, isPageVisible, {int? retryPage}) async {
     bool allowed() => isOpen() && canAccess();
     if (!allowed()) return null;
     final pages = await resolvePages(item, allowed, refresh: retry);
@@ -216,7 +216,9 @@ LoadArtworkGallery? feedFullscreenGallery(
         foreground: true,
         stillNeeded: () => allowed() && isPageVisible(index),
       );
-      if (retry && isPageVisible(index)) provider.evictEncoded();
+      final shouldEvict = retry &&
+          (retryPage == null ? isPageVisible(index) : retryPage == index);
+      if (shouldEvict) provider.evictEncoded();
       return provider;
     }, growable: false);
   };

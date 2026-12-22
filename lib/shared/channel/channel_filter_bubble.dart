@@ -11,7 +11,7 @@ import '../../features/discover/model/feed_item.dart';
 /// 左下角悬浮筛选气泡：
 /// 还原原图的带弧形支架 2x2 立体圆球簇（3 个青绿球 + 1 个深炭气泡球），
 /// 右上角叠一枚独立白色圆角胶囊显示「全部 / 图片 / 视频」。
-class ChannelFilterBubble extends StatelessWidget {
+class ChannelFilterBubble extends StatefulWidget {
   const ChannelFilterBubble({
     super.key,
     required this.selected,
@@ -21,123 +21,151 @@ class ChannelFilterBubble extends StatelessWidget {
   final MediaKind? selected;
   final ValueChanged<MediaKind?> onChanged;
 
+  @override
+  State<ChannelFilterBubble> createState() => _ChannelFilterBubbleState();
+}
+
+class _ChannelFilterBubbleState extends State<ChannelFilterBubble> {
   static const _order = <MediaKind?>[null, MediaKind.image, MediaKind.video];
 
-  String get _label => switch (selected) {
+  bool _pressed = false;
+
+  String get _label => switch (widget.selected) {
         null => '全部',
         MediaKind.image => '图片',
         MediaKind.video => '视频',
       };
 
+  void _setPressed(bool value) {
+    if (_pressed == value) return;
+    setState(() => _pressed = value);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
-    final next = _order[(_order.indexOf(selected) + 1) % _order.length];
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    final next = _order[(_order.indexOf(widget.selected) + 1) % _order.length];
+    final pressedScale = !reduce && _pressed ? 0.94 : 1.0;
 
     return Semantics(
       button: true,
       label: '筛选：$_label',
       child: GestureDetector(
-        onTap: () => onChanged(next),
+        onTapDown: (_) => _setPressed(true),
+        onTapUp: (_) => _setPressed(false),
+        onTapCancel: () => _setPressed(false),
+        onTap: () {
+          HakoMotion.selectionClick();
+          widget.onChanged(next);
+        },
         behavior: HitTestBehavior.opaque,
-        child: SizedBox(
-          width: 96,
-          height: 58,
-          child: Stack(
-            clipBehavior: Clip.none,
-            children: [
-              // 立体 2x2 圆球簇 + 外围双弧支架
-              Positioned(
-                left: 0,
-                bottom: 0,
-                child: SizedBox(
-                  width: 58,
-                  height: 52,
-                  child: CustomPaint(
-                    painter: _BracketArcPainter(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: 0.35)
-                          : const Color(0xFF4B5056).withValues(alpha: 0.65),
-                    ),
-                    child: Center(
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Stack(
-                          children: [
-                            Positioned(
-                              left: 0,
-                              top: 0,
-                              child: _GlossyOrb(
-                                active: selected == null ||
-                                    selected == MediaKind.image,
+        child: AnimatedScale(
+          scale: pressedScale,
+          duration: HakoMotion.resolve(context, HakoMotion.press),
+          curve: HakoMotion.enterCurve,
+          child: SizedBox(
+            width: 96,
+            height: 58,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // 立体 2x2 圆球簇 + 外围双弧支架
+                Positioned(
+                  left: 0,
+                  bottom: 0,
+                  child: SizedBox(
+                    width: 58,
+                    height: 52,
+                    child: CustomPaint(
+                      painter: _BracketArcPainter(
+                        color: isDark
+                            ? Colors.white.withValues(alpha: 0.35)
+                            : const Color(0xFF4B5056).withValues(alpha: 0.65),
+                      ),
+                      child: Center(
+                        child: SizedBox(
+                          width: 40,
+                          height: 40,
+                          child: Stack(
+                            children: [
+                              Positioned(
+                                left: 0,
+                                top: 0,
+                                child: _GlossyOrb(
+                                  active: widget.selected == null ||
+                                      widget.selected == MediaKind.image,
+                                ),
                               ),
-                            ),
-                            Positioned(
-                              right: 0,
-                              top: 0,
-                              child: _GlossyOrb(
-                                active: selected == null ||
-                                    selected == MediaKind.video,
+                              Positioned(
+                                right: 0,
+                                top: 0,
+                                child: _GlossyOrb(
+                                  active: widget.selected == null ||
+                                      widget.selected == MediaKind.video,
+                                ),
                               ),
-                            ),
-                            const Positioned(
-                              left: 0,
-                              bottom: 0,
-                              child: _GlossyOrb(active: true),
-                            ),
-                            Positioned(
-                              right: 0,
-                              bottom: 0,
-                              child: _DarkBubbleOrb(isDark: isDark),
-                            ),
-                          ],
+                              const Positioned(
+                                left: 0,
+                                bottom: 0,
+                                child: _GlossyOrb(active: true),
+                              ),
+                              Positioned(
+                                right: 0,
+                                bottom: 0,
+                                child: _DarkBubbleOrb(isDark: isDark),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
                   ),
                 ),
-              ),
-              // 右上角独立白色胶囊标签
-              Positioned(
-                left: 38,
-                top: 2,
-                child: AnimatedSwitcher(
-                  duration: HakoMotion.filterLabelSwitch,
-                  child: Container(
-                    key: ValueKey(_label),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 4,
+                // 右上角独立白色胶囊标签
+                Positioned(
+                  left: 38,
+                  top: 2,
+                  child: AnimatedSwitcher(
+                    duration: HakoMotion.resolve(
+                      context,
+                      HakoMotion.filterLabelSwitch,
                     ),
-                    decoration: BoxDecoration(
-                      color: channelCardColor(theme.brightness),
-                      borderRadius: BorderRadius.circular(HakoRadius.pill),
-                      border: Border.all(
-                        color: channelCardBorder(theme.brightness),
-                        width: HakoSpacing.hairline,
+                    child: Container(
+                      key: ValueKey(_label),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 4,
                       ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black
-                              .withValues(alpha: isDark ? 0.45 : 0.16),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
+                      decoration: BoxDecoration(
+                        color: channelCardColor(theme.brightness),
+                        borderRadius: BorderRadius.circular(HakoRadius.pill),
+                        border: Border.all(
+                          color: channelCardBorder(theme.brightness),
+                          width: HakoSpacing.hairline,
                         ),
-                      ],
-                    ),
-                    child: Text(
-                      _label,
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.3,
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black
+                                .withValues(alpha: isDark ? 0.45 : 0.16),
+                            blurRadius: 10,
+                            offset: const Offset(0, 3),
+                          ),
+                        ],
+                      ),
+                      child: Text(
+                        _label,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0.3,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
