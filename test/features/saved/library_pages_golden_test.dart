@@ -96,11 +96,25 @@ void main() {
       );
     });
     final provider = FileImage(file);
+    final resizedProvider = ResizeImage(
+      provider,
+      width: 256,
+      height: 2560,
+      policy: ResizeImagePolicy.fit,
+    );
+    final resizedKey =
+        await resizedProvider.obtainKey(ImageConfiguration.empty);
     PaintingBinding.instance.imageCache.putIfAbsent(
       provider,
       () =>
           OneFrameImageStreamCompleter(Future.value(ImageInfo(image: preview))),
     );
+    PaintingBinding.instance.imageCache.putIfAbsent(
+      resizedKey,
+      () =>
+          OneFrameImageStreamCompleter(Future.value(ImageInfo(image: preview))),
+    );
+    addTearDown(() => PaintingBinding.instance.imageCache.evict(resizedKey));
     final repository = SavedRepository(
       database: _FixtureDatabase(
         SavedItem(

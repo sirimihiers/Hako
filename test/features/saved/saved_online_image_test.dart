@@ -504,7 +504,13 @@ void main() {
     expect(
         find.text('QA Pixiv Artist 101', skipOffstage: false), findsOneWidget);
     expect(
-        find.byWidgetPredicate((w) => w is Image && w.image is NetworkImage,
+        find.byWidgetPredicate(
+            (w) =>
+                w is Image &&
+                (w.image is NetworkImage ||
+                    (w.image is ResizeImage &&
+                        (w.image as ResizeImage).imageProvider
+                            is NetworkImage)),
             skipOffstage: false),
         findsNothing);
     await tester.pumpWidget(MaterialApp(home: SavedPage(repository: repo)));

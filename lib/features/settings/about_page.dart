@@ -148,15 +148,6 @@ class _Identity extends StatelessWidget {
             ),
           ),
         ),
-        const SizedBox(height: 16),
-        Text(
-          '收藏保存在本机\n按需下载原图\n不提供分享功能',
-          textAlign: TextAlign.center,
-          style: theme.textTheme.bodyMedium?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-            height: 1.6,
-          ),
-        ),
       ],
     );
   }

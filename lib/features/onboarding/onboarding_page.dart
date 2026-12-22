@@ -100,7 +100,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '先选好你的默认浏览方式。之后可在设置中调整。',
+                            '选择默认浏览偏好',
                             style: theme.textTheme.bodyMedium?.copyWith(
                               color: theme.colorScheme.onSurfaceVariant,
                             ),

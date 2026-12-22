@@ -31,22 +31,31 @@ class ChannelAvatar extends StatelessWidget {
   final double size;
   final bool bordered;
 
+  ImageProvider<Object> _avatarImageProvider(BuildContext context, String url) {
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final decodePx = (size * dpr).ceil().clamp(48, 256);
+    return ResizeImage(
+      NetworkImage(url, headers: networkMediaHeaders(mediaUrl: url)),
+      width: decodePx,
+      height: decodePx,
+      policy: ResizeImagePolicy.fit,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final url = imageUrl;
     final gap = _bylineGap;
-    if (gap != null && url != null) return _byline(url, gap);
+    if (gap != null && url != null) return _byline(context, url, gap);
     return HakoAvatar(
       name: name,
-      imageProvider: url == null
-          ? null
-          : NetworkImage(url, headers: networkMediaHeaders(mediaUrl: url)),
+      imageProvider: url == null ? null : _avatarImageProvider(context, url),
       size: size,
       bordered: bordered,
     );
   }
 
-  Widget _byline(String url, double gap) {
+  Widget _byline(BuildContext context, String url, double gap) {
     // Only display HTTPS metadata. Never forward account/session headers.
     final uri = Uri.tryParse(url);
     if (uri == null ||
@@ -59,7 +68,7 @@ class ChannelAvatar extends StatelessWidget {
       return const SizedBox.shrink();
     }
     return Image(
-      image: NetworkImage(url, headers: networkMediaHeaders(mediaUrl: url)),
+      image: _avatarImageProvider(context, url),
       excludeFromSemantics: true,
       fit: BoxFit.cover,
       width: size,

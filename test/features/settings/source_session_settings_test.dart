@@ -26,7 +26,7 @@ void main() {
         },
       ),
     ));
-    final clear = find.text('清除 Pixiv 会话');
+    final clear = find.byTooltip('清除 Pixiv 会话');
     await _scrollTo(tester, find.text('一键开启'));
     await tester.tap(find.text('一键开启'));
     await tester.pumpAndSettle();
@@ -48,7 +48,7 @@ void main() {
     expect(store.prefs.enablePixivTop, isFalse);
     expect(find.text('已清除 Pixiv 会话。'), findsOneWidget);
     expect(find.text('未登录'), findsOneWidget);
-    expect(find.text('去网页登录 Pixiv'), findsOneWidget);
+    expect(find.text('登录 Pixiv'), findsOneWidget);
     expect(clear, findsOneWidget);
   });
 
@@ -93,7 +93,7 @@ void main() {
     await tester.tap(find.byTooltip('保存配置'));
     await tester.pumpAndSettle();
     expect(find.text('订阅设置未能写入本机。请重试保存。'), findsOneWidget);
-    expect(find.text('订阅源已保存，发现页将自动刷新。'), findsNothing);
+    expect(find.text('已保存，发现页将自动刷新。'), findsNothing);
     expect(find.textContaining('private test fixture'), findsNothing);
   });
 
@@ -125,7 +125,7 @@ void main() {
     addTearDown(store.dispose);
     await _pumpPushedSourcesPage(tester, store: store);
 
-    final hanimeRow = find.text('Hanime1（仅限成年人）');
+    final hanimeRow = find.text('Hanime1 · 18+');
     await _scrollTo(tester, hanimeRow);
     await tester.tap(hanimeRow);
     await tester.pumpAndSettle();
@@ -148,11 +148,15 @@ void main() {
     expect(find.byType(SourcesSettingsPage), findsOneWidget);
     expect(store.prefs.enableHanime, isFalse);
 
-    // 清空开关改回与初始一致后，改为编辑输入框标签，系统返回也应弹出同一确认框。
+    // 清空开关改回与初始一致后，改为启用 Sakugabooru 并编辑输入框标签，系统返回也应弹出同一确认框。
     await _scrollTo(tester, hanimeRow, delta: -200);
     await tester.tap(hanimeRow);
     await tester.pumpAndSettle();
-    final sakugaField = find.widgetWithText(TextField, '标签筛选（留空拉最新视频）');
+    final sakugaRow = find.text('Sakugabooru');
+    await _scrollTo(tester, sakugaRow);
+    await tester.tap(sakugaRow);
+    await tester.pumpAndSettle();
+    final sakugaField = find.widgetWithText(TextField, '标签筛选（留空为最新）');
     await _scrollTo(tester, sakugaField);
     await tester.enterText(sakugaField, 'effects');
     await tester.pumpAndSettle();
@@ -169,7 +173,7 @@ void main() {
     addTearDown(store.dispose);
     await _pumpPushedSourcesPage(tester, store: store);
 
-    final hanimeRow = find.text('Hanime1（仅限成年人）');
+    final hanimeRow = find.text('Hanime1 · 18+');
     await _scrollTo(tester, hanimeRow);
     await tester.tap(hanimeRow);
     await tester.pumpAndSettle();
@@ -190,10 +194,14 @@ void main() {
     addTearDown(store.dispose);
     await _pumpPushedSourcesPage(tester, store: store);
 
-    final hanimeRow = find.text('Hanime1（仅限成年人）');
+    final hanimeRow = find.text('Hanime1 · 18+');
     await _scrollTo(tester, hanimeRow);
     await tester.tap(hanimeRow);
-    final sakugaField = find.widgetWithText(TextField, '标签筛选（留空拉最新视频）');
+    final sakugaRow = find.text('Sakugabooru');
+    await _scrollTo(tester, sakugaRow);
+    await tester.tap(sakugaRow);
+    await tester.pumpAndSettle();
+    final sakugaField = find.widgetWithText(TextField, '标签筛选（留空为最新）');
     await _scrollTo(tester, sakugaField);
     await tester.enterText(sakugaField, 'fighting');
     await tester.pumpAndSettle();
@@ -217,10 +225,14 @@ void main() {
     addTearDown(store.dispose);
     await _pumpPushedSourcesPage(tester, store: store);
 
-    final hanimeRow = find.text('Hanime1（仅限成年人）');
+    final hanimeRow = find.text('Hanime1 · 18+');
     await _scrollTo(tester, hanimeRow);
     await tester.tap(hanimeRow);
-    final sakugaField = find.widgetWithText(TextField, '标签筛选（留空拉最新视频）');
+    final sakugaRow = find.text('Sakugabooru');
+    await _scrollTo(tester, sakugaRow);
+    await tester.tap(sakugaRow);
+    await tester.pumpAndSettle();
+    final sakugaField = find.widgetWithText(TextField, '标签筛选（留空为最新）');
     await _scrollTo(tester, sakugaField);
     await tester.enterText(sakugaField, 'effects');
     await tester.pumpAndSettle();
@@ -245,7 +257,7 @@ void main() {
     expect(hanimeSwitchRow.value, isTrue);
   });
 
-  testWidgets('未登录 Pixiv 时展示提示且不显示一键开启行', (tester) async {
+  testWidgets('未登录 Pixiv 时默认收起频道开关且不显示一键开启行，点击可展开预览', (tester) async {
     final store = SourcesStore.memory();
     addTearDown(store.dispose);
 
@@ -254,21 +266,22 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final note = find.text('登录并同步后，以下频道才会加载。');
+    final note = find.text('登录后同步关注、推荐与榜单');
     await _scrollTo(tester, note);
     expect(note, findsOneWidget);
-    expect(find.text('去网页登录 Pixiv'), findsOneWidget);
-    expect(find.text('去网页登录 Pixiv 同步会话'), findsNothing);
-    expect(find.text('普通频道'), findsNothing);
+    expect(find.text('登录 Pixiv'), findsOneWidget);
+    expect(find.text('常规频道'), findsNothing);
     expect(find.text('一键开启'), findsNothing);
-    final pixivCard = find.ancestor(
-      of: find.text('Pixiv 发现频道'),
-      matching: find.byType(SettingsCard),
-    );
-    expect(
-      find.descendant(of: pixivCard, matching: find.byType(SettingsRowDivider)),
-      findsNWidgets(3),
-    );
+    expect(find.text('关注动态'), findsNothing);
+    expect(find.text('首页推荐'), findsNothing);
+    expect(find.text('排行榜'), findsNothing);
+    expect(find.text('频道列表'), findsOneWidget);
+
+    await tester.tap(find.text('频道列表'));
+    await tester.pumpAndSettle();
+    expect(find.text('关注动态'), findsOneWidget);
+    expect(find.text('首页推荐'), findsOneWidget);
+    expect(find.text('排行榜'), findsOneWidget);
   });
 
   testWidgets('一键开启只改普通频道草稿，3/3 只读，勾号确认后才保存', (tester) async {
@@ -284,11 +297,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final rowTitle = find.text('普通频道');
+    final rowTitle = find.text('常规频道');
     await _scrollTo(tester, rowTitle);
-    expect(find.text('重新登录 Pixiv'), findsOneWidget);
+    expect(find.text('重新登录'), findsOneWidget);
     expect(rowTitle, findsOneWidget);
-    expect(find.text('关注动态、热门推荐与排行榜'), findsOneWidget);
+    expect(find.text('关注、推荐与榜单'), findsOneWidget);
 
     final rowFinder = find.ancestor(
       of: rowTitle,
@@ -302,7 +315,7 @@ void main() {
     expect(actionFinder, findsOneWidget);
     expect(tester.widget<SettingsAction>(actionFinder).label, '一键开启');
     final pixivCard = find.ancestor(
-      of: find.text('Pixiv 发现频道'),
+      of: find.text('官方频道'),
       matching: find.byType(SettingsCard),
     );
     expect(
@@ -318,7 +331,7 @@ void main() {
     expect(store.prefs.enablePixivRanking, isFalse);
     expect(find.text('一键开启'), findsNothing);
     expect(find.widgetWithText(SettingsReadout, '3/3'), findsOneWidget);
-    for (final title in ['已关注画师动态', '首页热门 / 推荐', '排行榜']) {
+    for (final title in ['关注动态', '首页推荐', '排行榜']) {
       expect(
         tester
             .widget<SettingsSwitchRow>(
@@ -346,7 +359,7 @@ void main() {
     expect(store.prefs.enablePixivRankingR18, isFalse);
     expect(store.prefs.pixivRankingMode, PixivRankingMode.daily);
 
-    await tester.tap(find.text('首页热门 / 推荐'));
+    await tester.tap(find.text('首页推荐'));
     await tester.pumpAndSettle();
     expect(find.text('一键开启'), findsOneWidget);
     expect(find.text('3/3'), findsNothing);
@@ -361,7 +374,11 @@ void main() {
     );
     addTearDown(store.dispose);
     await _pumpPushedSourcesPage(tester, store: store);
-    final tags = find.widgetWithText(TextField, '标签筛选（留空拉最新视频）');
+    final sakugaRow = find.text('Sakugabooru');
+    await _scrollTo(tester, sakugaRow);
+    await tester.tap(sakugaRow);
+    await tester.pumpAndSettle();
+    final tags = find.widgetWithText(TextField, '标签筛选（留空为最新）');
     await _scrollTo(tester, tags);
     await tester.enterText(tags, 'effects');
     FocusManager.instance.primaryFocus?.unfocus();
@@ -397,7 +414,7 @@ void main() {
     await _scrollTo(tester, find.text('一键开启'));
     await tester.tap(find.text('一键开启'));
     await tester.pumpAndSettle();
-    final artist = find.widgetWithText(TextField, '粘贴作者主页链接或 @handle');
+    final artist = find.widgetWithText(TextField, '主页链接或 @handle');
     await _scrollTo(tester, artist, delta: -200);
     await tester.enterText(artist, 'https://www.pixiv.net/users/12345');
     await tester.tap(find.text('关注'));
@@ -455,8 +472,8 @@ void main() {
     final store = SourcesStore.memory();
     addTearDown(store.dispose);
     await _pumpPushedSourcesPage(tester, store: store);
-    await _scrollTo(tester, find.text('Hanime1（仅限成年人）'));
-    await tester.tap(find.text('Hanime1（仅限成年人）'));
+    await _scrollTo(tester, find.text('Hanime1 · 18+'));
+    await tester.tap(find.text('Hanime1 · 18+'));
     await tester.pumpAndSettle();
     await _scrollTo(tester, find.byTooltip('登录 Pixiv'), delta: -200);
     await tester.tap(find.byTooltip('登录 Pixiv'));
@@ -464,7 +481,7 @@ void main() {
     expect(await applyPixivCookie(store, 'PHPSESSID=pixiv_fixture'), isTrue);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(find.text('重新登录 Pixiv'), findsOneWidget);
+    expect(find.text('重新登录'), findsOneWidget);
     expect(find.widgetWithText(SettingsReadout, '3/3'), findsOneWidget);
     expect(store.prefs.enableHanime, isFalse);
     await tester.tap(find.byType(BackButton));
@@ -485,7 +502,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    final saveLabel = find.text('保存并刷新发现页');
+    final saveLabel = find.text('保存并刷新');
     await _scrollTo(tester, saveLabel);
     expect(
       find.ancestor(of: saveLabel, matching: find.byType(FilledButton)),
@@ -498,7 +515,7 @@ void main() {
 
     await tester.tap(saveLabel);
     await tester.pumpAndSettle();
-    expect(find.text('订阅源已保存，发现页将自动刷新。'), findsOneWidget);
+    expect(find.text('已保存，发现页将自动刷新。'), findsOneWidget);
   });
 
   testWidgets('320dp 窄屏与 1.6x 大字号在亮暗主题下均无布局溢出', (tester) async {
@@ -532,11 +549,46 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      await _scrollTo(tester, find.text('普通频道'));
-      await _scrollTo(tester, find.text('+ 添加订阅源'));
-      await _scrollTo(tester, find.text('保存并刷新发现页'));
+      await _scrollTo(tester, find.text('常规频道'));
+      await _scrollTo(tester, find.text('+ 添加'));
+      await _scrollTo(tester, find.text('保存并刷新'));
       expect(tester.takeException(), isNull);
     }
+  });
+
+  testWidgets('发现页订阅源整合为总览状态栏与四大分组卡片并实时反馈未保存改动', (tester) async {
+    final store = SourcesStore.memory(
+      initial: const SourcesPreferences(
+        pixivCookie: 'PHPSESSID=pixiv_fixture',
+        enablePixivTop: true,
+        enableDanbooru: true,
+      ),
+    );
+    addTearDown(store.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(home: SourcesSettingsPage(store: store)),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('STATUS'), findsOneWidget);
+    expect(find.text('已启用 2'), findsOneWidget);
+    expect(find.text('Pixiv 已登录'), findsOneWidget);
+    expect(find.text('X 未登录'), findsOneWidget);
+    expect(find.text('未保存'), findsNothing);
+
+    await _scrollTo(tester, find.text('Built-in.'));
+    expect(find.text('免登录来源'), findsOneWidget);
+    await _scrollTo(tester, find.text('Extensions.'));
+    expect(find.text('自定义与插件'), findsOneWidget);
+
+    await _scrollTo(tester, find.text('Hanime1 · 18+'), delta: -200);
+    await tester.tap(find.text('Hanime1 · 18+'));
+    await tester.pumpAndSettle();
+
+    await _scrollTo(tester, find.text('STATUS'), delta: -200);
+    expect(find.text('已启用 3'), findsOneWidget);
+    expect(find.text('未保存'), findsOneWidget);
   });
 }
 

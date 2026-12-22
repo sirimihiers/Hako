@@ -159,7 +159,7 @@ void main() {
         await tester.enterText(find.byType(TextField), '雨天');
         await tester.pumpAndSettle();
         expect(find.text('显示全部类型'), findsNothing);
-        expect(find.text('没有符合当前条件的作品。'), findsOneWidget);
+        expect(find.text('没有符合条件的作品'), findsOneWidget);
       } else {
         expect(find.text('最早'), findsOneWidget);
         await _tap(tester, '未分类');
@@ -202,7 +202,7 @@ void main() {
         expect(find.text('显示全部类型'), findsNothing);
         expect(find.text('重置筛选'), findsNothing);
         expect(find.byType(SavedChannelCard), findsNothing);
-        if (folder == '空夹 (0)') expect(find.text('这个收藏夹还是空的。'), findsOneWidget);
+        if (folder == '空夹 (0)') expect(find.text('这个收藏夹还是空的'), findsOneWidget);
         if (folder == '离线 (0)') {
           expect(find.text('无法读取收藏，请稍后再试。'), findsOneWidget);
           expect(find.textContaining('private location'), findsNothing);

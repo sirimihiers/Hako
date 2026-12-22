@@ -13,6 +13,7 @@ import '../../shared/media/media_card_data.dart';
 import '../../shared/media/media_masonry_grid.dart';
 import '../../shared/media/media_thumbnail.dart';
 import '../discover/data/content_rules.dart';
+import '../discover/feed_image_preview.dart' show feedImageDecodeWidth;
 import '../discover/saved_source_names.dart';
 import '../discover/sources_store.dart';
 import '../discover/model/feed_item.dart';
@@ -602,8 +603,8 @@ class _SavedFeedState extends State<_SavedFeed> {
   String _emptyMessage({required bool noItems, required bool canClearType}) {
     if (noItems) {
       if (_uncategorized) return '暂无未分类作品。';
-      if (_selectedCollectionId != null) return '这个收藏夹还是空的。';
-      return '还没有保存的内容。\n从发现页、搜索页收藏图片，就会出现在这里。';
+      if (_selectedCollectionId != null) return '这个收藏夹还是空的';
+      return '暂无收藏';
     }
     if (!canClearType) return '当前筛选下没有已收藏的内容。';
     return '当前范围内没有${_filter == MediaKind.video ? '视频' : '图片'}。';
@@ -900,8 +901,26 @@ double savedMediaCardAspectRatio(SavedItem item) {
 double savedMediaCardHeight(SavedItem item) =>
     1 / savedMediaCardAspectRatio(item) + 0.42;
 
+/// 为本地收藏瀑布流卡片构造按物理宽度有界解码的图片提供者，避免滚动时全尺寸解码原图。
+ImageProvider<Object>? savedGridImageProvider(
+  SavedItem item,
+  String path,
+  int decodeWidth,
+) {
+  final ImageProvider<Object>? base = item.isOnlineReference == true
+      ? _savedOnlinePreview(item)
+      : FileImage(File(path));
+  if (base == null) return null;
+  return ResizeImage(
+    base,
+    width: decodeWidth,
+    height: 2560,
+    policy: ResizeImagePolicy.fit,
+  );
+}
+
 /// 供收藏库和搜索页复用的本地收藏卡片。
-class SavedChannelCard extends StatelessWidget {
+class SavedChannelCard extends StatefulWidget {
   const SavedChannelCard({
     super.key,
     required this.item,
@@ -930,7 +949,39 @@ class SavedChannelCard extends StatelessWidget {
   final ValueChanged<ImageProvider<Object>>? onRenderedFrame;
 
   @override
+  State<SavedChannelCard> createState() => _SavedChannelCardState();
+}
+
+class _SavedChannelCardState extends State<SavedChannelCard> {
+  ImageProvider<Object>? _renderedFrame;
+
+  @override
+  void didUpdateWidget(covariant SavedChannelCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.item.id != widget.item.id ||
+        oldWidget.path != widget.path ||
+        oldWidget.item.onlinePreviewUrl != widget.item.onlinePreviewUrl ||
+        oldWidget.item.onlineImageUrl != widget.item.onlineImageUrl ||
+        oldWidget.blurred != widget.blurred ||
+        oldWidget.revealed != widget.revealed) {
+      _renderedFrame = null;
+    }
+  }
+
+  void _updateRenderedFrame(ImageProvider<Object> image) {
+    if (_renderedFrame == image) return;
+    _renderedFrame = image;
+    widget.onRenderedFrame?.call(image);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _renderedFrame == image) {
+        setState(() {});
+      }
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final item = widget.item;
     final isVideo = item.kind == MediaKind.video.name;
     final pageCount = item.pageCount ?? 0;
     final isMultiImage = !isVideo && pageCount > 1;
@@ -943,50 +994,42 @@ class SavedChannelCard extends StatelessWidget {
             ? '1/$pageCount'
             : dateLabel;
 
-    ImageProvider<Object>? renderedFrame;
-    return StatefulBuilder(
-      builder: (context, setState) {
-        void updateRenderedFrame(ImageProvider<Object> image) {
-          if (renderedFrame == image) return;
-          renderedFrame = image;
-          onRenderedFrame?.call(image);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (context.mounted && renderedFrame == image) {
-              setState(() {});
-            }
-          });
-        }
+    final data = MediaCardData(
+      isVideo: isVideo,
+      aspectRatio: widget.aspectRatio,
+      authorName: savedAuthorLabel(item),
+      sourceLabel: resolveSavedSourceLabel(
+          source: SourceId.values.byName(item.source),
+          pageUrl: item.pageUrl,
+          customSourceNames: widget.customSourceNames),
+      metaRight: metaRight,
+      sensitive: ratingRequiresBlur(widget.rating),
+      badgeLabel: ratingBadgeLabel(widget.rating),
+      blurred: widget.blurred,
+      accentFooter: true,
+    );
 
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final decodeWidth = feedImageDecodeWidth(
+          constraints.maxWidth,
+          MediaQuery.devicePixelRatioOf(context),
+        );
         return ChannelMediaCard.fromData(
-          data: MediaCardData(
-            isVideo: isVideo,
-            aspectRatio: aspectRatio,
-            authorName: savedAuthorLabel(item),
-            sourceLabel: resolveSavedSourceLabel(
-                source: SourceId.values.byName(item.source),
-                pageUrl: item.pageUrl,
-                customSourceNames: customSourceNames),
-            metaRight: metaRight,
-            sensitive: ratingRequiresBlur(rating),
-            badgeLabel: ratingBadgeLabel(rating),
-            blurred: blurred,
-            accentFooter: true,
-          ),
-          revealed: revealed,
+          data: data,
+          revealed: widget.revealed,
           itemIdentity: item.id,
-          motionTag: renderedFrame == null ? null : motionTag,
+          motionTag: _renderedFrame == null ? null : widget.motionTag,
           media: MediaThumbnail(
-            image: item.isOnlineReference == true
-                ? _savedOnlinePreview(item)
-                : FileImage(File(path)),
+            image: savedGridImageProvider(item, widget.path, decodeWidth),
             isVideo: isVideo,
             errorFallback: isVideo
                 ? MediaThumbnailFallback.mediaIcon
                 : MediaThumbnailFallback.brokenImage,
-            onPreviewFrame: updateRenderedFrame,
+            onPreviewFrame: _updateRenderedFrame,
           ),
-          onTap: onTap ?? () {},
-          onTapWithBlurredMedia: onTapWithBlurredMedia,
+          onTap: widget.onTap ?? () {},
+          onTapWithBlurredMedia: widget.onTapWithBlurredMedia,
         );
       },
     );

@@ -449,8 +449,8 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
                 child: ChannelEmptyCard(
                   code: 'History // EMPTY',
                   message: _store.length == 0
-                      ? '还没有浏览记录。\n查看图片详情或播放视频后会自动出现在这里。'
-                      : '没有符合当前搜索与筛选条件的记录。',
+                      ? '暂无浏览记录'
+                      : '没有匹配的记录',
                 ),
               )
             else
@@ -776,6 +776,8 @@ class _HistoryTile extends StatelessWidget {
     final headers = entry.source == SourceId.browser
         ? browserPreviewHeaders(mediaUrl: url, pageUrl: entry.pageUrl)
         : networkMediaHeaders(mediaUrl: url, pageUrl: entry.pageUrl);
+    final cacheSize =
+        (56 * MediaQuery.devicePixelRatioOf(context)).ceil().clamp(64, 256);
     final image = ClipRRect(
       borderRadius: BorderRadius.circular(10),
       child: Image.network(
@@ -783,6 +785,7 @@ class _HistoryTile extends StatelessWidget {
         headers: headers,
         width: 56,
         height: 56,
+        cacheWidth: cacheSize,
         fit: BoxFit.cover,
         errorBuilder: (context, error, stackTrace) => placeholder,
       ),

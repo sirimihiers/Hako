@@ -479,7 +479,7 @@ void main() {
       await tester.tap(find.byTooltip('恢复'));
       await _settle(tester);
       await tester.pump(const Duration(seconds: 5));
-      expect(find.textContaining('回收站是空的'), findsOneWidget);
+      expect(find.textContaining('回收站为空'), findsOneWidget);
 
       await tester
           .pumpWidget(MaterialApp(home: CollectionsPage(repository: repo)));

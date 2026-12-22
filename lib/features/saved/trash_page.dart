@@ -100,7 +100,7 @@ class TrashPage extends StatelessWidget {
                           padding: EdgeInsets.only(top: topInset),
                           child: const ChannelEmptyCard(
                             code: 'Trash // CLEAN',
-                            message: '回收站是空的。\n在作品详情里点「移入回收站」后，内容会先暂存在这里。',
+                            message: '回收站为空',
                           ),
                         );
                       }
@@ -282,10 +282,13 @@ class _TrashCard extends StatelessWidget {
       final path = isVideo
           ? repository.thumbnailPathOf(item)
           : repository.filePathOf(item);
+      final cacheSize =
+          (56 * MediaQuery.devicePixelRatioOf(context)).ceil().clamp(64, 256);
       thumb = item.isOnlineReference == true
           ? const Center(child: Icon(Icons.link, size: 22))
           : Image.file(
               File(path),
+              cacheWidth: cacheSize,
               fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => ColoredBox(
                 color: theme.colorScheme.surfaceContainerHighest,

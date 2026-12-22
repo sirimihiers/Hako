@@ -689,7 +689,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('来源还没有配置'), findsOneWidget);
+    expect(find.textContaining('订阅源尚未配置'), findsOneWidget);
   });
 
   testWidgets('没有启用任何来源时显示空状态，并可以跳到网页页', (tester) async {
@@ -704,7 +704,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('发现页暂时没有启用的来源'), findsOneWidget);
+    expect(find.textContaining('暂无订阅源'), findsOneWidget);
 
     await tester.tap(find.text('打开网页'));
     expect(opened, 1);

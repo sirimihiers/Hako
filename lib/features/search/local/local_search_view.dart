@@ -248,9 +248,9 @@ class _LocalSearchViewState extends State<LocalSearchView> {
                           : 'Tags // NO MATCH',
                       message: rawItems.isEmpty
                           ? (widget.collectionId == null
-                              ? '收藏库里还没有内容。\n可以切到「在线搜索」查找作品并收藏。'
-                              : '这个收藏夹还是空的。')
-                          : '没有符合当前条件的作品。',
+                              ? '暂无收藏'
+                              : '这个收藏夹还是空的')
+                          : '没有符合条件的作品',
                     ),
                   )
                 else if (matched.isEmpty)
@@ -258,8 +258,8 @@ class _LocalSearchViewState extends State<LocalSearchView> {
                     child: ChannelEmptyCard(
                       code: 'Tags // NO MATCH',
                       message: canClearType
-                          ? '没有符合当前条件的${widget.mediaFilter == MediaKind.video ? '视频' : '图片'}。'
-                          : '没有符合当前条件的作品。',
+                          ? '没有符合条件的${widget.mediaFilter == MediaKind.video ? '视频' : '图片'}'
+                          : '没有符合条件的作品',
                       action: canClearType
                           ? OutlinedButton(
                               style: channelSecondaryButtonStyle(context,

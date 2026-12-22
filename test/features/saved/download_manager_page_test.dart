@@ -122,7 +122,7 @@ void main() {
     await tester.pumpWidget(app(manager));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('还没有下载任务'), findsOneWidget);
+    expect(find.textContaining('暂无下载任务'), findsOneWidget);
     expect(manager.maxConcurrent, DownloadManager.defaultMaxConcurrent);
 
     await tester.tap(find.widgetWithText(ChoiceChip, '3'));
@@ -193,7 +193,7 @@ void main() {
 
     await tester.tap(find.byTooltip('删除'));
     await tester.pump();
-    expect(find.textContaining('还没有下载任务'), findsOneWidget);
+    expect(find.textContaining('暂无下载任务'), findsOneWidget);
   });
 
   testWidgets('状态筛选与清理已完成', (tester) async {

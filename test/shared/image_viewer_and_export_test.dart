@@ -452,16 +452,7 @@ void main() {
         );
         await _settleSaved(tester);
 
-        await tester.tap(find.text('本地长图'));
-        await tester.pumpAndSettle();
-
-        final preview = find.descendant(
-          of: find.byType(SingleChildScrollView),
-          matching: find.byType(Image),
-        );
-        expect(preview, findsOneWidget);
-
-        // 先真实解码 30x90 的 fixture，再按实际布局尺寸断言宽高比。
+        // 先真实解码 30x90 的 fixture，避免详情页在 fakeAsync 内挂起 FileImage 与 runAsync 死锁。
         await tester.runAsync(() async {
           final savedFile = File(
             p.join(
@@ -471,9 +462,18 @@ void main() {
           );
           await precacheImage(
             FileImage(savedFile),
-            tester.element(preview),
+            tester.element(find.byType(SavedPage)),
           );
         });
+
+        await tester.tap(find.text('本地长图'));
+        await tester.pumpAndSettle();
+
+        final preview = find.descendant(
+          of: find.byType(SingleChildScrollView),
+          matching: find.byType(Image),
+        );
+        expect(preview, findsOneWidget);
         await tester.pumpAndSettle();
 
         final size = tester.getSize(preview);

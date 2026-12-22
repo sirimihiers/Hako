@@ -106,7 +106,6 @@ void main() {
       expect(calls, isEmpty);
       expect(history.length, 1);
     }
-    expect(find.textContaining('占用无法单独统计'), findsOneWidget);
     for (final (index, name) in browser.indexed) {
       await confirm(name, true);
       expect(calls, browser.take(index + 1).toList());

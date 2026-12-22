@@ -8,6 +8,7 @@ import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -35,6 +36,43 @@ class MainActivity : FlutterActivity() {
   private var deviceAuthRequest: MethodChannel.Result? = null
   private val maxBackupBytes = 2L * 1024 * 1024 * 1024
 
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    requestHighestRefreshRate()
+  }
+
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) {
+      requestHighestRefreshRate()
+    }
+  }
+
+  @Suppress("DEPRECATION")
+  private fun requestHighestRefreshRate() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+    val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      display
+    } else {
+      windowManager.defaultDisplay
+    } ?: return
+    val currentMode = currentDisplay.mode
+    val bestMode = currentDisplay.supportedModes
+      .filter {
+        it.physicalWidth == currentMode.physicalWidth &&
+          it.physicalHeight == currentMode.physicalHeight
+      }
+      .maxByOrNull { it.refreshRate }
+      ?: return
+    val attrs = window.attributes
+    if (attrs.preferredDisplayModeId != bestMode.modeId ||
+      attrs.preferredRefreshRate != bestMode.refreshRate
+    ) {
+      attrs.preferredDisplayModeId = bestMode.modeId
+      attrs.preferredRefreshRate = bestMode.refreshRate
+      window.attributes = attrs
+    }
+  }
 
   override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
     super.configureFlutterEngine(flutterEngine)

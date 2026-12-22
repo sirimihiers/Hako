@@ -269,7 +269,7 @@ class _AppLockSettingsPageState extends State<AppLockSettingsPage> {
                   ),
               ],
             ),
-            const SettingsNote('开启后，重新启动或离开超时需解锁。PIN 只在本机保存加盐哈希，忘记后无法找回。'),
+            const SettingsNote('忘记 PIN 无法找回。'),
             const SizedBox(height: 12),
             SettingsCard(
               code: 'Timeout.',

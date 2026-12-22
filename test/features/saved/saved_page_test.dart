@@ -167,7 +167,10 @@ void main() {
     expect(find.text('Vid.'), findsOneWidget);
     final shownFiles = [
       for (final widget in tester.widgetList<Image>(find.byType(Image)))
-        if (widget.image case FileImage image) image.file.path,
+        if (widget.image case ResizeImage(:final FileImage imageProvider))
+          imageProvider.file.path
+        else if (widget.image case FileImage image)
+          image.file.path,
     ];
     expect(
       shownFiles,
@@ -262,7 +265,7 @@ void main() {
         .pumpWidget(MaterialApp(home: SavedPage(repository: repository)));
     await _settle(tester);
 
-    expect(find.textContaining('还没有保存的内容'), findsOneWidget);
+    expect(find.textContaining('暂无收藏'), findsOneWidget);
     await tester.runAsync(() => repository.database.close());
   });
 
@@ -283,7 +286,7 @@ void main() {
       expect(find.byType(page), findsOneWidget);
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(find.textContaining('还没有保存的内容'), findsOneWidget);
+      expect(find.textContaining('暂无收藏'), findsOneWidget);
     }
     await tester.runAsync(() => repository.database.close());
   });

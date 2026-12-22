@@ -115,6 +115,15 @@ class _ChannelFilterBubbleOverlayState extends State<ChannelFilterBubbleOverlay>
       _setVisible(false);
       return;
     }
+    final barKey = widget.filterBarKey;
+    if (barKey == null) {
+      _setVisible(widget.controller.offset >= widget.showAfter);
+      return;
+    }
+    if (_visible && barKey.currentContext == null) {
+      // 顶部筛选条已滚出视口与缓存区，气泡保持显示即可，无需每帧重算坐标。
+      return;
+    }
     _scheduleEvaluate();
   }
 

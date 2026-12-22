@@ -21,7 +21,7 @@ void main() {
       addTearDown(store.dispose);
       await tester
           .pumpWidget(MaterialApp(home: SourcesSettingsPage(store: store)));
-      final login = find.text(saved ? '重新登录 Pixiv' : '去网页登录 Pixiv').first;
+      final login = find.text(saved ? '重新登录' : '登录 Pixiv').first;
       await tester.ensureVisible(login);
       await tester.tap(login);
       await tester.pumpAndSettle();

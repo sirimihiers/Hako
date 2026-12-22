@@ -107,7 +107,7 @@ void main() {
 
     await tester.enterText(find.byType(TextField), '不存在');
     await tester.pump();
-    expect(find.textContaining('没有符合当前搜索'), findsOneWidget);
+    expect(find.textContaining('没有匹配的记录'), findsOneWidget);
   });
 
   testWidgets('类型与来源筛选芯片只显示对应记录', (tester) async {
@@ -160,7 +160,7 @@ void main() {
     await tester.tap(find.text('删除选中（1）'));
     await tester.pumpAndSettle();
     expect(store.length, 0);
-    expect(find.textContaining('还没有浏览记录'), findsOneWidget);
+    expect(find.textContaining('暂无浏览记录'), findsOneWidget);
   });
 
   testWidgets('清空全部历史需要确认且只清理历史', (tester) async {
@@ -178,7 +178,7 @@ void main() {
     await tester.tap(find.text('清空').last);
     await tester.pumpAndSettle();
     expect(store.length, 0);
-    expect(find.textContaining('还没有浏览记录'), findsOneWidget);
+    expect(find.textContaining('暂无浏览记录'), findsOneWidget);
   });
 
   testWidgets('默认 sfwOnly 隐藏成人项，切换 NSFW 三态后正确过滤并保留角标', (tester) async {
@@ -294,7 +294,10 @@ void main() {
     expect(images, hasLength(2));
     final byUrl = {
       for (final widget in images)
-        if (widget.image case NetworkImage net) net.url: net.headers,
+        if (widget.image case ResizeImage(:final NetworkImage imageProvider))
+          imageProvider.url: imageProvider.headers
+        else if (widget.image case NetworkImage net)
+          net.url: net.headers,
     };
     expect(
       byUrl['https://i.pximg.net/img-master/101.jpg'],

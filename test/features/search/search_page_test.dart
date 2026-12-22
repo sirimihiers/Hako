@@ -1392,7 +1392,7 @@ void main() {
     );
     await _settle(tester);
 
-    expect(find.textContaining('输入标签开始搜索'), findsOneWidget);
+    expect(find.textContaining('输入标签搜索'), findsOneWidget);
 
     await tester.enterText(find.byType(TextField), 'original');
     await tester.testTextInput.receiveAction(TextInputAction.search);
@@ -1406,7 +1406,10 @@ void main() {
       of: find.byType(ChannelAvatar),
       matching: find.byType(Image),
     );
-    final avatarImage = tester.widget<Image>(cardAvatar).image as NetworkImage;
+    final rawAvatarImage = tester.widget<Image>(cardAvatar).image;
+    expect(rawAvatarImage, isA<ResizeImage>());
+    final avatarImage =
+        (rawAvatarImage as ResizeImage).imageProvider as NetworkImage;
     expect(avatarImage.url, 'https://i.pximg.net/user-profile/1001.jpg');
     expect(avatarImage.headers?['Referer'], pixivWebReferer);
 
@@ -1472,8 +1475,8 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Pixiv 尚未登录'), findsOneWidget);
-    await tester.tap(find.text('打开网页登录 Pixiv'));
+    expect(find.textContaining('暂无可用搜索源'), findsOneWidget);
+    await tester.tap(find.text('登录 Pixiv'));
     expect(openedBrowser, 1);
     await tester.tap(find.text('配置订阅源'));
     expect(openedSources, 1);
@@ -1489,7 +1492,7 @@ void main() {
     await _settle(tester);
     await _switchToLocal(tester);
 
-    expect(find.textContaining('收藏库里还没有内容'), findsOneWidget);
+    expect(find.textContaining('暂无收藏'), findsOneWidget);
     await tester.runAsync(() => repository.database.close());
   });
 

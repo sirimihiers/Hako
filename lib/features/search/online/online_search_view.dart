@@ -270,8 +270,7 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
               const SliverToBoxAdapter(
                 child: ChannelEmptyCard(
                   code: 'Tags // READY',
-                  message: '输入标签开始搜索，空格分隔多个标签。\n'
-                      '点按标签添加，长按排除。',
+                  message: '输入标签搜索',
                 ),
               )
             else if (!hasSources || controller.needsConfiguration)
@@ -379,11 +378,11 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
           ? (hasQuery ? '正在加载「$onlineQuery」…' : '正在加载频道…')
           : (hasQuery
               ? (browseLocalOnly
-                  ? '「$onlineQuery」在所选来源中没有匹配作品。浏览频道仅筛选已加载作品，可加载更多或更换标签。'
-                  : '「$onlineQuery」暂时没有搜索结果。\n可以换一个标签，或重新搜索。')
+                  ? '已加载内容中未找到「$onlineQuery」'
+                  : '未找到「$onlineQuery」')
               : (query.isNotEmpty
-                  ? '筛查条件「${query.normalized}」下没有匹配作品。'
-                  : '所选频道暂时没有可展示的内容。')),
+                  ? '未找到匹配「${query.normalized}」的作品'
+                  : '暂无内容')),
       action: OutlinedButton(
         style: channelSecondaryButtonStyle(context, accent: true),
         onPressed: controller.isLoading ? null : host.refreshOnline,
@@ -397,7 +396,7 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
     if (host.selectedSourceKeys.isNotEmpty) {
       return ChannelEmptyCard(
         code: 'Tags // SOURCE FILTERED',
-        message: '当前勾选的来源暂无可搜索的在线源。\n可恢复到全部来源，或在面板中调整来源勾选。',
+        message: '当前勾选不含可搜索来源',
         action: Wrap(
           spacing: 10,
           runSpacing: 8,
@@ -417,21 +416,9 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
       );
     }
 
-    final store = host.sourcesStore;
-    final hasPixiv = store?.prefs.hasPixivSession ?? false;
-    final hasBooru = store != null &&
-        (store.prefs.enableDanbooru ||
-            store.prefs.enableSakugabooru ||
-            store.prefs.customSources.any((source) => source.enabled));
-    final message = hasPixiv || hasBooru
-        ? '当前标签没有可用的在线来源。\n'
-            'Pixiv 标签搜索需要有效的登录态；Booru 源需要先在订阅源里开启。'
-        : 'Pixiv 尚未登录，也没有启用 Danbooru / Sakugabooru。\n'
-            '先打开内置网页登录 Pixiv，或在「发现页订阅源」里开启 Booru 标签源。';
-
     return ChannelEmptyCard(
       code: 'Tags // NOT CONFIGURED',
-      message: message,
+      message: '暂无可用搜索源',
       action: Wrap(
         spacing: 10,
         runSpacing: 8,
@@ -440,7 +427,7 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
           if (widget.onOpenBrowser != null)
             FilledButton(
               onPressed: widget.onOpenBrowser,
-              child: const Text('打开网页登录 Pixiv'),
+              child: const Text('登录 Pixiv'),
             ),
           if (widget.onOpenSources != null)
             FilledButton.tonal(

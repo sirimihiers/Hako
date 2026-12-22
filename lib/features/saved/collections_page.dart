@@ -492,8 +492,7 @@ class CollectionsPage extends StatelessWidget {
                           padding: EdgeInsets.only(top: topInset),
                           child: ChannelEmptyCard(
                             code: 'Folders // EMPTY',
-                            message:
-                                '还没有创建任何收藏夹。\n可以按题材、画师或参考类型分组整理已收藏作品。',
+                            message: '暂无收藏夹',
                             action: FilledButton.icon(
                               style: FilledButton.styleFrom(
                                 elevation: 0,

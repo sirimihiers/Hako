@@ -96,13 +96,7 @@ class DiscoverEmptyState extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final noSources = controller.sources.isEmpty;
-    final String message;
-    if (noSources) {
-      message =
-          '发现页暂时没有启用的来源。\n可开启 Sakugabooru / Danbooru 看二次元视频与插画，或打开内置网页抓取保存。';
-    } else {
-      message = '来源还没有配置。\n在「设置 → 发现页订阅源」里开启站点或添加画师与标签。';
-    }
+    final message = noSources ? '暂无订阅源' : '订阅源尚未配置';
 
     return ChannelEmptyCard(
       code: 'Channel // STANDBY',

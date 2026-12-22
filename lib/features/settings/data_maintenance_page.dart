@@ -243,7 +243,6 @@ class _DataMaintenancePageState extends State<DataMaintenancePage> {
               ),
             ]),
           ),
-          const SettingsNote('图片缓存占用内存，不占用磁盘空间。'),
         ],
       ),
       SettingsCard(
@@ -286,8 +285,6 @@ class _DataMaintenancePageState extends State<DataMaintenancePage> {
                 ),
             ]),
           ),
-          if (widget.browserActions.isNotEmpty)
-            const SettingsNote('网页数据由系统 WebView 管理，占用无法单独统计。'),
         ],
       ),
     ];

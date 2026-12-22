@@ -152,7 +152,7 @@ void main() {
         .pumpWidget(MaterialApp(home: SourcesSettingsPage(store: store)));
     await tester.pumpAndSettle();
 
-    final row = find.widgetWithText(Row, 'Hanime1（仅限成年人）');
+    final row = find.widgetWithText(Row, 'Hanime1 · 18+');
     final toggle = find.descendant(of: row, matching: find.byType(Switch));
     await tester.scrollUntilVisible(
       toggle,
@@ -174,7 +174,7 @@ void main() {
     await tester.tap(find.byTooltip('保存配置'));
     await tester.pumpAndSettle();
     expect(store.prefs.enableHanime, isTrue);
-    expect(find.text('订阅源已保存，发现页将自动刷新。'), findsOneWidget);
+    expect(find.text('已保存，发现页将自动刷新。'), findsOneWidget);
 
     await tester.tap(toggle);
     await tester.pumpAndSettle();
@@ -743,7 +743,7 @@ void main() {
     expect(find.text('Hanime1 · 在线书签 站点需要你手动完成验证'), findsOneWidget);
     expect(find.text('前往验证'), findsOneWidget);
     expect(find.text('Tags // NO MATCH'), findsNothing);
-    expect(find.textContaining('暂时没有搜索结果'), findsNothing);
+    expect(find.textContaining('未找到「'), findsNothing);
 
     // 2. 切到仅选 Hanime1 日榜：取消验证不重发，确认后仅重试一次并保留排行，验证后仍拒显示提示。
     await tap(filter);
@@ -1259,14 +1259,14 @@ void main() {
         .pumpWidget(MaterialApp(home: SourcesSettingsPage(store: store)));
     await tester.pumpAndSettle();
 
-    final cardTitle = find.text('Sakugabooru（原画作画视频站）');
+    final cardTitle = find.text('Sakugabooru');
     await tester.scrollUntilVisible(
       cardTitle,
       160,
       scrollable: find.byType(Scrollable).first,
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('当前仅支持在线播放'), findsOneWidget);
+    expect(find.textContaining('仅在线播放'), findsOneWidget);
     expect(find.textContaining('保存到收藏库'), findsNothing);
   });
 }

@@ -81,9 +81,7 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
               SliverToBoxAdapter(
                 child: ChannelEmptyCard(
                   code: 'Queue // EMPTY',
-                  message: _manager.tasks.isEmpty
-                      ? '还没有下载任务。\n收藏或导出内容时会在这里排队。'
-                      : '当前筛选下没有任务。',
+                  message: _manager.tasks.isEmpty ? '暂无下载任务' : '当前筛选下没有任务',
                 ),
               )
             else

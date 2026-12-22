@@ -14,7 +14,8 @@ import '../discover/data/plugins/network/plugin_transport.dart';
 import '../discover/sources_store.dart';
 import 'widgets/settings_components.dart';
 
-/// 发现页订阅源配置子页：可视化开关内置来源，并支持手动添加/管理自定义 Booru 订阅源。
+/// 发现页订阅源配置子页：按「总览 + 画师与创作者 / Pixiv / 内置内容源 / 扩展来源与插件」
+/// 四个分区整合全部订阅源、会话与插件设置。
 class SourcesSettingsPage extends StatefulWidget {
   const SourcesSettingsPage({
     super.key,
@@ -51,6 +52,9 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
   bool _pluginBusy = false;
   String? _pluginError;
   late final TextEditingController _pluginAddress;
+  late bool _xChannelExpanded;
+  late bool _pixivChannelsExpanded;
+  late bool _blueskyExpanded;
 
   @override
   void initState() {
@@ -72,6 +76,9 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     _pixivRankingR18 = p.enablePixivRankingR18;
     _pixivRankingMode = p.pixivRankingMode;
     _pluginAddress = TextEditingController();
+    _xChannelExpanded = p.hasXSession || p.xMirrorHost.trim().isNotEmpty;
+    _pixivChannelsExpanded = p.hasPixivSession;
+    _blueskyExpanded = p.blueskyHandles.isNotEmpty;
   }
 
   @override
@@ -109,6 +116,24 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     );
   }
 
+  int _enabledSourceCount(List<InstalledSource> plugins) {
+    final draft = _buildPreferences();
+    var count = 0;
+    if (draft.enableHanime) count++;
+    if (draft.enableSakugabooru) count++;
+    if (draft.enableDanbooru) count++;
+    if (draft.hasPixivSession) {
+      if (draft.enablePixivFollowLatest) count++;
+      if (draft.enablePixivTop) count++;
+      if (draft.enablePixivRanking) count++;
+    }
+    count += draft.blueskyHandles.length;
+    count += draft.followedArtists.where((a) => a.enabled).length;
+    count += draft.customSources.where((s) => s.enabled).length;
+    count += plugins.where((p) => p.enabled).length;
+    return count;
+  }
+
   void _enableAllPixivChannels() {
     setState(() {
       _pixivFollowLatest = true;
@@ -122,13 +147,12 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     final parsed = parseArtistProfileUrl(raw);
     if (parsed == null) {
       setState(() {
-        _artistInputError =
-            '无法识别主页链接，支持 X / Pixiv / Bluesky / Danbooru / Yande.re / Safebooru 作者主页。';
+        _artistInputError = '不支持该链接，仅识别 X / Pixiv / Bluesky / Booru 主页。';
       });
       return;
     }
     if (_followedArtists.any((a) => a.id == parsed.id)) {
-      setState(() => _artistInputError = '已在关注列表中：${parsed.displayBadge}');
+      setState(() => _artistInputError = '已关注：${parsed.displayBadge}');
       return;
     }
     FocusManager.instance.primaryFocus?.unfocus();
@@ -138,7 +162,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
       _artistUrlInput.clear();
     });
     await _persistArtists();
-    _showSaveFeedback('已关注 ${parsed.displayBadge}，将自动拉取动态。');
+    _showSaveFeedback('已关注 ${parsed.displayBadge}');
   }
 
   Future<void> _toggleFollowedArtist(String id, bool enabled) async {
@@ -172,6 +196,12 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     if (!mounted) return;
     final p = widget.store.prefs;
     setState(() {
+      if (p.hasPixivSession) {
+        _pixivChannelsExpanded = true;
+      }
+      if (p.hasXSession) {
+        _xChannelExpanded = true;
+      }
       // 首次登录会自动开启普通频道，但从网页返回不能覆盖尚未保存的编辑。
       if (_pixivFollowLatest == before.enablePixivFollowLatest) {
         _pixivFollowLatest = p.enablePixivFollowLatest;
@@ -220,7 +250,12 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
       // 原生平台错误可能包含内部细节，仅显示固定状态。
     }
     if (!mounted) return;
-    setState(() => _clearingSession = null);
+    setState(() {
+      _clearingSession = null;
+      if (site == SourceSessionSite.pixiv && !store.prefs.hasPixivSession) {
+        _pixivChannelsExpanded = false;
+      }
+    });
     final messages = [
       if (storageError) '无法清除 $name 的本地会话。',
       if (!webCleared) '无法清除 $name 的内置浏览器会话。',
@@ -259,7 +294,8 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
 
   Future<void> _save() async {
     await _persistQuietly();
-    _showSaveFeedback('订阅源已保存，发现页将自动刷新。');
+    if (mounted) setState(() {});
+    _showSaveFeedback('已保存，发现页将自动刷新。');
   }
 
   bool _hasUnsavedChanges() {
@@ -397,7 +433,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
       context,
       title: '${_pluginChangeLabel(preview.change)}来源插件？',
       message:
-          '${manifest.name} v${manifest.version}\n协议：${manifest.descriptor.protocol.name}\n频道：${manifest.descriptor.channels.map((channel) => channel.id).join('、')}\n仅允许公开 HTTPS 请求，不会读取应用内登录态。',
+          '${manifest.name} v${manifest.version}\n协议：${manifest.descriptor.protocol.name}\n频道：${manifest.descriptor.channels.map((channel) => channel.id).join('、')}',
       confirmLabel: preview.change == SourceInstallChange.updated ? '更新' : '安装',
     );
     if (!mounted || !confirmed) return;
@@ -500,104 +536,11 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
     await widget.store.uninstallPlugin(entry.current.id);
   }
 
-  Widget _buildPluginSection(BuildContext context) {
-    final theme = Theme.of(context);
-    return ListenableBuilder(
-      listenable: widget.store,
-      builder: (context, _) {
-        final entries = widget.store.installedPlugins.toList(growable: false);
-        return SettingsCard(
-          code: 'Plugin.',
-          title: '来源插件',
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '导入 .hakosource 文件，或探测公开 Booru 站点。图片可离线收藏或导出原图。站点提供下载链接的视频可加入下载管理。',
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                      height: 1.4,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      _ChannelCapsuleChip(
-                        label: _pluginBusy ? '处理中…' : '从文件导入',
-                        onTap: () {
-                          if (!_pluginBusy) _importPluginFile();
-                        },
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _pluginAddress,
-                    enabled: !_pluginBusy,
-                    onTapOutside: (_) =>
-                        FocusManager.instance.primaryFocus?.unfocus(),
-                    decoration: _fieldDecoration(
-                      context,
-                      isDark: theme.brightness == Brightness.dark,
-                      labelText: '探测 Booru 站点地址',
-                      hintText: '例如 https://danbooru.example',
-                    ),
-                    onSubmitted: (_) => _probePluginAddress(),
-                  ),
-                  const SizedBox(height: 8),
-                  FilledButton.tonalIcon(
-                    style: channelTonalButtonStyle(context),
-                    onPressed: _pluginBusy ? null : _probePluginAddress,
-                    icon: const Icon(Icons.search),
-                    label: const Text('探测并安装'),
-                  ),
-                  if (_pluginError != null) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      _pluginError!,
-                      style: TextStyle(
-                        color: HakoColors.dangerText(theme.brightness),
-                      ),
-                    ),
-                  ],
-                  if (entries.isEmpty) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      '尚未安装来源插件。',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ] else ...[
-                    const SizedBox(height: 12),
-                    for (final entry in entries)
-                      _PluginInstallRow(
-                        entry: entry,
-                        onToggle: (value) => _togglePlugin(entry, value),
-                        onRollback: entry.previous == null
-                            ? null
-                            : () => _rollbackPlugin(entry),
-                        onUninstall: () => _uninstallPlugin(entry),
-                      ),
-                  ],
-                ],
-              ),
-            ),
-          ],
-        );
-      },
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final hasUnsaved = _hasUnsavedChanges();
 
     return PopScope<void>(
       canPop: false,
@@ -608,7 +551,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
       child: SettingsSubpage(
         title: '发现页订阅源',
         word: 'SOURCES',
-        subtitle: 'HAKO // FEED SOURCES\nVIDEO · ILLUSTRATION · TAGS',
+        subtitle: 'HAKO // FEED SOURCES\nARTISTS · PIXIV · BUILT-IN · PLUGINS',
         actions: [
           TopBarAction(
             tooltip: '保存配置',
@@ -623,23 +566,46 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
               ListenableBuilder(
                 listenable: widget.store,
                 builder: (context, _) {
-                  final message = widget.store.sessionStorageError;
-                  if (message == null) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(message,
-                        style: const TextStyle(color: channelDanger)),
+                  final plugins =
+                      widget.store.installedPlugins.toList(growable: false);
+                  final error = widget.store.sessionStorageError;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (error != null) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 10),
+                          child: Text(
+                            error,
+                            style: TextStyle(
+                              color: HakoColors.dangerText(theme.brightness),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      ],
+                      _SourcesOverviewCard(
+                        enabledCount: _enabledSourceCount(plugins),
+                        hasPixivSession: widget.store.prefs.hasPixivSession,
+                        hasXSession: widget.store.prefs.hasXSession,
+                        hasUnsavedChanges: hasUnsaved,
+                      ),
+                    ],
                   );
                 },
               ),
-              _FollowedArtistsSection(
+              const SizedBox(height: 12),
+              _CreatorsSection(
                 artists: _followedArtists,
                 inputController: _artistUrlInput,
                 xMirrorController: _xMirrorHost,
                 errorText: _artistInputError,
                 hasXSession: widget.store.prefs.hasXSession,
-                hasPixivSession: widget.store.prefs.hasPixivSession,
+                xChannelExpanded: _xChannelExpanded,
+                onToggleXChannelExpanded: () =>
+                    setState(() => _xChannelExpanded = !_xChannelExpanded),
                 onInputChanged: () => setState(() => _artistInputError = null),
+                onXMirrorChanged: () => setState(() {}),
                 onAdd: _addFollowedArtist,
                 onToggle: _toggleFollowedArtist,
                 onDelete: _deleteFollowedArtist,
@@ -650,6 +616,11 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
               const SizedBox(height: 12),
               _PixivChannelsSection(
                 hasSession: widget.store.prefs.hasPixivSession,
+                expanded:
+                    widget.store.prefs.hasPixivSession || _pixivChannelsExpanded,
+                onToggleExpanded: () => setState(
+                  () => _pixivChannelsExpanded = !_pixivChannelsExpanded,
+                ),
                 followLatest: _pixivFollowLatest,
                 top: _pixivTop,
                 ranking: _pixivRanking,
@@ -668,139 +639,63 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
                 onClearSession: () => _clearSession(SourceSessionSite.pixiv),
               ),
               const SizedBox(height: 12),
-              _SourceCard(
-                code: 'Video.',
-                title: 'Hanime1（仅限成年人）',
-                description: '启用后会联网读取动画目录和详情。保存配置后，在发现页切换到「含 NSFW」查看。',
-                enabled: _hanimeEnabled,
-                onToggle: (v) => setState(() => _hanimeEnabled = v),
-                child: const Text('支持搜索和在线书签，书签仅在本机保存作品编号。'),
+              _BuiltInSourcesSection(
+                isDark: isDark,
+                hanimeEnabled: _hanimeEnabled,
+                sakugaEnabled: _sakugaEnabled,
+                danbooruEnabled: _danbooruEnabled,
+                sakugaTags: _sakugaTags,
+                danbooruTags: _danbooruTags,
+                blueskyHandles: _blueskyHandles,
+                blueskyExpanded: _blueskyExpanded,
+                onToggleBlueskyExpanded: () =>
+                    setState(() => _blueskyExpanded = !_blueskyExpanded),
+                onToggleHanime: (v) => setState(() => _hanimeEnabled = v),
+                onToggleSakuga: (v) => setState(() => _sakugaEnabled = v),
+                onToggleDanbooru: (v) => setState(() => _danbooruEnabled = v),
+                onSakugaTagsChanged: () => setState(() {}),
+                onDanbooruTagsChanged: () => setState(() {}),
+                onBlueskyChanged: () => setState(() {}),
+                onSelectSakugaPreset: (tag) => setState(() {
+                  _sakugaEnabled = true;
+                  _sakugaTags.text = tag;
+                }),
+                onSelectDanbooruPreset: (tag) => setState(() {
+                  _danbooruEnabled = true;
+                  _danbooruTags.text = tag;
+                }),
               ),
               const SizedBox(height: 12),
-              _SourceCard(
-                code: 'Video.',
-                title: 'Sakugabooru（原画作画视频站）',
-                description: '免登录读取高清 MP4 / WebM 动画作画片段，当前仅支持在线播放。',
-                enabled: _sakugaEnabled,
-                onToggle: (v) => setState(() => _sakugaEnabled = v),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: _sakugaTags,
-                      onTapOutside: (_) =>
-                          FocusManager.instance.primaryFocus?.unfocus(),
-                      decoration: _fieldDecoration(
-                        context,
-                        isDark: isDark,
-                        labelText: '标签筛选（留空拉最新视频）',
-                        hintText: '如：effects / fighting / animated',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final preset in const [
-                          ('最新全部', ''),
-                          ('特效作画', 'effects'),
-                          ('战斗作画', 'fighting'),
-                        ])
-                          _ChannelCapsuleChip(
-                            label: preset.$1,
-                            selected: _sakugaEnabled &&
-                                _sakugaTags.text.trim() == preset.$2,
-                            onTap: () => setState(() {
-                              _sakugaEnabled = true;
-                              _sakugaTags.text = preset.$2;
-                            }),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              _SourceCard(
-                code: 'Media.',
-                title: 'Danbooru（二次元插画 & 动图视频）',
-                description: '免登录读取高质量插画、MP4 / WebM 动图与完整分级标签（匿名查询最多填 2 个标签）。',
-                enabled: _danbooruEnabled,
-                onToggle: (v) => setState(() => _danbooruEnabled = v),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    TextField(
-                      controller: _danbooruTags,
-                      onTapOutside: (_) =>
-                          FocusManager.instance.primaryFocus?.unfocus(),
-                      decoration: _fieldDecoration(
-                        context,
-                        isDark: isDark,
-                        labelText: '标签筛选（空格分隔，最多 2 个）',
-                        hintText: '如：video / animated / original',
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        for (final preset in const [
-                          ('最新全部', ''),
-                          ('仅视频', 'video'),
-                          ('动图/动画', 'animated'),
-                          ('原创插画', 'original'),
-                        ])
-                          _ChannelCapsuleChip(
-                            label: preset.$1,
-                            selected: _danbooruEnabled &&
-                                _danbooruTags.text.trim() == preset.$2,
-                            onTap: () => setState(() {
-                              _danbooruEnabled = true;
-                              _danbooruTags.text = preset.$2;
-                            }),
-                          ),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-              _SourceCard(
-                code: 'Feed.',
-                title: 'Bluesky 画师订阅',
-                description: '填入画师 handle（逗号或空格分隔），同时支持图片与 HLS 视频帖。',
-                enabled: _blueskyHandles.text.trim().isNotEmpty,
-                onToggle: null,
-                child: TextField(
-                  controller: _blueskyHandles,
-                  onChanged: (_) => setState(() {}),
-                  onTapOutside: (_) =>
-                      FocusManager.instance.primaryFocus?.unfocus(),
-                  decoration: _fieldDecoration(
-                    context,
+              ListenableBuilder(
+                listenable: widget.store,
+                builder: (context, _) {
+                  final entries =
+                      widget.store.installedPlugins.toList(growable: false);
+                  return _ExtensionsSection(
                     isDark: isDark,
-                    labelText: '画师 handle 列表',
-                    hintText: '例如：artist.bsky.social',
-                  ),
-                ),
+                    customSources: _customSources,
+                    plugins: entries,
+                    pluginAddressController: _pluginAddress,
+                    pluginBusy: _pluginBusy,
+                    pluginError: _pluginError,
+                    onAddCustomSource: () => _openCustomSourceSheet(),
+                    onAddCustomPreset: (preset) =>
+                        _openCustomSourceSheet(preset: preset),
+                    onToggleCustomSource: _toggleCustomSource,
+                    onEditCustomSource: (source) =>
+                        _openCustomSourceSheet(editing: source),
+                    onDeleteCustomSource: _deleteCustomSource,
+                    onImportPluginFile: _importPluginFile,
+                    onProbePluginAddress: _probePluginAddress,
+                    onTogglePlugin: _togglePlugin,
+                    onRollbackPlugin: _rollbackPlugin,
+                    onUninstallPlugin: _uninstallPlugin,
+                  );
+                },
               ),
-              const SizedBox(height: 16),
-              _CustomSourcesSection(
-                sources: _customSources,
-                onAdd: () => _openCustomSourceSheet(),
-                onAddPreset: (preset) => _openCustomSourceSheet(preset: preset),
-                onToggle: _toggleCustomSource,
-                onEdit: (source) => _openCustomSourceSheet(editing: source),
-                onDelete: _deleteCustomSource,
-              ),
-              const SizedBox(height: 16),
-              _buildPluginSection(context),
               const SizedBox(height: 16),
               Tooltip(
-                message: '保存并刷新发现页',
+                message: '保存并刷新',
                 child: FilledButton(
                   onPressed: _save,
                   style: FilledButton.styleFrom(
@@ -825,7 +720,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
                     ),
                   ),
                   child: const Text(
-                    '保存并刷新发现页',
+                    '保存并刷新',
                     textAlign: TextAlign.center,
                   ),
                 ),
@@ -834,6 +729,194 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SourcesOverviewCard extends StatelessWidget {
+  const _SourcesOverviewCard({
+    required this.enabledCount,
+    required this.hasPixivSession,
+    required this.hasXSession,
+    required this.hasUnsavedChanges,
+  });
+
+  final int enabledCount;
+  final bool hasPixivSession;
+  final bool hasXSession;
+  final bool hasUnsavedChanges;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: channelCardColor(brightness),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: hasUnsavedChanges
+              ? channelAccent.withValues(alpha: isDark ? 0.45 : 0.55)
+              : channelCardBorder(brightness),
+          width: 0.75,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.24 : 0.07),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              'STATUS',
+              style: channelMono(
+                context,
+                size: 10.5,
+                fontWeight: FontWeight.w700,
+                color: HakoColors.accentText(brightness),
+              ),
+            ),
+            _StatusBadge(
+              label: '已启用 $enabledCount',
+              active: enabledCount > 0,
+            ),
+            _StatusBadge(
+              label: hasPixivSession ? 'Pixiv 已登录' : 'Pixiv 未登录',
+              active: hasPixivSession,
+            ),
+            _StatusBadge(
+              label: hasXSession ? 'X 已登录' : 'X 未登录',
+              active: hasXSession,
+            ),
+            if (hasUnsavedChanges)
+              const _StatusBadge(
+                label: '未保存',
+                active: true,
+                emphasized: true,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusBadge extends StatelessWidget {
+  const _StatusBadge({
+    required this.label,
+    required this.active,
+    this.emphasized = false,
+  });
+
+  final String label;
+  final bool active;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
+    final bg = emphasized
+        ? channelAccent
+        : active
+            ? channelAccent.withValues(alpha: isDark ? 0.18 : 0.12)
+            : theme.colorScheme.onSurface.withValues(
+                alpha: isDark ? 0.08 : 0.05,
+              );
+    final fg = emphasized
+        ? HakoColors.onAccent
+        : active
+            ? HakoColors.accentText(brightness)
+            : theme.colorScheme.onSurfaceVariant;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+        child: Text(
+          label,
+          style: theme.textTheme.labelSmall?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: fg,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SubgroupTitle extends StatelessWidget {
+  const _SubgroupTitle({
+    required this.label,
+    this.subtitle,
+    this.trailing,
+  });
+
+  final String label;
+  final String? subtitle;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final header = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: theme.colorScheme.onSurface,
+          ),
+        ),
+        if (subtitle != null) ...[
+          const SizedBox(height: 2),
+          Text(
+            subtitle!,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              height: 1.35,
+            ),
+          ),
+        ],
+      ],
+    );
+    final action = trailing;
+    if (action == null) return header;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+        if (box.maxWidth < 260 * scale) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              header,
+              const SizedBox(height: 8),
+              action,
+            ],
+          );
+        }
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(child: header),
+            const SizedBox(width: 8),
+            action,
+          ],
+        );
+      },
     );
   }
 }
@@ -859,6 +942,932 @@ InputDecoration _fieldDecoration(
   );
 }
 
+class _ExpandableRowHeader extends StatelessWidget {
+  const _ExpandableRowHeader({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.statusLabel,
+    this.statusActive = false,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final String? statusLabel;
+  final bool statusActive;
+  final bool expanded;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final brightness = theme.brightness;
+    final dark = brightness == Brightness.dark;
+    final accent = dark ? HakoColors.accentLight : HakoColors.accentTextOnLight;
+    final muted = theme.colorScheme.onSurfaceVariant;
+    return InkWell(
+      onTap: onTap,
+      splashFactory:
+          isCupertinoPlatform(context) ? NoSplash.splashFactory : null,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minHeight: HakoInteraction.minTapTarget,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: statusActive
+                      ? channelAccent.withValues(alpha: dark ? 0.16 : 0.11)
+                      : theme.colorScheme.onSurface
+                          .withValues(alpha: dark ? 0.075 : 0.04),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(
+                  icon,
+                  size: HakoInteraction.actionIcon,
+                  color: statusActive ? accent : muted,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: muted,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (statusLabel != null) ...[
+                const SizedBox(width: 8),
+                Text(
+                  statusLabel!,
+                  style: channelMono(
+                    context,
+                    size: 11,
+                    fontWeight: FontWeight.w600,
+                    color: statusActive
+                        ? HakoColors.accentText(brightness)
+                        : muted,
+                  ),
+                ),
+              ],
+              const SizedBox(width: 4),
+              Icon(
+                expanded
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                size: 20,
+                color: muted,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CreatorsSection extends StatelessWidget {
+  const _CreatorsSection({
+    required this.artists,
+    required this.inputController,
+    required this.xMirrorController,
+    required this.errorText,
+    required this.hasXSession,
+    required this.xChannelExpanded,
+    required this.onToggleXChannelExpanded,
+    required this.onInputChanged,
+    required this.onXMirrorChanged,
+    required this.onAdd,
+    required this.onToggle,
+    required this.onDelete,
+    required this.onLoginX,
+    required this.clearingSession,
+    required this.onClearXSession,
+  });
+
+  final List<FollowedArtist> artists;
+  final TextEditingController inputController;
+  final TextEditingController xMirrorController;
+  final String? errorText;
+  final bool hasXSession;
+  final bool xChannelExpanded;
+  final VoidCallback onToggleXChannelExpanded;
+  final VoidCallback onInputChanged;
+  final VoidCallback onXMirrorChanged;
+  final VoidCallback onAdd;
+  final void Function(String id, bool enabled) onToggle;
+  final void Function(String id) onDelete;
+  final VoidCallback onLoginX;
+  final SourceSessionSite? clearingSession;
+  final VoidCallback onClearXSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
+    final detected = parseArtistProfileUrl(inputController.text);
+    final hasMirror = xMirrorController.text.trim().isNotEmpty;
+    final xStatus = hasXSession
+        ? '已登录'
+        : hasMirror
+            ? '镜像'
+            : '未配置';
+
+    return SettingsCard(
+      code: 'Artists.',
+      title: '画师订阅',
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: TextField(
+                      controller: inputController,
+                      keyboardType: TextInputType.url,
+                      textInputAction: TextInputAction.done,
+                      onChanged: (_) => onInputChanged(),
+                      onSubmitted: (_) => onAdd(),
+                      onTapOutside: (_) =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      decoration: _fieldDecoration(
+                        context,
+                        isDark: isDark,
+                        labelText: '主页链接或 @handle',
+                        hintText: 'X / Pixiv / Bluesky / Booru',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: onAdd,
+                    child: const Text('关注'),
+                  ),
+                ],
+              ),
+              if (detected != null) ...[
+                const SizedBox(height: 8),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: channelAccent.withValues(
+                      alpha: isDark ? 0.18 : 0.12,
+                    ),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '已识别：${detected.displayBadge}',
+                    style: channelMono(
+                      context,
+                      size: 11,
+                      fontWeight: FontWeight.w600,
+                      color: HakoColors.accentText(brightness),
+                    ),
+                  ),
+                ),
+              ],
+              if (errorText != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                  errorText!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: HakoColors.dangerText(brightness),
+                  ),
+                ),
+              ],
+              if (artists.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                for (final artist in artists)
+                  Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? Colors.white.withValues(alpha: 0.04)
+                          : const Color(0xFFF3F5F6),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: channelCardBorder(brightness),
+                        width: 0.75,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                artist.displayBadge,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                artist.profileUrl,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: channelMono(context, size: 10.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch.adaptive(
+                          value: artist.enabled,
+                          activeTrackColor: channelAccent,
+                          onChanged: (v) => onToggle(artist.id, v),
+                        ),
+                        IconButton(
+                          tooltip: '取消关注',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Icons.delete_outline, size: 18),
+                          onPressed: () => onDelete(artist.id),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ],
+          ),
+        ),
+        const SettingsRowDivider(),
+        _ExpandableRowHeader(
+          icon: Icons.hub_outlined,
+          title: 'X 访问通道',
+          subtitle: '网页登录或镜像实例',
+          statusLabel: xStatus,
+          statusActive: hasXSession || hasMirror,
+          expanded: xChannelExpanded,
+          onTap: onToggleXChannelExpanded,
+        ),
+        if (xChannelExpanded)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: xMirrorController,
+                  keyboardType: TextInputType.url,
+                  onChanged: (_) => onXMirrorChanged(),
+                  onTapOutside: (_) =>
+                      FocusManager.instance.primaryFocus?.unfocus(),
+                  decoration: _fieldDecoration(
+                    context,
+                    isDark: isDark,
+                    labelText: '镜像域名（可选）',
+                    hintText: 'nitter.net 或 rsshub.app',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  children: [
+                    _ChannelCapsuleChip(
+                      label: hasXSession ? 'X 已登录' : '登录 X',
+                      selected: hasXSession,
+                      onTap: onLoginX,
+                    ),
+                    SettingsAction(
+                      danger: true,
+                      tooltip: '清除 X 会话',
+                      label: clearingSession == SourceSessionSite.x
+                          ? '清除中…'
+                          : '清除 X 会话',
+                      onPressed:
+                          clearingSession != null ? null : onClearXSession,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _PixivChannelsSection extends StatelessWidget {
+  const _PixivChannelsSection({
+    required this.hasSession,
+    required this.expanded,
+    required this.onToggleExpanded,
+    required this.followLatest,
+    required this.top,
+    required this.ranking,
+    required this.rankingR18,
+    required this.rankingMode,
+    required this.onToggleFollowLatest,
+    required this.onToggleTop,
+    required this.onToggleRanking,
+    required this.onToggleRankingR18,
+    required this.onRankingModeChanged,
+    required this.onEnableAll,
+    required this.onLogin,
+    required this.clearingSession,
+    required this.onClearSession,
+  });
+
+  final bool hasSession;
+  final bool expanded;
+  final VoidCallback onToggleExpanded;
+  final bool followLatest;
+  final bool top;
+  final bool ranking;
+  final bool rankingR18;
+  final PixivRankingMode rankingMode;
+  final ValueChanged<bool> onToggleFollowLatest;
+  final ValueChanged<bool> onToggleTop;
+  final ValueChanged<bool> onToggleRanking;
+  final ValueChanged<bool> onToggleRankingR18;
+  final ValueChanged<PixivRankingMode> onRankingModeChanged;
+  final VoidCallback onEnableAll;
+  final VoidCallback onLogin;
+  final SourceSessionSite? clearingSession;
+  final VoidCallback onClearSession;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final brightness = theme.brightness;
+    final dark = brightness == Brightness.dark;
+    final accent = dark ? HakoColors.accentLight : HakoColors.accentTextOnLight;
+    final muted = theme.colorScheme.onSurfaceVariant;
+    final enabledChannels = [followLatest, top, ranking].where((v) => v).length;
+
+    return SettingsCard(
+      code: 'Pixiv.',
+      title: '官方频道',
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 6, 14, 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: (hasSession
+                              ? channelAccent
+                              : theme.colorScheme.onSurface)
+                          .withValues(
+                        alpha: hasSession
+                            ? (dark ? 0.16 : 0.11)
+                            : (dark ? 0.075 : 0.04),
+                      ),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Icons.account_circle_outlined,
+                      size: HakoInteraction.actionIcon,
+                      color: hasSession ? accent : muted,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          hasSession ? '已登录' : '未登录',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          hasSession ? '可直接切换下方频道' : '登录后同步关注、推荐与榜单',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: muted,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  SettingsAction(
+                    label: hasSession ? '重新登录' : '登录 Pixiv',
+                    tooltip: '登录 Pixiv',
+                    selected: !hasSession,
+                    onPressed: clearingSession == null ? onLogin : null,
+                  ),
+                  // 即便本地凭据已清除，也要允许重试清理失败的网页会话。
+                  SettingsAction(
+                    danger: true,
+                    tooltip: '清除 Pixiv 会话',
+                    label: clearingSession == SourceSessionSite.pixiv
+                        ? '清除中…'
+                        : '清除会话',
+                    onPressed: clearingSession == null ? onClearSession : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (!hasSession) ...[
+          const SettingsRowDivider(),
+          _ExpandableRowHeader(
+            icon: Icons.tune_rounded,
+            title: '频道列表',
+            statusLabel: enabledChannels > 0 ? '已选 $enabledChannels/3' : '3 个频道',
+            statusActive: enabledChannels > 0,
+            expanded: expanded,
+            onTap: onToggleExpanded,
+          ),
+        ],
+        if (expanded) ...[
+          if (hasSession) ...[
+            const SettingsRowDivider(),
+            if (followLatest && top && ranking)
+              const SettingsReadout(
+                icon: Icons.done_all_rounded,
+                title: '常规频道已全开',
+                reading: '3/3',
+              )
+            else
+              SettingsRow(
+                icon: Icons.done_all_rounded,
+                title: '常规频道',
+                subtitle: '关注、推荐与榜单',
+                trailing: SettingsAction(
+                  label: '一键开启',
+                  tooltip: '一键开启全部 Pixiv 常规频道',
+                  onPressed: onEnableAll,
+                ),
+              ),
+          ],
+          const SettingsRowDivider(),
+          SettingsSwitchRow(
+            icon: Icons.person_outline,
+            title: '关注动态',
+            value: followLatest,
+            onChanged: onToggleFollowLatest,
+          ),
+          const SettingsRowDivider(),
+          SettingsSwitchRow(
+            icon: Icons.dashboard_outlined,
+            title: '首页推荐',
+            value: top,
+            onChanged: onToggleTop,
+          ),
+          const SettingsRowDivider(),
+          SettingsSwitchRow(
+            icon: Icons.leaderboard_outlined,
+            title: '排行榜',
+            value: ranking,
+            onChanged: onToggleRanking,
+          ),
+          if (ranking)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final mode in PixivRankingMode.values)
+                    _ChannelCapsuleChip(
+                      label: mode.label,
+                      selected: rankingMode == mode,
+                      onTap: () => onRankingModeChanged(mode),
+                    ),
+                  _ChannelCapsuleChip(
+                    label: rankingR18 ? '含 R-18 榜' : '仅全年龄榜',
+                    selected: rankingR18,
+                    onTap: () => onToggleRankingR18(!rankingR18),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _BuiltInSourcesSection extends StatelessWidget {
+  const _BuiltInSourcesSection({
+    required this.isDark,
+    required this.hanimeEnabled,
+    required this.sakugaEnabled,
+    required this.danbooruEnabled,
+    required this.sakugaTags,
+    required this.danbooruTags,
+    required this.blueskyHandles,
+    required this.blueskyExpanded,
+    required this.onToggleBlueskyExpanded,
+    required this.onToggleHanime,
+    required this.onToggleSakuga,
+    required this.onToggleDanbooru,
+    required this.onSakugaTagsChanged,
+    required this.onDanbooruTagsChanged,
+    required this.onBlueskyChanged,
+    required this.onSelectSakugaPreset,
+    required this.onSelectDanbooruPreset,
+  });
+
+  final bool isDark;
+  final bool hanimeEnabled;
+  final bool sakugaEnabled;
+  final bool danbooruEnabled;
+  final TextEditingController sakugaTags;
+  final TextEditingController danbooruTags;
+  final TextEditingController blueskyHandles;
+  final bool blueskyExpanded;
+  final VoidCallback onToggleBlueskyExpanded;
+  final ValueChanged<bool> onToggleHanime;
+  final ValueChanged<bool> onToggleSakuga;
+  final ValueChanged<bool> onToggleDanbooru;
+  final VoidCallback onSakugaTagsChanged;
+  final VoidCallback onDanbooruTagsChanged;
+  final VoidCallback onBlueskyChanged;
+  final ValueChanged<String> onSelectSakugaPreset;
+  final ValueChanged<String> onSelectDanbooruPreset;
+
+  @override
+  Widget build(BuildContext context) {
+    final showSakugaFilters =
+        sakugaEnabled || sakugaTags.text.trim().isNotEmpty;
+    final showDanbooruFilters =
+        danbooruEnabled || danbooruTags.text.trim().isNotEmpty;
+    final blueskyCount = blueskyHandles.text
+        .split(RegExp(r'[,，\s]+'))
+        .where((e) => e.trim().isNotEmpty)
+        .length;
+    final showBluesky = blueskyExpanded || blueskyCount > 0;
+
+    return SettingsCard(
+      code: 'Built-in.',
+      title: '免登录来源',
+      children: [
+        SettingsSwitchRow(
+          icon: Icons.play_circle_outline,
+          title: 'Hanime1 · 18+',
+          subtitle: '动画站，需切至「含 NSFW」',
+          value: hanimeEnabled,
+          onChanged: onToggleHanime,
+        ),
+        const SettingsRowDivider(),
+        SettingsSwitchRow(
+          icon: Icons.movie_filter_outlined,
+          title: 'Sakugabooru',
+          subtitle: '原画作画片段，仅在线播放',
+          value: sakugaEnabled,
+          onChanged: onToggleSakuga,
+        ),
+        if (showSakugaFilters)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: sakugaTags,
+                  onChanged: (_) => onSakugaTagsChanged(),
+                  onTapOutside: (_) =>
+                      FocusManager.instance.primaryFocus?.unfocus(),
+                  decoration: _fieldDecoration(
+                    context,
+                    isDark: isDark,
+                    labelText: '标签筛选（留空为最新）',
+                    hintText: 'effects / fighting / animated',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in const [
+                      ('全部', ''),
+                      ('特效', 'effects'),
+                      ('战斗', 'fighting'),
+                    ])
+                      _ChannelCapsuleChip(
+                        label: preset.$1,
+                        selected: sakugaEnabled &&
+                            sakugaTags.text.trim() == preset.$2,
+                        onTap: () => onSelectSakugaPreset(preset.$2),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        const SettingsRowDivider(),
+        SettingsSwitchRow(
+          icon: Icons.collections_outlined,
+          title: 'Danbooru',
+          subtitle: '插画与动图，匿名最多 2 个标签',
+          value: danbooruEnabled,
+          onChanged: onToggleDanbooru,
+        ),
+        if (showDanbooruFilters)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: danbooruTags,
+                  onChanged: (_) => onDanbooruTagsChanged(),
+                  onTapOutside: (_) =>
+                      FocusManager.instance.primaryFocus?.unfocus(),
+                  decoration: _fieldDecoration(
+                    context,
+                    isDark: isDark,
+                    labelText: '标签筛选（空格分隔，最多 2 个）',
+                    hintText: 'video / animated / original',
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in const [
+                      ('全部', ''),
+                      ('视频', 'video'),
+                      ('动图', 'animated'),
+                      ('原创', 'original'),
+                    ])
+                      _ChannelCapsuleChip(
+                        label: preset.$1,
+                        selected: danbooruEnabled &&
+                            danbooruTags.text.trim() == preset.$2,
+                        onTap: () => onSelectDanbooruPreset(preset.$2),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        const SettingsRowDivider(),
+        _ExpandableRowHeader(
+          icon: Icons.alternate_email_rounded,
+          title: 'Bluesky',
+          subtitle: '按 handle 批量订阅图文与视频',
+          statusLabel: blueskyCount > 0 ? '$blueskyCount 位' : '未配置',
+          statusActive: blueskyCount > 0,
+          expanded: showBluesky,
+          onTap: onToggleBlueskyExpanded,
+        ),
+        if (showBluesky)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
+            child: TextField(
+              controller: blueskyHandles,
+              onChanged: (_) => onBlueskyChanged(),
+              onTapOutside: (_) =>
+                  FocusManager.instance.primaryFocus?.unfocus(),
+              decoration: _fieldDecoration(
+                context,
+                isDark: isDark,
+                labelText: '画师 handle（逗号或空格分隔）',
+                hintText: 'artist.bsky.social',
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ExtensionsSection extends StatelessWidget {
+  const _ExtensionsSection({
+    required this.isDark,
+    required this.customSources,
+    required this.plugins,
+    required this.pluginAddressController,
+    required this.pluginBusy,
+    required this.pluginError,
+    required this.onAddCustomSource,
+    required this.onAddCustomPreset,
+    required this.onToggleCustomSource,
+    required this.onEditCustomSource,
+    required this.onDeleteCustomSource,
+    required this.onImportPluginFile,
+    required this.onProbePluginAddress,
+    required this.onTogglePlugin,
+    required this.onRollbackPlugin,
+    required this.onUninstallPlugin,
+  });
+
+  final bool isDark;
+  final List<CustomSourceConfig> customSources;
+  final List<InstalledSource> plugins;
+  final TextEditingController pluginAddressController;
+  final bool pluginBusy;
+  final String? pluginError;
+  final VoidCallback onAddCustomSource;
+  final ValueChanged<CustomSourcePreset> onAddCustomPreset;
+  final void Function(String id, bool enabled) onToggleCustomSource;
+  final ValueChanged<CustomSourceConfig> onEditCustomSource;
+  final ValueChanged<String> onDeleteCustomSource;
+  final VoidCallback onImportPluginFile;
+  final VoidCallback onProbePluginAddress;
+  final void Function(InstalledSource entry, bool enabled) onTogglePlugin;
+  final ValueChanged<InstalledSource> onRollbackPlugin;
+  final ValueChanged<InstalledSource> onUninstallPlugin;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SettingsCard(
+      code: 'Extensions.',
+      title: '自定义与插件',
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 4, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _SubgroupTitle(
+                label: '自定义 Booru',
+                subtitle: 'Moebooru · Danbooru · Gelbooru',
+                trailing: _ChannelCapsuleChip(
+                  label: '+ 添加',
+                  onTap: onAddCustomSource,
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (customSources.isEmpty) ...[
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final preset in customSourcePresets)
+                      _ChannelCapsuleChip(
+                        label: '+ ${preset.name}',
+                        onTap: () => onAddCustomPreset(preset),
+                      ),
+                  ],
+                ),
+              ] else ...[
+                for (var i = 0; i < customSources.length; i++) ...[
+                  if (i > 0) const SizedBox(height: 8),
+                  _CustomSourceTile(
+                    source: customSources[i],
+                    onToggle: (v) =>
+                        onToggleCustomSource(customSources[i].id, v),
+                    onEdit: () => onEditCustomSource(customSources[i]),
+                    onDelete: () => onDeleteCustomSource(customSources[i].id),
+                  ),
+                ],
+              ],
+            ],
+          ),
+        ),
+        const SettingsRowDivider(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _SubgroupTitle(
+                label: '来源插件',
+                subtitle: '导入 .hakosource 或输入网址探测',
+                trailing: _ChannelCapsuleChip(
+                  label: pluginBusy ? '处理中…' : '导入文件',
+                  onTap: () {
+                    if (!pluginBusy) onImportPluginFile();
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              LayoutBuilder(
+                builder: (context, box) {
+                  final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+                  final field = TextField(
+                    controller: pluginAddressController,
+                    enabled: !pluginBusy,
+                    keyboardType: TextInputType.url,
+                    onTapOutside: (_) =>
+                        FocusManager.instance.primaryFocus?.unfocus(),
+                    decoration: _fieldDecoration(
+                      context,
+                      isDark: isDark,
+                      labelText: '站点网址',
+                      hintText: 'https://danbooru.example',
+                    ),
+                    onSubmitted: (_) => onProbePluginAddress(),
+                  );
+                  final button = FilledButton.tonal(
+                    style: channelTonalButtonStyle(context).copyWith(
+                      padding: const WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                      ),
+                      shape: WidgetStatePropertyAll(
+                        RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                    ),
+                    onPressed: pluginBusy ? null : onProbePluginAddress,
+                    child: const Text('探测'),
+                  );
+                  if (box.maxWidth < 290 * scale) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        field,
+                        const SizedBox(height: 8),
+                        button,
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      Expanded(child: field),
+                      const SizedBox(width: 8),
+                      button,
+                    ],
+                  );
+                },
+              ),
+              if (pluginError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  pluginError!,
+                  style: TextStyle(
+                    color: HakoColors.dangerText(theme.brightness),
+                  ),
+                ),
+              ],
+              if (plugins.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                for (final entry in plugins)
+                  _PluginInstallRow(
+                    entry: entry,
+                    onToggle: (value) => onTogglePlugin(entry, value),
+                    onRollback: entry.previous == null
+                        ? null
+                        : () => onRollbackPlugin(entry),
+                    onUninstall: () => onUninstallPlugin(entry),
+                  ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _PluginInstallRow extends StatelessWidget {
   const _PluginInstallRow({
     required this.entry,
@@ -877,7 +1886,7 @@ class _PluginInstallRow extends StatelessWidget {
     final theme = Theme.of(context);
     final descriptor = entry.current.descriptor;
     return Padding(
-      padding: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.only(top: 8),
       child: DecoratedBox(
         decoration: BoxDecoration(
           color:
@@ -930,84 +1939,6 @@ class _PluginInstallRow extends StatelessWidget {
   }
 }
 
-class _CustomSourcesSection extends StatelessWidget {
-  const _CustomSourcesSection({
-    required this.sources,
-    required this.onAdd,
-    required this.onAddPreset,
-    required this.onToggle,
-    required this.onEdit,
-    required this.onDelete,
-  });
-
-  final List<CustomSourceConfig> sources;
-  final VoidCallback onAdd;
-  final ValueChanged<CustomSourcePreset> onAddPreset;
-  final void Function(String id, bool enabled) onToggle;
-  final ValueChanged<CustomSourceConfig> onEdit;
-  final ValueChanged<String> onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SettingsCard(
-      code: 'Custom.',
-      title: '自定义订阅源',
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              _ChannelCapsuleChip(
-                label: '+ 添加订阅源',
-                onTap: onAdd,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '支持手动接入 Moebooru / Danbooru / Gelbooru 协议站点，按默认标签或发现页筛查实时拉取。',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  height: 1.4,
-                ),
-              ),
-              const SizedBox(height: 12),
-              if (sources.isEmpty) ...[
-                Text(
-                  '快捷添加常用站点：',
-                  style: channelMono(context, size: 11),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    for (final preset in customSourcePresets)
-                      _ChannelCapsuleChip(
-                        label: '+ ${preset.name}',
-                        onTap: () => onAddPreset(preset),
-                      ),
-                  ],
-                ),
-              ] else ...[
-                for (var i = 0; i < sources.length; i++) ...[
-                  if (i > 0) const SizedBox(height: 10),
-                  _CustomSourceTile(
-                    source: sources[i],
-                    onToggle: (v) => onToggle(sources[i].id, v),
-                    onEdit: () => onEdit(sources[i]),
-                    onDelete: () => onDelete(sources[i].id),
-                  ),
-                ],
-              ],
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _CustomSourceTile extends StatelessWidget {
   const _CustomSourceTile({
     required this.source,
@@ -1024,7 +1955,8 @@ class _CustomSourceTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
     return Container(
       padding: const EdgeInsets.fromLTRB(12, 10, 10, 10),
       decoration: BoxDecoration(
@@ -1035,7 +1967,7 @@ class _CustomSourceTile extends StatelessWidget {
         border: Border.all(
           color: source.enabled
               ? channelAccent.withValues(alpha: 0.35)
-              : channelCardBorder(theme.brightness),
+              : channelCardBorder(brightness),
           width: 0.75,
         ),
       ),
@@ -1054,7 +1986,7 @@ class _CustomSourceTile extends StatelessWidget {
                         context,
                         size: 10,
                         fontWeight: FontWeight.w700,
-                        color: channelAccent,
+                        color: HakoColors.accentText(brightness),
                       ),
                     ),
                     const SizedBox(height: 2),
@@ -1192,7 +2124,8 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
+    final brightness = theme.brightness;
+    final isDark = brightness == Brightness.dark;
     final viewInsets = MediaQuery.viewInsetsOf(context);
     final bottomPadding = MediaQuery.paddingOf(context).bottom;
 
@@ -1200,10 +2133,10 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
       padding: EdgeInsets.only(bottom: viewInsets.bottom),
       child: Container(
         decoration: BoxDecoration(
-          color: channelCardColor(theme.brightness),
+          color: channelCardColor(brightness),
           borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
           border: Border.all(
-            color: channelCardBorder(theme.brightness),
+            color: channelCardBorder(brightness),
             width: 0.75,
           ),
         ),
@@ -1233,12 +2166,12 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
                     context,
                     size: 11,
                     fontWeight: FontWeight.w700,
-                    color: channelAccent,
+                    color: HakoColors.accentText(brightness),
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  _isEditing ? '编辑自定义订阅源' : '添加自定义订阅源',
+                  _isEditing ? '编辑自定义源' : '添加自定义源',
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w700,
                   ),
@@ -1316,8 +2249,8 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
                   decoration: _fieldDecoration(
                     context,
                     isDark: isDark,
-                    labelText: '默认标签（可选，支持空格分隔与 -tag 排除）',
-                    hintText: '如：original -sketch',
+                    labelText: '默认标签（可选，支持 -tag 排除）',
+                    hintText: 'original -sketch',
                   ),
                 ),
                 if (_errorText != null) ...[
@@ -1325,7 +2258,7 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
                   Text(
                     _errorText!,
                     style: theme.textTheme.bodySmall?.copyWith(
-                      color: channelDanger,
+                      color: HakoColors.dangerText(brightness),
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -1334,45 +2267,32 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
                 Row(
                   children: [
                     Expanded(
-                      child: GestureDetector(
-                        onTap: () => Navigator.of(context).pop(),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: isDark
-                                ? Colors.white.withValues(alpha: 0.06)
-                                : const Color(0xFFEEF1F3),
-                            borderRadius: BorderRadius.circular(12),
+                      child: OutlinedButton(
+                        style: channelSecondaryButtonStyle(context).copyWith(
+                          padding: const WidgetStatePropertyAll(
+                            EdgeInsets.symmetric(vertical: 12),
                           ),
-                          child: Text(
-                            '取消',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
+                          shape: WidgetStatePropertyAll(
+                            RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
                             ),
                           ),
                         ),
+                        onPressed: () => Navigator.of(context).pop(),
+                        child: const Text('取消'),
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
-                      child: GestureDetector(
-                        onTap: _submit,
-                        child: Container(
+                      child: FilledButton(
+                        style: FilledButton.styleFrom(
                           padding: const EdgeInsets.symmetric(vertical: 12),
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: channelAccent,
+                          shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: Text(
-                            _isEditing ? '保存修改' : '确认添加',
-                            style: const TextStyle(
-                              color: HakoColors.onAccent,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
                         ),
+                        onPressed: _submit,
+                        child: Text(_isEditing ? '保存' : '添加'),
                       ),
                     ),
                   ],
@@ -1410,418 +2330,4 @@ class _ChannelCapsuleChip extends StatelessWidget {
           onPressed: onTap,
         ),
       );
-}
-
-class _SourceCard extends StatelessWidget {
-  const _SourceCard({
-    required this.code,
-    required this.title,
-    required this.description,
-    required this.enabled,
-    required this.onToggle,
-    required this.child,
-  });
-
-  final String code;
-  final String title;
-  final String description;
-  final bool enabled;
-  final ValueChanged<bool>? onToggle;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          SettingsCard(
-            code: code,
-            title: onToggle == null ? title : '订阅源',
-            children: [
-              if (onToggle != null)
-                SettingsSwitchRow(
-                  icon: Icons.rss_feed,
-                  title: title,
-                  value: enabled,
-                  onChanged: onToggle,
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-                child: child,
-              ),
-            ],
-          ),
-          SettingsNote(description),
-        ],
-      );
-}
-
-class _PixivChannelsSection extends StatelessWidget {
-  const _PixivChannelsSection({
-    required this.hasSession,
-    required this.followLatest,
-    required this.top,
-    required this.ranking,
-    required this.rankingR18,
-    required this.rankingMode,
-    required this.onToggleFollowLatest,
-    required this.onToggleTop,
-    required this.onToggleRanking,
-    required this.onToggleRankingR18,
-    required this.onRankingModeChanged,
-    required this.onEnableAll,
-    required this.onLogin,
-    required this.clearingSession,
-    required this.onClearSession,
-  });
-
-  final bool hasSession;
-  final bool followLatest;
-  final bool top;
-  final bool ranking;
-  final bool rankingR18;
-  final PixivRankingMode rankingMode;
-  final ValueChanged<bool> onToggleFollowLatest;
-  final ValueChanged<bool> onToggleTop;
-  final ValueChanged<bool> onToggleRanking;
-  final ValueChanged<bool> onToggleRankingR18;
-  final ValueChanged<PixivRankingMode> onRankingModeChanged;
-  final VoidCallback onEnableAll;
-  final VoidCallback onLogin;
-  final SourceSessionSite? clearingSession;
-  final VoidCallback onClearSession;
-
-  @override
-  Widget build(BuildContext context) {
-    return SettingsCard(
-      code: 'Pixiv.',
-      title: 'Pixiv 发现频道',
-      children: [
-        SettingsRow(
-          icon: Icons.account_circle_outlined,
-          title: hasSession ? '已保存会话' : '未登录',
-          trailing: SettingsActionPair(
-            first: SettingsAction(
-              label: hasSession ? '重新登录 Pixiv' : '去网页登录 Pixiv',
-              tooltip: '登录 Pixiv',
-              onPressed: clearingSession == null ? onLogin : null,
-            ),
-            // 即便本地凭据已清除，也要允许重试清理失败的网页会话。
-            second: SettingsAction(
-              danger: true,
-              tooltip: '清除 Pixiv 会话',
-              label: clearingSession == SourceSessionSite.pixiv
-                  ? '正在清除 Pixiv 会话…'
-                  : '清除 Pixiv 会话',
-              onPressed: clearingSession == null ? onClearSession : null,
-            ),
-          ),
-        ),
-        if (hasSession) ...[
-          const SettingsRowDivider(),
-          if (followLatest && top && ranking)
-            const SettingsReadout(
-              icon: Icons.done_all_rounded,
-              title: '普通频道已全选',
-              reading: '3/3',
-            )
-          else
-            SettingsRow(
-              icon: Icons.done_all_rounded,
-              title: '普通频道',
-              subtitle: '关注动态、热门推荐与排行榜',
-              trailing: SettingsAction(
-                label: '一键开启',
-                tooltip: '一键开启全部 Pixiv 普通频道',
-                onPressed: onEnableAll,
-              ),
-            ),
-        ] else
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: SettingsNote('登录并同步后，以下频道才会加载。'),
-          ),
-        const SettingsRowDivider(),
-        SettingsSwitchRow(
-          icon: Icons.person_outline,
-          title: '已关注画师动态',
-          value: followLatest,
-          onChanged: onToggleFollowLatest,
-        ),
-        const SettingsRowDivider(),
-        SettingsSwitchRow(
-          icon: Icons.dashboard_outlined,
-          title: '首页热门 / 推荐',
-          value: top,
-          onChanged: onToggleTop,
-        ),
-        const SettingsRowDivider(),
-        SettingsSwitchRow(
-          icon: Icons.leaderboard_outlined,
-          title: '排行榜',
-          value: ranking,
-          onChanged: onToggleRanking,
-        ),
-        if (ranking)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final mode in PixivRankingMode.values)
-                  _ChannelCapsuleChip(
-                    label: mode.label,
-                    selected: rankingMode == mode,
-                    onTap: () => onRankingModeChanged(mode),
-                  ),
-                _ChannelCapsuleChip(
-                  label: rankingR18 ? '含 R-18 榜' : '仅全年龄榜',
-                  selected: rankingR18,
-                  onTap: () => onToggleRankingR18(!rankingR18),
-                ),
-              ],
-            ),
-          ),
-      ],
-    );
-  }
-}
-
-class _FollowedArtistsSection extends StatelessWidget {
-  const _FollowedArtistsSection({
-    required this.artists,
-    required this.inputController,
-    required this.xMirrorController,
-    required this.errorText,
-    required this.hasXSession,
-    required this.hasPixivSession,
-    required this.onInputChanged,
-    required this.onAdd,
-    required this.onToggle,
-    required this.onDelete,
-    required this.onLoginX,
-    required this.clearingSession,
-    required this.onClearXSession,
-  });
-
-  final List<FollowedArtist> artists;
-  final TextEditingController inputController;
-  final TextEditingController xMirrorController;
-  final String? errorText;
-  final bool hasXSession;
-  final bool hasPixivSession;
-  final VoidCallback onInputChanged;
-  final VoidCallback onAdd;
-  final void Function(String id, bool enabled) onToggle;
-  final void Function(String id) onDelete;
-  final VoidCallback onLoginX;
-  final SourceSessionSite? clearingSession;
-  final VoidCallback onClearXSession;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
-    final detected = parseArtistProfileUrl(inputController.text);
-
-    return _SourceCard(
-      code: 'Artists.',
-      title: '关注画师主页（粘贴链接自动订阅）',
-      description: '支持 X、Pixiv、Bluesky、Danbooru、Yande.re 和 Safebooru。',
-      enabled: artists.any((a) => a.enabled),
-      onToggle: null,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: inputController,
-                  keyboardType: TextInputType.url,
-                  textInputAction: TextInputAction.done,
-                  onChanged: (_) => onInputChanged(),
-                  onSubmitted: (_) => onAdd(),
-                  onTapOutside: (_) =>
-                      FocusManager.instance.primaryFocus?.unfocus(),
-                  decoration: _fieldDecoration(
-                    context,
-                    isDark: isDark,
-                    labelText: '粘贴作者主页链接或 @handle',
-                    hintText: '如：https://x.com/artist 或 pixiv.net/users/12345',
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton(
-                style: FilledButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: onAdd,
-                child: const Text('关注'),
-              ),
-            ],
-          ),
-          if (detected != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-              decoration: BoxDecoration(
-                color: channelAccent.withValues(alpha: isDark ? 0.18 : 0.12),
-                borderRadius: BorderRadius.circular(999),
-              ),
-              child: Text(
-                '已识别：${detected.displayBadge}',
-                style: channelMono(
-                  context,
-                  size: 11,
-                  fontWeight: FontWeight.w600,
-                  color: channelAccent,
-                ),
-              ),
-            ),
-          ],
-          if (errorText != null) ...[
-            const SizedBox(height: 6),
-            Text(
-              errorText!,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.error,
-              ),
-            ),
-          ],
-          if (artists.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            for (final artist in artists) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                decoration: BoxDecoration(
-                  color: isDark
-                      ? Colors.white.withValues(alpha: 0.04)
-                      : const Color(0xFFF3F5F6),
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(
-                    color: channelCardBorder(theme.brightness),
-                    width: 0.75,
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            artist.displayBadge,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            artist.profileUrl,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: channelMono(context, size: 10.5),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Switch.adaptive(
-                      value: artist.enabled,
-                      activeTrackColor: channelAccent,
-                      onChanged: (v) => onToggle(artist.id, v),
-                    ),
-                    IconButton(
-                      tooltip: '取消关注',
-                      visualDensity: VisualDensity.compact,
-                      icon: const Icon(Icons.delete_outline, size: 18),
-                      onPressed: () => onDelete(artist.id),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ],
-          const SizedBox(height: 8),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: isDark
-                  ? Colors.white.withValues(alpha: 0.03)
-                  : const Color(0xFFF6F7F8),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(
-                color: channelCardBorder(theme.brightness),
-                width: 0.75,
-              ),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'X / Pixiv 自动拉取通道',
-                  style: channelMono(
-                    context,
-                    size: 11,
-                    fontWeight: FontWeight.w700,
-                    color: channelAccent,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: xMirrorController,
-                  keyboardType: TextInputType.url,
-                  onTapOutside: (_) =>
-                      FocusManager.instance.primaryFocus?.unfocus(),
-                  decoration: _fieldDecoration(
-                    context,
-                    isDark: isDark,
-                    labelText: 'X 镜像实例（RSSHub / Nitter，可选）',
-                    hintText: '如：nitter.net 或 rsshub.app',
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 6,
-                  children: [
-                    _ChannelCapsuleChip(
-                      label: hasXSession ? 'X 登录态：已同步' : '去网页登录 X 同步会话',
-                      selected: hasXSession,
-                      onTap: onLoginX,
-                    ),
-                    SettingsAction(
-                      danger: true,
-                      tooltip: '清除 X 会话',
-                      label: clearingSession == SourceSessionSite.x
-                          ? '正在清除 X 会话…'
-                          : '清除 X 会话',
-                      onPressed:
-                          clearingSession != null ? null : onClearXSession,
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  hasPixivSession ? 'Pixiv：已保存会话' : 'Pixiv：未登录',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }

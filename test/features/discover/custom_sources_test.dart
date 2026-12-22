@@ -393,28 +393,28 @@ void main() {
     // 使用自适应 Switch。
     expect(find.byType(Switch), findsAtLeastNWidgets(2));
 
-    // 滚动到自定义订阅源区域并点击「+ 添加订阅源」。
+    // 滚动到自定义订阅源区域并点击「+ 添加」。
     await tester.scrollUntilVisible(
-      find.text('+ 添加订阅源'),
+      find.text('+ 添加'),
       200,
       scrollable: find.byType(Scrollable).first,
     );
-    await tester.ensureVisible(find.text('+ 添加订阅源'));
+    await tester.ensureVisible(find.text('+ 添加'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('+ 添加订阅源'));
+    await tester.tap(find.text('+ 添加'));
     await tester.pumpAndSettle();
 
     // 在弹窗中点击一键预设「Yande.re」，填写默认标签并确认添加。
-    expect(find.text('添加自定义订阅源'), findsOneWidget);
+    expect(find.text('添加自定义源'), findsOneWidget);
     await tester.tap(find.text('Yande.re'));
     await tester.pumpAndSettle();
 
     final tagField = find.widgetWithText(
       TextField,
-      '默认标签（可选，支持空格分隔与 -tag 排除）',
+      '默认标签（可选，支持 -tag 排除）',
     );
     await tester.enterText(tagField, 'original -sketch');
-    await tester.tap(find.text('确认添加'));
+    await tester.tap(find.text('添加'));
     await tester.pumpAndSettle();
 
     expect(store.prefs.customSources, hasLength(1));
@@ -438,12 +438,12 @@ void main() {
     // 点击编辑修改默认标签。
     await tester.tap(find.text('编辑'));
     await tester.pumpAndSettle();
-    expect(find.text('编辑自定义订阅源'), findsOneWidget);
+    expect(find.text('编辑自定义源'), findsOneWidget);
     await tester.enterText(
-      find.widgetWithText(TextField, '默认标签（可选，支持空格分隔与 -tag 排除）'),
+      find.widgetWithText(TextField, '默认标签（可选，支持 -tag 排除）'),
       'landscape',
     );
-    await tester.tap(find.text('保存修改'));
+    await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(store.prefs.customSources.single.tags, 'landscape');
     expect(find.text('默认标签：landscape'), findsOneWidget);
