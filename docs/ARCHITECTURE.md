@@ -99,7 +99,7 @@ flowchart LR
 
 ## 5. 本地存储与数据库模型
 
-V3 的发现与搜索共用在线图片收藏回执：新增、已有、回收站与恢复状态携带稳定记录 ID。详情和全屏共享忙碌与已收藏状态；在线收藏保存链接而非原图字节，列表也不会把原图当成后台缩略图。来源显示名称不用于解析权限、去重或登录。数据库依然为 v4，L1 通过回执接入归类。
+发现与搜索共用在线图片收藏回执：新增、已有、回收站与恢复状态携带稳定记录 ID。详情和全屏共享忙碌与已收藏状态；内置图源的在线收藏保存链接而非原图字节，列表也不会把原图当成后台缩略图。来源显示名称不用于解析权限、去重或登录。
 
 ### 5.1 存储目录分离
 - **`ApplicationSupportDirectory`**（配置与状态 JSON）：
@@ -138,6 +138,7 @@ V3 的发现与搜索共用在线图片收藏回执：新增、已有、回收�
 | `hako/backup_document` | `export` / `import` / `exportDiagnosticLog` | 使用 Storage Access Framework 选择文档：`export` / `import` 仅传应用私有 `saved_tmp/backup-picker-*/Hako.hakobak` 路径流式拷贝；`exportDiagnosticLog` 直接将 UTF-8 `ByteArray`（上限 256 KiB）写入所选文本文档 | 未注册（当前仅 Android 提供文件选择器入口） | 未注册（当前仅 Android 提供文件选择器入口） |
 | `hako/device_auth` | `isAvailable` / `authenticate` | 通过 `KeyguardManager.isDeviceSecure` 与 `KeyguardManager.createConfirmDeviceCredentialIntent` 调起系统设备凭据确认界面（不存明文 PIN） | 未注册（仅走应用内 PIN 验证） | 未注册（仅走应用内 PIN 验证） |
 | `hako/x_public_links` | `open` | 校验白名单正则（仅允许 `https://x.com/` 公开主页、`/media` 或列表页）后通过 `ACTION_VIEW` + `CATEGORY_BROWSABLE` 打开外部浏览器 | 相同正则校验后通过 `UIApplication.shared.open` 打开 | 未注册 |
+| `hako/player_controls` | `getBrightness` / `setBrightness` / `resetBrightness` / `getVolume` / `setVolume` | 读写 `window.attributes.screenBrightness`（退出恢复 `BRIGHTNESS_OVERRIDE_NONE`）及 `AudioManager.STREAM_MUSIC`（无系统音量弹窗） | 读写 `UIScreen.main.brightness`（退出恢复进入前亮度）；音量返回未实现由 Dart 层回退至 `player.setVolume` | 未注册；亮度静默忽略，音量回退至 `player.setVolume` |
 
 ### 平台差异关键约束
 1. **iOS 26+ 液态玻璃边界**：`PlatformVersion.isIOS26OrLater` 是唯一合法判断入口；禁用 `shouldUseNativeGlass`（它在 macOS 26+ 上也为 `true`，会导致在 macOS 上跑 `flutter test` 时误挂载原生平台视图）。

@@ -105,4 +105,4 @@ Hako 只维护 [sirimihiers/Hako](https://github.com/sirimihiers/Hako) 这一套
 - 有可用真机就验证并区分真机、合成数据和自动化结果。仅明确要求才制作交付包；只做真机测试时不上传、不发包。
 - 保留现版 A 的设计；错误提示用实际原因，无法确认时如实说明，不泄露私有地址或异常内容。
 - 安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要在公开 Issue 中粘贴凭据、Cookie、私有地址或真实日志。
-- 自动化与发布边界见 [docs/AUTOMATION.md](docs/AUTOMATION.md)：外部 Fork PR 只读无 Secrets；`v*` 为源码发布标签，`android-v*` 仅构建校验，正式发布需手动审批。
+- 自动化与发布边界见 [docs/AUTOMATION.md](docs/AUTOMATION.md)：外部 Fork PR 只读无 Secrets；`v*` 标签仅构建校验，正式发布需手动触发并审批。

@@ -62,17 +62,12 @@ flutter test
 
 另需在测试设备上分别检查 Pixiv/X 旧配置迁移、重启读取、单站清除、设备锁定时的错误提示，以及移动端任务切换器中的背景遮盖。仅使用隔离的测试账号，避免在日志或截图中保留凭据。Windows 需单独验证当前用户的 DPAPI 读取及下载目录回退。
 
-### 3.3 2026-12-12 复核结果
+### 3.3 `v1.0.0` 验证状态
 
-| 命令或检查 | 主工作区结果 |
-| --- | --- |
-| Hanime1 离线专项 | 48 项通过。核心测试入口位于 `test/features/discover/hanime_source_test.dart`、`test/features/discover/hanime_ui_test.dart`、`test/features/video/hanime_playback_test.dart` 和 `test/features/video/hanime_native_playback_test.dart`。 |
-| `flutter analyze --no-pub` | 无问题。 |
-| `git diff --check` | 通过。另行检查的相关未跟踪 Hanime 文件也没有空白问题。 |
-| `flutter test --no-pub` | 未完成。`test/shell/app_privacy_cover_test.dart` 的 Android 和 iOS 变体各失败 1 项，均在第 38 行发现应用进入 `inactive` 后仍能找到「测试输入」语义节点。随后在 `test/features/settings/settings_page_test.dart` 的「本地收藏库入口显示只读文件检查结果」长时间停滞，运行被中止。 |
-| `flutter devices` | 仅列出 macOS desktop 和 Chrome，当前没有可直接验收的 iPhone、Android 或 Windows 设备。 |
-
-真实来源与在线搜索、Pixiv/X 登录会话、Hanime1 实站、WebView 和原生播放、官方嵌入、Android APK 安装升级及 Windows 导出仍待设备或网络验证。较早的组件化全套测试与 iOS 模拟器结果见[组件化 M1 历史记录](UI_COMPONENT_M1.md)。设备与网络验收需按发布目标单独复核。
+- **宿主机自动化**：`flutter analyze --no-pub --fatal-infos` 0 告警、`flutter test --no-pub` 1,626 项全通过、`dart run tool/source_kit.dart test` 4/4 通过、`python3 tool/secret_scan.py --tree HEAD` 通过、`tool/*_test.py` 25/25 通过。
+- **Android 真机（MEIZU 20 Pro / 120Hz）**：已实机通过 `plugin_local_save_test.dart`、`video_playback_test.dart`、`video_save_test.dart`，并实测 120Hz 滑动、全屏视频手势/返回键与发现页刷新。
+- **iOS 构建**：已在 macOS + Xcode 27.3 通过 `flutter build ios --release --no-codesign --dart-define=HAKO_CHANNEL=release` 并产出 `Hako-1.0.0-ios-arm64-unsigned.ipa`（`1.0.0 (4)` / `arm64`）。
+- **未验证项**：iPhone 真机自签安装与 iOS 26 原生液态玻璃、Windows 桌面端打包运行、GitHub 托管 macOS runner 实跑。
 
 ## 4. Android 构建与 Release 分架构打包
 
@@ -113,11 +108,14 @@ make release-check  # 检查版本、更新日志、静态检查和全套测试
 
 ### 5.1 iOS
 - **包标识与定位**：`PRODUCT_BUNDLE_IDENTIFIER = dev.hako.app`，仅用于侧载或 TestFlight 自用，不上架 App Store。
-- **原生配置**：`ios/Runner/Info.plist` 已配置 `CFBundleDisplayName = Hako` 与 `NSPhotoLibraryAddUsageDescription`（相册保存权限）；原生通道实现在 `ios/Runner/AppDelegate.swift`（`hako/local_media_export`、`hako/network_proxy` 与 `hako/source_sessions`）。
+- **原生配置**：`ios/Runner/Info.plist` 已配置 `CFBundleDisplayName = Hako` 与 `NSPhotoLibraryAddUsageDescription`（相册保存权限）；原生通道实现在 `ios/Runner/AppDelegate.swift`（`hako/local_media_export`、`hako/network_proxy`、`hako/source_sessions`、`hako/x_public_links` 与 `hako/player_controls`）。
 - **`media_kit` Git 依赖说明**：因 pub.dev 发布版的 `media_kit` iOS 原生库包停留在 2023 年、尚未适配 Flutter 3.44+，`pubspec.yaml` 中暂时固定指向 `media-kit/media-kit` 主分支提交 `16ea5564266ae7e6a53df62c6cff4ba69e9288d9`，并通过 `dependency_overrides` 统一。待上游正式发布兼容新版后再换回 pub.dev 版本号。
-- 构建示例：
+- 构建与未签名 IPA 打包示例：
   ```sh
-  flutter build ios --release --no-codesign   # 本地编译检查；真机签名由 Xcode 管理
+  flutter build ios --release --no-codesign --dart-define=HAKO_CHANNEL=release
+  mkdir -p build/ios/unsigned_stage/Payload build/ios/ipa
+  cp -a build/ios/iphoneos/Runner.app build/ios/unsigned_stage/Payload/Runner.app
+  (cd build/ios/unsigned_stage && zip -qry ../ipa/Hako-1.0.0-ios-arm64-unsigned.ipa Payload)
   ```
 
 ### 5.2 Windows

@@ -9,7 +9,7 @@
 | **Hanime1（实验性）** | `HanimeFeedSource` | `hanime` / `hanimeBookmarks` | 默认关闭，公开 HTML，不同步会话 | 在线视频、按 ID 保存在线书签 | 页码与页内偏移，每批最多 8 条 |
 | **Sakugabooru** | `SakugabooruFeedSource` | `SourceId.sakugabooru` / `sakugabooru` | 免登录 | 图片 + MP4/WebM 视频 | 页码游标（`page=1, 2, ...`） |
 | **Danbooru** | `DanbooruFeedSource` | `SourceId.danbooru` / `danbooru` | 免登录（匿名查询最多 2 个 tag） | 图片 + MP4/WebM + Ugoira 视频变体 | 页码游标（`page=1, 2, ...`） |
-| **本地来源插件** | `PluginFeedSource` | `SourceId.custom` / `plugin:<插件 ID>:default:<频道>` | 公开 HTTPS，不复用登录态 | 图片原图、直链视频，逐作品检查保存条件（未发布） | 由模板或规则指定 |
+| **本地来源插件** | `PluginFeedSource` | `SourceId.custom` / `plugin:<插件 ID>:default:<频道>` | 公开 HTTPS，不复用登录态 | 图片原图、直链视频，逐作品检查保存条件 | 由模板或规则指定 |
 | **自定义 Booru** | `CustomBooruFeedSource` | `SourceId.custom` / `custom:<config.id>` | 免登录（支持 Moebooru / Danbooru / Gelbooru 三协议） | 图片 + 支持的视频后缀 | Moebooru/Danbooru 用 `page`；Gelbooru 用 `pid`（从 `0` 起） |
 | **Pixiv 关注动态** | `PixivFollowLatestFeedSource` | `SourceId.custom` / `pixiv:follow_latest` | 内置网页登录同步 `PHPSESSID` | 插画（`master1200`） | 页码游标（`p=1, 2, ...`） |
 | **Pixiv 热门推荐** | `PixivTopFeedSource` | `SourceId.custom` / `pixiv:top` | 内置网页登录同步 `PHPSESSID` | 插画 | 首页一页（无后续游标） |
@@ -28,6 +28,7 @@
   - `id` 返回所属 `SourceId`；
   - `key` 必须能唯一区分同 `SourceId` 下的多个频道/站点实例（如多 Pixiv 频道、多自定义 Booru、多画师），供 `FeedController` 隔离游标、错误状态与单频道条目；
   - `fetchPage({String? cursor})` 返回 `FeedPage(items, nextCursor)`；
+  - 发现页默认流中的 Danbooru、Sakugabooru、自定义 Booru、Booru/页码类本地插件及 Hanime1 非榜单最新流接入 `BooruRefreshPager`：首次加载与超过 3 分钟后从起始页抓最新，窗口内连续刷新自动轮转后续页码（空页或尾页回绕起始页）；若刷新后当前筛选 0 命中且仍有下一页，发现页协调器自动补拉最多 2 页。
   - 缺少必要配置（如无 API 凭据、未同步 Pixiv/X 登录态）时抛出 `FeedSourceException(message, notConfigured: true)`，由界面引导配置而非当网络故障报错。
 - 统一条目模型 `FeedItem`（`lib/features/discover/model/feed_item.dart`）：
   - `id` 遵循 `<来源>:<原始唯一标识>` 格式用于去重；

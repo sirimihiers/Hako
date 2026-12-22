@@ -1,6 +1,6 @@
 # 第三方依赖与素材说明
 
-本文件由项目在 `0.4.0-beta.1+3` 源码快照上根据 `pubspec.lock`、`ios/Podfile.lock`、`ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` 及本地依赖缓存中的 `LICENSE` 文件整理，仅用于记录源码依赖的许可线索。项目自身源码以 **GPL-3.0-only** 发布，见 [LICENSE](LICENSE)；第三方组件继续适用其各自许可证，不因本项目的 GPL 声明而改变。原生 APK 许可另见 [NATIVE_APK_LICENSES.md](NATIVE_APK_LICENSES.md)，当前待验证。
+本文件由项目在 `1.0.0+4` 源码快照上根据 `pubspec.lock`、`ios/Podfile.lock`、`ios/Runner.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved` 及本地依赖缓存中的 `LICENSE` 文件整理，仅用于记录源码依赖的许可线索。项目自身源码以 **GPL-3.0-only** 发布，见 [LICENSE](LICENSE)；第三方组件继续适用其各自许可证，不因本项目的 GPL 声明而改变。原生 APK 许可另见 [NATIVE_APK_LICENSES.md](NATIVE_APK_LICENSES.md)。
 
 > 本文件不是法律意见。公开发布二进制安装包前，必须按实际构建产物重新核对许可证文本、版权声明与源码提供义务。
 
