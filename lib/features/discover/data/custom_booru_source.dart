@@ -380,7 +380,8 @@ List<FeedItem> parseCustomMoebooruPosts(
   for (final raw in rawPosts) {
     if (raw is! Map<String, dynamic>) continue;
     final id = raw['id'];
-    final fileUrl = _normalizeUrl(raw['file_url']) ??
+    final rawFileUrl = _normalizeUrl(raw['file_url']);
+    final fileUrl = rawFileUrl ??
         _normalizeUrl(raw['jpeg_url']) ??
         _normalizeUrl(raw['sample_url']);
     if (id == null || fileUrl == null) continue;
@@ -421,6 +422,7 @@ List<FeedItem> parseCustomMoebooruPosts(
         kind: kind,
         rating: rating,
         hasExplicitAdultRating: rating == ContentRating.adult,
+        hasVerifiedOriginal: rawFileUrl != null && _booruDownloadAllowed(raw),
         mediaUrl: fileUrl,
         thumbnailUrl: thumbnailUrl,
         pageUrl: pageUrl,
@@ -457,7 +459,7 @@ List<FeedItem> parseCustomDanbooruPosts(
 
     final resolved = _resolveDanbooruMedia(raw);
     if (resolved == null) continue;
-    final (kind, mediaUrl, thumbUrl) = resolved;
+    final (kind, mediaUrl, thumbUrl, hasFileUrl) = resolved;
 
     final tags = _splitTags(raw['tag_string'] ?? raw['tags']);
     final pageUrl = 'https://$resolvedHost/posts/$id';
@@ -478,6 +480,7 @@ List<FeedItem> parseCustomDanbooruPosts(
         kind: kind,
         rating: rating,
         hasExplicitAdultRating: rating == ContentRating.adult,
+        hasVerifiedOriginal: hasFileUrl && _booruDownloadAllowed(raw),
         mediaUrl: mediaUrl,
         thumbnailUrl: thumbUrl,
         pageUrl: pageUrl,
@@ -555,6 +558,7 @@ List<FeedItem> parseCustomGelbooruPosts(
         kind: kind,
         rating: rating,
         hasExplicitAdultRating: rating == ContentRating.adult,
+        hasVerifiedOriginal: _booruDownloadAllowed(raw),
         mediaUrl: fileUrl,
         thumbnailUrl: thumbnailUrl,
         pageUrl: pageUrl,
@@ -578,40 +582,58 @@ List<FeedItem> parseCustomGelbooruPosts(
   return items;
 }
 
-(MediaKind, String, String?)? _resolveDanbooruMedia(Map<String, dynamic> raw) {
+(MediaKind, String, String?, bool)? _resolveDanbooruMedia(
+    Map<String, dynamic> raw) {
   final fileUrl = _normalizeUrl(raw['file_url']);
   final largeUrl = _normalizeUrl(raw['large_file_url']);
   final previewUrl = _normalizeUrl(raw['preview_file_url']);
   final ext = (raw['file_ext']?.toString() ?? '').toLowerCase();
 
   if (_videoExts.contains(ext) && fileUrl != null) {
-    return (MediaKind.video, fileUrl, previewUrl ?? largeUrl);
+    return (MediaKind.video, fileUrl, previewUrl ?? largeUrl, true);
   }
 
   if (ext == 'zip') {
     final variantVideo = _findVideoVariant(raw['media_asset']);
     if (variantVideo != null) {
-      return (MediaKind.video, variantVideo, previewUrl ?? largeUrl);
+      return (MediaKind.video, variantVideo, previewUrl ?? largeUrl, true);
     }
     return null;
   }
 
   final imageUrl = fileUrl ?? largeUrl;
   if (_imageExts.contains(ext) && imageUrl != null) {
-    return (MediaKind.image, imageUrl, largeUrl ?? previewUrl ?? imageUrl);
+    return (
+      MediaKind.image,
+      imageUrl,
+      largeUrl ?? previewUrl ?? imageUrl,
+      fileUrl != null,
+    );
   }
 
   if (imageUrl != null) {
     final path = Uri.tryParse(imageUrl)?.path.toLowerCase() ?? '';
     if (_videoExts.any((e) => path.endsWith('.$e'))) {
-      return (MediaKind.video, imageUrl, previewUrl);
+      return (MediaKind.video, imageUrl, previewUrl, fileUrl != null);
     }
     if (_imageExts.any((e) => path.endsWith('.$e'))) {
-      return (MediaKind.image, imageUrl, largeUrl ?? previewUrl ?? imageUrl);
+      return (
+        MediaKind.image,
+        imageUrl,
+        largeUrl ?? previewUrl ?? imageUrl,
+        fileUrl != null,
+      );
     }
   }
   return null;
 }
+
+bool _booruDownloadAllowed(Map<String, dynamic> raw) =>
+    raw['is_banned'] != true &&
+    raw['is_deleted'] != true &&
+    raw['is_flagged'] != true &&
+    raw['downloadable'] != false &&
+    raw['can_download'] != false;
 
 String? _findVideoVariant(Object? mediaAsset) {
   if (mediaAsset is! Map<String, dynamic>) return null;

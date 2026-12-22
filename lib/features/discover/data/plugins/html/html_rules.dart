@@ -49,18 +49,67 @@ Object? _select(Node node, String expression, {bool many = false}) {
   return nodes.isEmpty ? null : pick(nodes.first);
 }
 
-PluginRow _mapping(Node node, Map<String, String> fields) => PluginRow({
-      for (final field in fields.entries)
-        field.key: _select(node, field.value,
-            many: field.key == 'images' || field.key == 'tags'),
-    }, downloadLinks: [
+Object? _htmlTags(List<String> values, Set<String> blockedEvidence) {
+  if (values.isEmpty) return null;
+  final result = <String>[];
+  final seen = <String>{};
+  var invalid = false;
+  for (final value in values) {
+    final parsed = parsePluginTags(value);
+    blockedEvidence.addAll(parsed.blockedEvidence);
+    if (parsed.tags == null) {
+      invalid = true;
+      continue;
+    }
+    if (value.contains(',')) {
+      for (final tag in parsed.tags!) {
+        if (seen.add(tag)) result.add(tag);
+      }
+      continue;
+    }
+    final whole = pluginText(value, max: 120);
+    if (whole == null) {
+      invalid = true;
+      continue;
+    }
+    // 普通单节点多词 HTML 标签保留完整整词，确保多词个人屏蔽词仍可命中；
+    // 命中永久黑名单时保留拆分结果与永久证据。
+    final items = parsed.blockedEvidence.isNotEmpty ? parsed.tags! : [whole];
+    for (final tag in items) {
+      if (seen.add(tag)) result.add(tag);
+    }
+  }
+  return invalid || result.isEmpty || result.length > 256
+      ? null
+      : List.unmodifiable(result);
+}
+
+PluginRow _mapping(Node node, Map<String, String> fields) {
+  final blockedEvidence = <String>{};
+  final values = <String, Object?>{};
+  for (final field in fields.entries) {
+    final selected = _select(
+      node,
+      field.value,
+      many: field.key == 'images' || field.key == 'tags',
+    );
+    values[field.key] = field.key == 'tags' && selected is List<String>
+        ? _htmlTags(selected, blockedEvidence)
+        : selected;
+  }
+  return PluginRow(
+    values,
+    downloadLinks: [
       for (final link in switch (node) {
         Element row => row.querySelectorAll('a[download][href]'),
         Document page => page.querySelectorAll('a[download][href]'),
         _ => const <Element>[],
       })
         link.attributes['href'],
-    ]);
+    ],
+    blockedTagEvidence: List.unmodifiable(blockedEvidence),
+  );
+}
 
 RuleResult parseHtmlRules(SourceRules rules, PluginResponse response) {
   final dom = parsePluginDocument(response);

@@ -490,4 +490,83 @@ void main() {
       );
     }
   });
+
+  test('Moebooru 与 Danbooru 缺少 file_url 或站方禁下时标为未确认原图', () {
+    const moeConfig = CustomSourceConfig(
+      id: 'moe',
+      name: 'Moe',
+      type: CustomSourceType.moebooru,
+      host: 'moe.example',
+    );
+    final moeItems = parseCustomMoebooruPosts(
+      [
+        {
+          'id': 1,
+          'file_url': 'https://moe.example/1.png',
+          'sample_url': 'https://moe.example/1-sample.jpg',
+          'rating': 's',
+          'tags': 'sky',
+        },
+        {
+          'id': 2,
+          'jpeg_url': 'https://moe.example/2.jpg',
+          'sample_url': 'https://moe.example/2-sample.jpg',
+          'rating': 's',
+          'tags': 'sky',
+        },
+        {
+          'id': 3,
+          'sample_url': 'https://moe.example/3-sample.jpg',
+          'rating': 's',
+          'tags': 'sky',
+        },
+        {
+          'id': 4,
+          'file_url': 'https://moe.example/4.png',
+          'is_banned': true,
+          'rating': 's',
+          'tags': 'sky',
+        },
+      ],
+      config: moeConfig,
+    );
+    expect(moeItems.map((i) => i.hasVerifiedOriginal),
+        [true, false, false, false]);
+
+    const danConfig = CustomSourceConfig(
+      id: 'dan',
+      name: 'Dan',
+      type: CustomSourceType.danbooru,
+      host: 'dan.example',
+    );
+    final danItems = parseCustomDanbooruPosts(
+      [
+        {
+          'id': 10,
+          'file_ext': 'png',
+          'file_url': 'https://dan.example/10.png',
+          'large_file_url': 'https://dan.example/10-large.jpg',
+          'rating': 'g',
+          'tag_string': 'sky',
+        },
+        {
+          'id': 11,
+          'file_ext': 'jpg',
+          'large_file_url': 'https://dan.example/11-large.jpg',
+          'rating': 'g',
+          'tag_string': 'sky',
+        },
+        {
+          'id': 12,
+          'file_ext': 'png',
+          'file_url': 'https://dan.example/12.png',
+          'downloadable': false,
+          'rating': 'g',
+          'tag_string': 'sky',
+        },
+      ],
+      config: danConfig,
+    );
+    expect(danItems.map((i) => i.hasVerifiedOriginal), [true, false, false]);
+  });
 }

@@ -471,7 +471,8 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
   void didUpdateWidget(covariant FeedDetailGalleryPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.item.id != widget.item.id ||
-        oldWidget.item.mediaUrl != widget.item.mediaUrl) {
+        oldWidget.item.mediaUrl != widget.item.mediaUrl ||
+        !identical(oldWidget.item.pluginAccess, widget.item.pluginAccess)) {
       _pages = null;
       _providers = null;
       _currentPage = 0;
@@ -492,6 +493,7 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
         mounted &&
         widget.item.id == item.id &&
         widget.item.mediaUrl == item.mediaUrl &&
+        identical(widget.item.pluginAccess, item.pluginAccess) &&
         (widget.stillNeeded?.call() ?? true);
     if (!allowed()) return;
     _startedResolve = true;
@@ -587,7 +589,7 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
       );
     }
     return ProgressiveFeedImage(
-      key: ValueKey((widget.item.id, index)),
+      key: ValueKey((widget.item.id, widget.item.pluginAccess, index)),
       image: provider,
       placeholder: fallback == provider ? null : fallback,
       aspectRatio: widget.item.aspectRatio,
@@ -635,7 +637,11 @@ class _FeedDetailGalleryPreviewState extends State<FeedDetailGalleryPreview> {
               fit: StackFit.expand,
               children: [
                 PageView.builder(
-                  key: ValueKey((widget.item.id, widget.item.mediaUrl)),
+                  key: ValueKey((
+                    widget.item.id,
+                    widget.item.mediaUrl,
+                    widget.item.pluginAccess,
+                  )),
                   controller: _pageController,
                   itemCount: pages.length,
                   onPageChanged: (index) {

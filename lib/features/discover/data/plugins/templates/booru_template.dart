@@ -66,13 +66,32 @@ RuleResult parseBooruPlugin(
     }
     final fieldsValid =
         tagFields.isNotEmpty && tagFields.every((value) => value is String);
-    final tags = fieldsValid
-        ? pluginTags(tagFields.join(' '), whitespaceSeparated: true)
+    final parsedTags = fieldsValid
+        ? parsePluginTags(tagFields.join(' '), whitespaceSeparated: true)
         : null;
+    final blockedTagEvidence = <String>{
+      ...?parsedTags?.blockedEvidence,
+      if (!fieldsValid) ...[
+        if (tagFields.any((value) => value is String))
+          ...parsePluginTags(
+            tagFields.whereType<String>().join(' '),
+            whitespaceSeparated: true,
+          ).blockedEvidence,
+        for (final value in tagFields)
+          if (value is! String)
+            ...parsePluginTags(value, whitespaceSeparated: true)
+                .blockedEvidence,
+      ],
+    };
+    final downloadAllowed = object['is_banned'] != true &&
+        object['is_deleted'] != true &&
+        object['is_flagged'] != true &&
+        object['downloadable'] != false &&
+        object['can_download'] != false;
     rows.add(PluginRow(
       {
         'id': id,
-        'tags': tags,
+        'tags': parsedTags?.tags,
         'rating': object['rating'],
         if (parsed != null) ...{
           'media': parsed.mediaUrl,
@@ -89,13 +108,10 @@ RuleResult parseBooruPlugin(
         },
       },
       trustedBooruRating: rating == null ? null : parsed?.rating,
+      hasVerifiedOriginal: parsed?.hasVerifiedOriginal ?? false,
+      blockedTagEvidence: List.unmodifiable(blockedTagEvidence),
       downloadLinks: [
-        if (object['is_banned'] != true &&
-            object['is_deleted'] != true &&
-            object['is_flagged'] != true &&
-            object['downloadable'] != false &&
-            object['can_download'] != false)
-          object['file_url'],
+        if (downloadAllowed) object['file_url'],
       ],
     ));
   }

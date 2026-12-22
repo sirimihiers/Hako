@@ -8,14 +8,25 @@ import '../manifest/source_manifest.dart';
 /// The renderer receives only on-device media handles, never a raw remote
 /// resource URL which could bypass the plugin transport after a redirect.
 final class PluginRow {
-  PluginRow(Map<String, Object?> values,
-      {this.trustedBooruRating, this.downloadLinks = const []})
-      : values = Map.unmodifiable(values);
+  PluginRow(
+    Map<String, Object?> values, {
+    this.trustedBooruRating,
+    this.downloadLinks = const [],
+    this.hasVerifiedOriginal = true,
+    this.blockedTagEvidence = const [],
+  }) : values = Map.unmodifiable(values);
   final Map<String, Object?> values;
   final ContentRating? trustedBooruRating;
 
   /// Original file links published by this work, independent of rule mappings.
   final List<Object?> downloadLinks;
+
+  /// Whether the adapter confirmed the primary media URL is a verified original
+  /// rather than a sample/preview fallback or marked non-downloadable.
+  final bool hasVerifiedOriginal;
+
+  /// Permanent blacklist evidence preserved even when raw tags are incomplete.
+  final List<String> blockedTagEvidence;
 }
 
 final class RuleResult {
@@ -35,44 +46,150 @@ String? pluginText(Object? raw, {int max = 256}) {
       : value;
 }
 
-List<String>? pluginTags(Object? value, {bool whitespaceSeparated = false}) {
+typedef ParsedPluginTags = ({
+  List<String>? tags,
+  List<String> blockedEvidence,
+});
+
+List<String>? pluginTags(Object? value, {bool whitespaceSeparated = false}) =>
+    parsePluginTags(value, whitespaceSeparated: whitespaceSeparated).tags;
+
+ParsedPluginTags parsePluginTags(
+  Object? value, {
+  bool whitespaceSeparated = false,
+}) {
+  final blocked = <String>{};
+  void collectToken(String token) {
+    if (ContentRules.isBlockedTag(token)) {
+      final canonical = ContentRules.normalizeBlockTag(token);
+      blocked.add(canonical.isNotEmpty ? canonical : token);
+    }
+  }
+
+  void collectRawText(String raw) {
+    final cleaned = raw.replaceAll(_unsafeField, ' ').trim();
+    if (cleaned.isEmpty) return;
+    if (ContentRules.isBlockedTag(cleaned)) {
+      collectToken(cleaned);
+    }
+    final tokens = cleaned.split(RegExp(r'[\s,]+'));
+    for (final token in tokens) {
+      if (token.isNotEmpty) collectToken(token);
+    }
+    if (tokens.length > 1) {
+      blocked.addAll(_blockedPhrases(tokens));
+    }
+  }
+
+  void collectList(List<Object?> pieces) {
+    for (final raw in pieces) {
+      if (raw is String) {
+        collectRawText(raw);
+      }
+    }
+  }
+
   if (value is List) {
-    return _normalizePluginTagList(value);
+    final normalized = _normalizePluginTagList(value);
+    if (normalized != null) {
+      for (final tag in normalized) {
+        collectToken(tag);
+      }
+    } else {
+      collectList(value);
+    }
+    return (
+      tags: normalized,
+      blockedEvidence: List.unmodifiable(blocked),
+    );
   }
-  if (value is! String) return null;
+  if (value is! String) return (tags: null, blockedEvidence: const []);
   final trimmed = value.trim();
-  if (trimmed.isEmpty) return null;
+  if (trimmed.isEmpty) return (tags: null, blockedEvidence: const []);
   if (whitespaceSeparated) {
-    return _normalizePluginTagList(trimmed.split(RegExp(r'\s+')));
+    final pieces = trimmed.split(RegExp(r'\s+'));
+    final normalized = _normalizePluginTagList(pieces);
+    if (normalized != null) {
+      for (final tag in normalized) {
+        collectToken(tag);
+      }
+    } else {
+      collectList(pieces);
+    }
+    return (
+      tags: normalized,
+      blockedEvidence: List.unmodifiable(blocked),
+    );
   }
+
   if (trimmed.contains(',')) {
     final groups = trimmed.split(',');
-    if (groups.length > 256) return null;
+    var invalid = groups.length > 256;
     final result = <String>[];
     final seen = <String>{};
     for (final group in groups) {
       final text = pluginText(group, max: 120);
-      if (text == null) return null;
-      if (!ContentRules.isBlockedTag(text) && text.contains(RegExp(r'\s'))) {
+      if (text == null) {
+        collectRawText(group);
+        invalid = true;
+        continue;
+      }
+      if (ContentRules.isBlockedTag(text)) {
+        collectToken(text);
+      } else if (text.contains(RegExp(r'\s'))) {
         final tokens = text.split(RegExp(r'\s+'));
-        if (tokens.any(ContentRules.isBlockedTag) ||
-            _containsBlockedPhrase(tokens)) {
-          return null;
+        final matchedTokens = tokens.where(ContentRules.isBlockedTag).toList();
+        final matchedPhrases = _blockedPhrases(tokens);
+        if (matchedTokens.isNotEmpty || matchedPhrases.isNotEmpty) {
+          for (final token in matchedTokens) {
+            collectToken(token);
+          }
+          blocked.addAll(matchedPhrases);
+          invalid = true;
+          continue;
         }
       }
       if (seen.add(text)) result.add(text);
     }
-    return List.unmodifiable(result);
+    return (
+      tags: invalid || result.isEmpty ? null : List.unmodifiable(result),
+      blockedEvidence: List.unmodifiable(blocked),
+    );
   }
   final pieces = trimmed.split(RegExp(r'\s+'));
   if (pieces.length > 1 && ContentRules.isBlockedTag(trimmed)) {
+    collectToken(trimmed);
     final whole = pluginText(trimmed, max: 120);
-    return whole == null ? null : List.unmodifiable([whole]);
+    return (
+      tags: whole == null ? null : List.unmodifiable([whole]),
+      blockedEvidence: List.unmodifiable(blocked),
+    );
   }
-  if (pieces.length > 1 && _containsBlockedPhrase(pieces)) {
-    return null;
+  if (pieces.length > 1) {
+    final matchedPhrases = _blockedPhrases(pieces);
+    if (matchedPhrases.isNotEmpty) {
+      for (final piece in pieces) {
+        collectToken(piece);
+      }
+      blocked.addAll(matchedPhrases);
+      return (
+        tags: null,
+        blockedEvidence: List.unmodifiable(blocked),
+      );
+    }
   }
-  return _normalizePluginTagList(pieces);
+  final normalized = _normalizePluginTagList(pieces);
+  if (normalized != null) {
+    for (final tag in normalized) {
+      collectToken(tag);
+    }
+  } else {
+    collectList(pieces);
+  }
+  return (
+    tags: normalized,
+    blockedEvidence: List.unmodifiable(blocked),
+  );
 }
 
 List<String>? _normalizePluginTagList(List<Object?> pieces) {
@@ -87,10 +204,11 @@ List<String>? _normalizePluginTagList(List<Object?> pieces) {
   return List.unmodifiable(result);
 }
 
-bool _containsBlockedPhrase(List<String> tokens) {
+List<String> _blockedPhrases(List<String> tokens) {
   final normalized = [
     for (final token in tokens) ContentRules.normalizeBlockTag(token),
   ];
+  final matches = <String>[];
   for (final blocked in ContentRules.blockedTags) {
     final phrase = blocked.split(' ');
     if (phrase.length < 2 || phrase.length > normalized.length) continue;
@@ -102,10 +220,13 @@ bool _containsBlockedPhrase(List<String> tokens) {
           break;
         }
       }
-      if (matched) return true;
+      if (matched) {
+        matches.add(blocked);
+        break;
+      }
     }
   }
-  return false;
+  return matches;
 }
 
 ContentRating? pluginRating(Object? raw) =>

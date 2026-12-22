@@ -15,14 +15,17 @@ import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/feed_controller.dart';
 import 'package:hako/features/discover/feed_item_access_guard.dart';
+import 'package:hako/features/discover/image_saver.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/discover/original_request_queue.dart';
 import 'package:hako/features/discover/save_image_action.dart';
 import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/saved/data/browse_history_store.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
+import 'package:hako/features/discover/data/plugins/plugin_image_provider.dart';
 import 'package:hako/features/video/inline_video_preview.dart';
 import 'package:hako/features/video/online_video.dart';
+import 'package:hako/features/video/video_player_page.dart';
 import 'package:hako/design_system/primitives/hako_panel.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -689,6 +692,288 @@ void main() {
     await tester.runAsync(db.close);
     folder.deleteSync(recursive: true);
   });
+
+  testWidgets('插件视频详情不挂载直连 InlineVideoPreview 且保留插件封面句柄与提示', (tester) async {
+    final fixture = PluginFixture();
+    addTearDown(fixture.store.dispose);
+    final videoItem = (await tester.runAsync(() => fixture.install('video')))!;
+    final controller = await _loadedController(videoItem);
+    addTearDown(controller.dispose);
+    final actions = _actionsFor(controller, sourcesStore: fixture.store);
+    final context = await _hostContext(tester);
+
+    final session = actions.buildDetail(context, videoItem);
+    expect(session, isNotNull);
+    final detail = session!.detail;
+
+    expect(detail.isVideo, isTrue);
+    expect(detail.previewIsPlayer, isFalse);
+    expect(detail.preview, isA<Image>());
+    expect(
+      (detail.preview! as Image).image,
+      isA<PluginImageProvider>(),
+    );
+    expect(detail.onPlayVideo, isNull);
+    expect(detail.footerHint, pluginVideoDirectPlayBlockedMessage);
+    expect(find.byType(InlineVideoPreview), findsNothing);
+    session.release();
+  });
+
+  testWidgets('exportToLocal 拒绝导出未确认原图或禁下的预览图', (tester) async {
+    final unverified = FeedItem(
+      id: 'custom:booru:99',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl: 'https://booru.example.test/sample.jpg',
+      thumbnailUrl: 'https://booru.example.test/sample.jpg',
+      pageUrl: 'https://booru.example.test/post/show/99',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+      hasVerifiedOriginal: false,
+    );
+    final controller = await _loadedController(unverified);
+    addTearDown(controller.dispose);
+    var exportCalls = 0;
+    final actions = _actionsFor(
+      controller,
+      onExportToLocal: (_) async {
+        exportCalls++;
+        return 'exported';
+      },
+    );
+    final msg = await actions.exportToLocal(unverified, () => true);
+    expect(msg, unverifiedOriginalImageMessage);
+    expect(exportCalls, 0);
+  });
+
+  testWidgets('详情打开后另一频道回传同 ID 禁下记录时，旧详情的导出与收藏复核均失效', (tester) async {
+    final allowed = FeedItem(
+      id: 'danbooru:505',
+      source: SourceId.danbooru,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      hasVerifiedOriginal: true,
+      mediaUrl: 'https://cdn.donmai.us/original/505.png',
+      pageUrl: 'https://danbooru.donmai.us/posts/505',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final forbidden = FeedItem(
+      id: 'danbooru:505',
+      source: SourceId.danbooru,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      hasVerifiedOriginal: false,
+      mediaUrl: 'https://cdn.donmai.us/sample/505.jpg',
+      pageUrl: 'https://danbooru.donmai.us/posts/505',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final chA = _PagedFixtureSource('chA', [allowed]);
+    final chB = _PagedFixtureSource('chB', const [], nextPage: [forbidden]);
+    final controller = FeedController(sources: [chA, chB]);
+    addTearDown(controller.dispose);
+    await controller.refresh();
+
+    var exportCalls = 0;
+    final actions = _actionsFor(
+      controller,
+      onExportToLocal: (_) async {
+        exportCalls++;
+        return 'exported';
+      },
+    );
+    final context = await _hostContext(tester);
+    final session = actions.buildDetail(context, allowed)!;
+    addTearDown(session.release);
+    final saveAction = session.detail.customActionsWidget! as SaveImageAction;
+
+    // 打开详情时尚允许下载；随后另一频道分页回传同 ID 禁下记录。
+    await controller.loadMore();
+    expect(controller.items.single.hasVerifiedOriginal, isFalse);
+
+    // 1. 详情内导出入口（仍持有旧 item 引用）复核后拒绝导出。
+    final exportMessage = await saveAction.onExportToLocal();
+    expect(exportMessage, unverifiedOriginalImageMessage);
+    expect(exportCalls, 0);
+
+    // 2. 直接经 actions.exportToLocal 传旧 item 同样拒绝导出。
+    final directMessage = await actions.exportToLocal(allowed, () => true);
+    expect(directMessage, unverifiedOriginalImageMessage);
+    expect(exportCalls, 0);
+
+    // 3. 已打开详情关联的收藏句柄同步撤销保存访问。
+    expect(session.bookmark!.canAccess(), isFalse);
+  });
+
+  testWidgets('视频详情进入播放器时动态传递 canDownload，撤权后隐藏下载但保留播放', (tester) async {
+    final allowed = FeedItem(
+      id: 'danbooru:606',
+      source: SourceId.danbooru,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      hasVerifiedOriginal: true,
+      mediaUrl: 'https://cdn.donmai.us/original/606.mp4',
+      pageUrl: 'https://danbooru.donmai.us/posts/606',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final forbidden = FeedItem(
+      id: 'danbooru:606',
+      source: SourceId.danbooru,
+      kind: MediaKind.video,
+      rating: ContentRating.general,
+      hasVerifiedOriginal: false,
+      mediaUrl: 'https://cdn.donmai.us/sample/606.mp4',
+      pageUrl: 'https://danbooru.donmai.us/posts/606',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final chA = _PagedFixtureSource('chA', [allowed]);
+    final chB = _PagedFixtureSource('chB', const [], nextPage: [forbidden]);
+    final controller = FeedController(sources: [chA, chB]);
+    addTearDown(controller.dispose);
+    await controller.refresh();
+
+    VideoPlayerPage? pushed;
+    final observer = _VideoPageCaptureObserver((page) => pushed = page);
+    final actions = _actionsFor(controller);
+    late BuildContext hostContext;
+    await tester.pumpWidget(
+      MaterialApp(
+        navigatorObservers: [observer],
+        home: Scaffold(
+          body: Builder(builder: (context) {
+            hostContext = context;
+            return const SizedBox.shrink();
+          }),
+        ),
+      ),
+    );
+    final session = actions.buildDetail(hostContext, allowed)!;
+    addTearDown(session.release);
+    session.detail.onPlayVideo!();
+    await tester.pump();
+    expect(pushed, isNotNull);
+    expect(pushed!.canAccess!(), isTrue);
+    expect(pushed!.canDownload!(), isTrue);
+
+    // 另一频道分页回传禁下记录：播放仍允许，但播放器动态下载授权立即变为 false。
+    await controller.loadMore();
+    expect(pushed!.canAccess!(), isTrue);
+    expect(pushed!.canDownload!(), isFalse);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('异步导出中途另一频道回传禁下记录时，在落盘前通过动态复核中止导出', (tester) async {
+    final allowed = FeedItem(
+      id: 'pixiv:707',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      hasVerifiedOriginal: true,
+      mediaUrl: 'https://i.pximg.net/img-master/707_p0_master1200.jpg',
+      pageUrl: 'https://www.pixiv.net/artworks/707',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final forbidden = FeedItem(
+      id: 'pixiv:707',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      hasVerifiedOriginal: false,
+      mediaUrl: 'https://i.pximg.net/img-master/707_p0_master1200.jpg',
+      pageUrl: 'https://www.pixiv.net/artworks/707',
+      authorName: '画师',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    final chA = _PagedFixtureSource('chA', [allowed]);
+    final chB = _PagedFixtureSource('chB', const [], nextPage: [forbidden]);
+    final controller = FeedController(sources: [chA, chB]);
+    addTearDown(controller.dispose);
+    await controller.refresh();
+
+    bool? beforeRevoke;
+    bool? afterRevoke;
+    final store = _MidFlightRevokingStore(
+      onResolve: (stillNeeded) async {
+        beforeRevoke = stillNeeded();
+        await controller.loadMore();
+        afterRevoke = stillNeeded();
+        return 'https://i.pximg.net/img-original/707_p0.png';
+      },
+    );
+    addTearDown(store.dispose);
+    final actions = _actionsFor(controller, sourcesStore: store);
+
+    await expectLater(
+      actions.exportToLocal(allowed, () => true),
+      throwsA(isA<ImageDownloadException>()),
+    );
+    expect(beforeRevoke, isTrue);
+    expect(afterRevoke, isFalse);
+  });
+}
+
+class _MidFlightRevokingStore extends SourcesStore {
+  _MidFlightRevokingStore({required this.onResolve}) : super.memory();
+
+  final Future<String?> Function(bool Function() stillNeeded) onResolve;
+
+  @override
+  Future<String?> resolvePixivOriginal(
+    FeedItem item,
+    bool Function() stillNeeded, {
+    bool refresh = false,
+    bool foreground = false,
+  }) =>
+      onResolve(stillNeeded);
+}
+
+class _VideoPageCaptureObserver extends NavigatorObserver {
+  _VideoPageCaptureObserver(this.onPush);
+  final void Function(VideoPlayerPage) onPush;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    if (route is MaterialPageRoute) {
+      final built = route.builder(navigator!.context);
+      if (built is VideoPlayerPage) onPush(built);
+    }
+  }
+}
+
+class _PagedFixtureSource extends FeedSource {
+  _PagedFixtureSource(this.key, this.firstPage, {this.nextPage});
+
+  @override
+  final String key;
+  final List<FeedItem> firstPage;
+  final List<FeedItem>? nextPage;
+
+  @override
+  SourceId get id => SourceId.danbooru;
+
+  @override
+  Future<FeedPage> fetchPage({String? cursor}) async {
+    if (cursor == null) {
+      return FeedPage(
+        items: firstPage,
+        nextCursor: nextPage == null ? null : 'p2',
+      );
+    }
+    return FeedPage(items: nextPage ?? const []);
+  }
 }
 
 class _MultiPageFixtureStore extends SourcesStore {

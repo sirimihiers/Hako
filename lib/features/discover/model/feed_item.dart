@@ -1,3 +1,7 @@
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
 import 'plugin_work_access.dart';
 
 /// 发现页的统一条目格式。每个来源的适配器都把自己的返回值转成这个结构，界面只认它。
@@ -54,6 +58,7 @@ class FeedItem {
     this.hasVerifiedPublishedAt = false,
     this.publishedAtDateOnly = false,
     this.hasExplicitAdultRating = false,
+    this.hasVerifiedOriginal = true,
     this.pluginAccess,
   }) : _authorRole = authorRole;
 
@@ -144,6 +149,9 @@ class FeedItem {
   /// 来源对单条作品给出的明确成人分级。请求成人榜、启发式风险分数
   /// 和通用的「隐藏」标签能保守地隐藏条目，但不证明它属于仅 R-18。
   final bool hasExplicitAdultRating;
+
+  /// 主媒体地址是否为来源已确认且允许下载的原图；为 `false` 时仅可浏览预览。
+  final bool hasVerifiedOriginal;
 
   /// 保留该频道的展示信息，应用跨频道确认的作品分级。
   FeedItem withRatingEvidence({
@@ -245,6 +253,50 @@ class FeedItem {
     );
   }
 
+  /// 控制器跨页或跨频道合并同 ID 作品时，补全缺失元数据并同步收紧下载/收藏许可。
+  FeedItem mergeDuplicateMetadataAndAccess(FeedItem other) {
+    if (id != other.id || identical(this, other)) return this;
+    final mergedVerifiedOriginal =
+        hasVerifiedOriginal && other.hasVerifiedOriginal;
+    final mergedPluginAccess = tightenPluginAccess(
+      pluginAccess,
+      other.pluginAccess,
+      allowSave: mergedVerifiedOriginal,
+      allowBookmark: rating == ContentRating.general &&
+          other.rating == ContentRating.general,
+    );
+    final withMeta = fillMissingMetadata(other);
+    if (mergedVerifiedOriginal == withMeta.hasVerifiedOriginal &&
+        identical(mergedPluginAccess, withMeta.pluginAccess)) {
+      return withMeta;
+    }
+    return withMeta._copy(
+      rating: rating,
+      pixivXRestrict: pixivXRestrict,
+      hasExplicitAdultRating: hasExplicitAdultRating,
+      hasVerifiedOriginal: mergedVerifiedOriginal,
+      nextPluginAccess: mergedPluginAccess,
+    );
+  }
+
+  /// 仅收紧原图与插件下载/收藏许可；许可未变化时返回自身以保留对象身份。
+  FeedItem withRestrictedAccess({
+    required bool hasVerifiedOriginal,
+    required PluginWorkAccess? pluginAccess,
+  }) {
+    if (hasVerifiedOriginal == this.hasVerifiedOriginal &&
+        identical(pluginAccess, this.pluginAccess)) {
+      return this;
+    }
+    return _copy(
+      rating: rating,
+      pixivXRestrict: pixivXRestrict,
+      hasExplicitAdultRating: hasExplicitAdultRating,
+      hasVerifiedOriginal: hasVerifiedOriginal,
+      nextPluginAccess: pluginAccess,
+    );
+  }
+
   /// 同一适配器在进入控制器前去重时，保留后到条目的更严分级与屏蔽依据。
   /// 不改变首条媒体、顺序，也不把频道模式当作单条明确的成人标记。
   FeedItem mergeSourceDuplicate(FeedItem other) {
@@ -253,13 +305,46 @@ class FeedItem {
     final next = other.pixivXRestrict;
     final restrict = next != null && next > (previous ?? -1) ? next : previous;
     final stricter = other.rating.index > rating.index ? other.rating : rating;
+    final mergedRating = restrict == 2 ? ContentRating.adult : stricter;
+    final mergedVerifiedOriginal =
+        hasVerifiedOriginal && other.hasVerifiedOriginal;
+    final mergedPluginAccess = tightenPluginAccess(
+      pluginAccess,
+      other.pluginAccess,
+      allowSave: mergedVerifiedOriginal,
+      allowBookmark: mergedRating == ContentRating.general,
+    );
     return fillMissingMetadata(other)._copy(
-      rating: restrict == 2 ? ContentRating.adult : stricter,
+      rating: mergedRating,
       pixivXRestrict: restrict,
       hasExplicitAdultRating:
           hasExplicitAdultRating || other.hasExplicitAdultRating,
+      hasVerifiedOriginal: mergedVerifiedOriginal,
+      nextPluginAccess: mergedPluginAccess,
       mergedTags: List.unmodifiable({...tags, ...other.tags}),
     );
+  }
+
+  static PluginWorkAccess? tightenPluginAccess(
+    PluginWorkAccess? current,
+    PluginWorkAccess? other, {
+    required bool allowSave,
+    required bool allowBookmark,
+  }) {
+    if (current == null) return null;
+    final nextSave =
+        allowSave && current.canSaveLocally && (other?.canSaveLocally ?? true);
+    final nextBookmark =
+        allowBookmark && current.canBookmark && (other?.canBookmark ?? true);
+    if ((current.canSaveLocally && !nextSave) ||
+        (current.canBookmark && !nextBookmark)) {
+      return _MergedRestrictedPluginAccess(
+        current,
+        allowSave: nextSave,
+        allowBookmark: nextBookmark,
+      );
+    }
+    return current;
   }
 
   FeedItem _copy({
@@ -279,13 +364,15 @@ class FeedItem {
     DateTime? nextPublishedAt,
     bool? nextHasVerifiedPublishedAt,
     bool? nextPublishedAtDateOnly,
+    bool? hasVerifiedOriginal,
+    PluginWorkAccess? nextPluginAccess,
     List<String>? mergedTags,
     String? nextMediaUrl,
     String? nextPageUrl,
   }) {
     return FeedItem(
       id: id,
-      pluginAccess: pluginAccess,
+      pluginAccess: nextPluginAccess ?? pluginAccess,
       source: source,
       kind: kind,
       rating: rating,
@@ -313,6 +400,7 @@ class FeedItem {
           nextHasVerifiedPublishedAt ?? hasVerifiedPublishedAt,
       publishedAtDateOnly: nextPublishedAtDateOnly ?? publishedAtDateOnly,
       hasExplicitAdultRating: hasExplicitAdultRating,
+      hasVerifiedOriginal: hasVerifiedOriginal ?? this.hasVerifiedOriginal,
     );
   }
 
@@ -330,6 +418,68 @@ class FeedItem {
     if (w == null || h == null || w <= 0 || h <= 0) return 1;
     return w / h;
   }
+}
+
+final class _MergedRestrictedPluginAccess implements PluginWorkAccess {
+  _MergedRestrictedPluginAccess(
+    this._inner, {
+    required this.allowSave,
+    required this.allowBookmark,
+  });
+
+  final PluginWorkAccess _inner;
+  final bool allowSave;
+  final bool allowBookmark;
+
+  @override
+  bool get active => _inner.active;
+
+  @override
+  String get workId => _inner.workId;
+
+  @override
+  List<String> get detailTags => _inner.detailTags;
+
+  @override
+  String? originalImageUrl(String handle) => _inner.originalImageUrl(handle);
+
+  @override
+  Future<void> verifyVideoDownload() => allowSave
+      ? _inner.verifyVideoDownload()
+      : Future<void>.error(
+          StateError('Plugin download disabled after duplicate merge.'),
+        );
+
+  @override
+  http.Client openVideoClient() => allowSave
+      ? _inner.openVideoClient()
+      : throw StateError('Plugin download disabled after duplicate merge.');
+
+  @override
+  bool get canBookmark => allowBookmark && _inner.canBookmark;
+
+  @override
+  bool get canSaveLocally => allowSave && _inner.canSaveLocally;
+
+  @override
+  String? get reusableMediaUrl => _inner.reusableMediaUrl;
+
+  @override
+  String? get reusablePreviewUrl => _inner.reusablePreviewUrl;
+
+  @override
+  Object get cacheScope => _inner.cacheScope;
+
+  @override
+  bool get hasGallery => _inner.hasGallery;
+
+  @override
+  Future<Uint8List> readImage(String handle, bool Function() stillNeeded) =>
+      _inner.readImage(handle, stillNeeded);
+
+  @override
+  Future<List<String>> gallery(bool Function() stillNeeded) =>
+      _inner.gallery(stillNeeded);
 }
 
 /// 将秒数格式化为 `MM:SS` 或 `H:MM:SS`（>= 3600s）；无效或非正数返回 `null`。

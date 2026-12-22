@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/feed_controller.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/plugin_work_access.dart';
 import 'package:hako/features/discover/model/source_capabilities.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -601,6 +604,140 @@ void main() {
       isNot(contains('private-contract-token')),
     );
   });
+
+  test('控制器跨页、跨频道与内置源去重时同步收紧原图与插件下载许可', () async {
+    FeedItem pluginVideo(String id, {required bool allowSave}) => FeedItem(
+          id: id,
+          source: SourceId.custom,
+          kind: MediaKind.video,
+          rating: ContentRating.general,
+          hasVerifiedOriginal: allowSave,
+          mediaUrl: 'https://video.example/clip.mp4',
+          pageUrl: 'https://video.example/posts/1',
+          authorName: '画师',
+          tags: const ['sky'],
+          publishedAt: DateTime(2026, 1, 1),
+          pluginAccess: _StubPluginAccess(
+            workId: id,
+            canSaveLocally: allowSave,
+            canBookmark: allowSave,
+          ),
+        );
+
+    // 1. 同一插件源跨页重复（先允许、后禁下 & 先禁下、后允许）
+    for (final firstAllowed in [true, false]) {
+      final paged = _Source('plugin:paged');
+      final controller = FeedController(sources: [paged]);
+      addTearDown(controller.dispose);
+      final refresh = controller.refresh();
+      paged.succeed(
+        [pluginVideo('plugin:org.example:v:1', allowSave: firstAllowed)],
+        cursor: 'p2',
+      );
+      await refresh;
+      final more = controller.loadMore();
+      paged.succeed(
+        [pluginVideo('plugin:org.example:v:1', allowSave: !firstAllowed)],
+      );
+      await more;
+      final merged = controller.items.single;
+      expect(merged.hasVerifiedOriginal, isFalse);
+      expect(merged.pluginAccess?.canSaveLocally, isFalse);
+      expect(merged.pluginAccess?.canBookmark, isFalse);
+    }
+
+    // 2. 跨频道重复（先允许、后禁下 & 先禁下、后允许）
+    for (final firstAllowed in [true, false]) {
+      final chA = _Source('plugin:chA');
+      final chB = _Source('plugin:chB');
+      final controller = FeedController(sources: [chA, chB]);
+      addTearDown(controller.dispose);
+      final refresh = controller.refresh();
+      chA.succeed(
+        [pluginVideo('plugin:org.example:v:2', allowSave: firstAllowed)],
+      );
+      chB.succeed(
+        [pluginVideo('plugin:org.example:v:2', allowSave: !firstAllowed)],
+      );
+      await refresh;
+      final merged = controller.items.single;
+      expect(merged.hasVerifiedOriginal, isFalse);
+      expect(merged.pluginAccess?.canSaveLocally, isFalse);
+    }
+
+    // 3. 内置 Danbooru 同页重复记录
+    final builtin = _Source('danbooru');
+    final controller = FeedController(sources: [builtin]);
+    addTearDown(controller.dispose);
+    final refresh = controller.refresh();
+    builtin.succeed([
+      FeedItem(
+        id: 'danbooru:42',
+        source: SourceId.danbooru,
+        kind: MediaKind.image,
+        rating: ContentRating.general,
+        hasVerifiedOriginal: true,
+        mediaUrl: 'https://cdn.donmai.us/original/42.png',
+        pageUrl: 'https://danbooru.donmai.us/posts/42',
+        authorName: 'artist',
+        tags: const ['sky'],
+        publishedAt: DateTime(2026, 1, 1),
+      ),
+      FeedItem(
+        id: 'danbooru:42',
+        source: SourceId.danbooru,
+        kind: MediaKind.image,
+        rating: ContentRating.general,
+        hasVerifiedOriginal: false,
+        mediaUrl: 'https://cdn.donmai.us/sample/42.jpg',
+        pageUrl: 'https://danbooru.donmai.us/posts/42',
+        authorName: 'artist',
+        tags: const ['sky'],
+        publishedAt: DateTime(2026, 1, 1),
+      ),
+    ]);
+    await refresh;
+    expect(controller.items.single.hasVerifiedOriginal, isFalse);
+  });
+}
+
+final class _StubPluginAccess implements PluginWorkAccess {
+  _StubPluginAccess({
+    required this.workId,
+    required this.canSaveLocally,
+    required this.canBookmark,
+  });
+
+  @override
+  bool get active => true;
+  @override
+  final String workId;
+  @override
+  List<String> get detailTags => const [];
+  @override
+  String? originalImageUrl(String handle) => null;
+  @override
+  Future<void> verifyVideoDownload() async {}
+  @override
+  http.Client openVideoClient() => http.Client();
+  @override
+  final bool canBookmark;
+  @override
+  final bool canSaveLocally;
+  @override
+  String? get reusableMediaUrl => 'https://video.example/clip.mp4';
+  @override
+  String? get reusablePreviewUrl => null;
+  @override
+  Object get cacheScope => this;
+  @override
+  bool get hasGallery => false;
+  @override
+  Future<Uint8List> readImage(String handle, bool Function() stillNeeded) =>
+      Future.error(UnimplementedError());
+  @override
+  Future<List<String>> gallery(bool Function() stillNeeded) =>
+      Future.error(UnimplementedError());
 }
 
 List<String> _ids(FeedController controller) =>

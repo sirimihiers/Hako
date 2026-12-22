@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:material_ui/material_ui.dart';
 import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/data/feed_source.dart';
 import 'package:hako/features/discover/data/plugins/contracts/source_contract.dart';
@@ -17,7 +18,9 @@ import 'package:hako/features/discover/feed_image_preview.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/discover/source_request_queue.dart';
 import 'package:hako/features/discover/sources_store.dart';
+import 'package:hako/features/video/online_video.dart';
 import 'package:hako/features/video/video_download_catalog.dart';
+import 'package:hako/features/video/video_player_page.dart';
 
 void main() {
   test('native key, grouping and default capabilities stay unchanged', () {
@@ -141,9 +144,10 @@ void main() {
     runtime.dispose();
   });
 
-  test('video plugins expose a direct media URL to the existing player path',
+  test(
+      'video plugins keep cover opaque, expose download URL and block direct remote play',
       () async {
-    final manifest = _manifest('video');
+    final manifest = _manifest('video', withPreview: true);
     final runtime = _runtime(
       manifest,
       jsonEncode({
@@ -151,6 +155,7 @@ void main() {
           {
             'id': '7',
             'media': 'https://gallery.example/video.mp4',
+            'preview': 'https://gallery.example/poster.jpg',
             'download_url': 'https://gallery.example/video.mp4',
             'tags': ['animation'],
             'rating': 'g',
@@ -168,6 +173,19 @@ void main() {
 
     expect(item.kind, MediaKind.video);
     expect(item.mediaUrl, 'https://gallery.example/video.mp4');
+    expect(item.thumbnailUrl, startsWith('hako-plugin-image:'));
+    expect(
+      feedImageProvider(item, item.thumbnailUrl!),
+      isA<PluginImageProvider>(),
+    );
+    expect(
+      await item.pluginAccess!.readImage(item.thumbnailUrl!, () => true),
+      isNotEmpty,
+    );
+    await expectLater(
+      item.pluginAccess!.readImage(item.mediaUrl, () => true),
+      throwsA(isA<PluginDocumentError>()),
+    );
     expect(source.capabilities.supportsVideoMedia, isTrue);
     expect(source.capabilities.supportsImageMedia, isFalse);
     expect(item.pluginAccess!.canSaveLocally, isTrue);
@@ -182,6 +200,318 @@ void main() {
     expect(options.single.url.toString(), item.mediaUrl);
     source.dispose();
     runtime.dispose();
+    await expectLater(
+      item.pluginAccess!.readImage(item.thumbnailUrl!, () => true),
+      throwsA(isA<PluginCancelled>()),
+    );
+  });
+
+  testWidgets(
+      'openOnlineVideo and VideoPlayerPage block unisolated plugin video URLs',
+      (tester) async {
+    final manifest = _manifest('video', withPreview: true);
+    final runtime = _runtime(
+      manifest,
+      jsonEncode({
+        'items': [
+          {
+            'id': '8',
+            'media': 'https://gallery.example/video.mp4',
+            'preview': 'https://gallery.example/poster.jpg',
+            'download_url': 'https://gallery.example/video.mp4',
+            'tags': ['animation'],
+            'rating': 'g',
+          },
+        ],
+      }),
+    );
+    final source = PluginFeedSource(
+      runtime,
+      manifest.descriptor.channels.single,
+      const PluginQuery(),
+    );
+    addTearDown(() {
+      source.dispose();
+      runtime.dispose();
+    });
+    final item =
+        (await tester.runAsync(() => source.fetchPage()))!.items.single;
+    expect(videoHint(item), pluginVideoDirectPlayBlockedMessage);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => openOnlineVideo(
+                context,
+                item,
+                nsfwFilter: NsfwFilter.sfwOnly,
+              ),
+              child: const Text('播放'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('播放'));
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoPlayerPage), findsNothing);
+    expect(find.text(pluginVideoDirectPlayBlockedMessage), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+
+    var controllerCreated = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VideoPlayerPage(
+          url: item.mediaUrl,
+          item: item,
+          createController: () {
+            controllerCreated = true;
+            throw StateError(
+                'should never create controller for plugin remote URL');
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(controllerCreated, isFalse);
+    expect(find.text(pluginVideoDirectPlayBlockedMessage), findsOneWidget);
+    expect(find.text('重试'), findsNothing);
+  });
+
+  test(
+      'booru image plugins require verified file_url and respect no-download flags',
+      () async {
+    final manifest = SourceManifest.fromBytes(utf8.encode(jsonEncode({
+      'schemaVersion': 1,
+      'id': 'org.example.booru',
+      'name': 'Booru',
+      'version': '1.0.0',
+      'type': 'booru',
+      'template': 'moebooru',
+      'baseUrl': 'https://booru.example',
+      'media': ['image'],
+      'channels': [
+        {
+          'id': 'latest',
+          'features': ['browse', 'bookmark']
+        }
+      ],
+    })));
+    final runtime = _runtime(
+      manifest,
+      jsonEncode([
+        {
+          'id': 1,
+          'rating': 's',
+          'tags': 'sky',
+          'file_url': 'https://booru.example/1.png',
+          'sample_url': 'https://booru.example/1-sample.jpg',
+        },
+        {
+          'id': 2,
+          'rating': 's',
+          'tags': 'sky',
+          'sample_url': 'https://booru.example/2-sample.jpg',
+        },
+        {
+          'id': 3,
+          'rating': 's',
+          'tags': 'sky',
+          'file_url': 'https://booru.example/3.png',
+          'sample_url': 'https://booru.example/3-sample.jpg',
+          'is_banned': true,
+        },
+        {
+          'id': 4,
+          'rating': 's',
+          'tags': 'sky',
+          'file_url': 'https://booru.example/4.png',
+          'sample_url': 'https://booru.example/4-sample.jpg',
+          'downloadable': false,
+        },
+      ]),
+    );
+    final source = PluginFeedSource(
+      runtime,
+      manifest.descriptor.channels.single,
+      const PluginQuery(),
+    );
+    addTearDown(() {
+      source.dispose();
+      runtime.dispose();
+    });
+    final items = (await source.fetchPage()).items;
+    expect(items, hasLength(4));
+    expect(items[0].hasVerifiedOriginal, isTrue);
+    expect(items[0].pluginAccess!.canSaveLocally, isTrue);
+    for (final item in items.skip(1)) {
+      expect(item.hasVerifiedOriginal, isFalse);
+      expect(item.pluginAccess!.canSaveLocally, isFalse);
+    }
+  });
+
+  test(
+      'html single-node multi-tag cannot bypass permanent blacklist in FeedController',
+      () async {
+    final manifest = SourceManifest.fromBytes(utf8.encode(jsonEncode({
+      'schemaVersion': 1,
+      'id': 'org.example.htmlblock',
+      'name': 'HTML Block',
+      'version': '1.0.0',
+      'type': 'html',
+      'baseUrl': 'https://html.example',
+      'media': ['image'],
+      'channels': [
+        {
+          'id': 'latest',
+          'features': ['browse']
+        }
+      ],
+      'rules': {
+        'browse': '/posts',
+        'items': '.post',
+        'fields': {
+          'id': '.id',
+          'media': 'img@src',
+          'tags': '.tags',
+          'rating': '.rating',
+        },
+        'pagination': 'none',
+      },
+    })));
+    final runtime = _runtime(
+      manifest,
+      '''
+        <div class="post">
+          <span class="id">1</span>
+          <img src="https://html.example/1.jpg" />
+          <div class="tags">loli, anime</div>
+          <span class="rating">g</span>
+        </div>
+        <div class="post">
+          <span class="id">2</span>
+          <img src="https://html.example/2.jpg" />
+          <span class="tags">real_person 1girl</span>
+          <span class="rating">g</span>
+        </div>
+        <div class="post">
+          <span class="id">3</span>
+          <img src="https://html.example/3.jpg" />
+          <span class="tags">safe</span>
+          <span class="rating">g</span>
+        </div>
+        <div class="post">
+          <span class="id">3</span>
+          <img src="https://html.example/3b.jpg" />
+          <div class="tags">1girl loli, cute</div>
+          <span class="rating">g</span>
+        </div>
+      ''',
+    );
+    final source = PluginFeedSource(
+      runtime,
+      manifest.descriptor.channels.single,
+      const PluginQuery(),
+    );
+    final controller = FeedController(sources: [source]);
+    addTearDown(() {
+      controller.dispose();
+      source.dispose();
+      runtime.dispose();
+    });
+    await controller.refresh();
+    expect(controller.items, isEmpty);
+  });
+
+  test(
+      'duplicate plugin video rows disable download regardless of allowed/forbidden order',
+      () async {
+    final manifest = SourceManifest.fromBytes(utf8.encode(jsonEncode({
+      'schemaVersion': 1,
+      'id': 'org.example.dupvideo',
+      'name': 'Dup Video',
+      'version': '1.0.0',
+      'type': 'html',
+      'baseUrl': 'https://dupvideo.example',
+      'media': ['video'],
+      'channels': [
+        {
+          'id': 'latest',
+          'features': ['browse']
+        }
+      ],
+      'rules': {
+        'browse': '/videos',
+        'items': '.item',
+        'fields': {
+          'id': '.id',
+          'media': 'video@src',
+          'tags': '.tags',
+          'rating': '.rating',
+        },
+        'pagination': 'none',
+      },
+    })));
+    const allowedRow = '''
+      <div class="item">
+        <span class="id">v1</span>
+        <video src="https://dupvideo.example/clip.mp4"></video>
+        <a download href="https://dupvideo.example/clip.mp4">Download</a>
+        <span class="tags">sky</span>
+        <span class="rating">g</span>
+      </div>
+    ''';
+    const forbiddenRow = '''
+      <div class="item">
+        <span class="id">v1</span>
+        <video src="https://dupvideo.example/clip.mp4"></video>
+        <span class="tags">sky</span>
+        <span class="rating">g</span>
+      </div>
+    ''';
+    final allowedOnlyRuntime = _runtime(manifest, allowedRow);
+    final allowedOnlySource = PluginFeedSource(
+      allowedOnlyRuntime,
+      manifest.descriptor.channels.single,
+      const PluginQuery(),
+    );
+    addTearDown(() {
+      allowedOnlySource.dispose();
+      allowedOnlyRuntime.dispose();
+    });
+    final allowedItem = (await allowedOnlySource.fetchPage()).items.single;
+    expect(allowedItem.hasVerifiedOriginal, isTrue);
+    expect(allowedItem.pluginAccess?.canSaveLocally, isTrue);
+    expect(
+      VideoDownloadCatalog.allowsPlugin(allowedItem, const ContentRules()),
+      isTrue,
+    );
+
+    for (final html in [allowedRow + forbiddenRow, forbiddenRow + allowedRow]) {
+      final runtime = _runtime(manifest, html);
+      final source = PluginFeedSource(
+        runtime,
+        manifest.descriptor.channels.single,
+        const PluginQuery(),
+      );
+      addTearDown(() {
+        source.dispose();
+        runtime.dispose();
+      });
+      final items = (await source.fetchPage()).items;
+      expect(items, hasLength(1));
+      final item = items.single;
+      expect(item.hasVerifiedOriginal, isFalse);
+      expect(item.pluginAccess?.canSaveLocally, isFalse);
+      expect(
+        VideoDownloadCatalog.allowsPlugin(item, const ContentRules()),
+        isFalse,
+      );
+    }
   });
 
   test('manifest rejects unsupported media kinds', () {
@@ -248,7 +578,11 @@ void main() {
   });
 }
 
-Map<String, Object?> _manifestJson(String media, {String version = '1.0.0'}) =>
+Map<String, Object?> _manifestJson(
+  String media, {
+  String version = '1.0.0',
+  bool withPreview = false,
+}) =>
     {
       'schemaVersion': 1,
       'id': 'org.example.gallery',
@@ -269,6 +603,7 @@ Map<String, Object?> _manifestJson(String media, {String version = '1.0.0'}) =>
         'fields': {
           'id': 'id',
           'media': 'media',
+          if (withPreview) 'preview': 'preview',
           'tags': 'tags',
           'rating': 'rating',
         },
@@ -276,9 +611,13 @@ Map<String, Object?> _manifestJson(String media, {String version = '1.0.0'}) =>
       },
     };
 
-SourceManifest _manifest(String media, {String version = '1.0.0'}) =>
-    SourceManifest.fromBytes(
-        utf8.encode(jsonEncode(_manifestJson(media, version: version))));
+SourceManifest _manifest(
+  String media, {
+  String version = '1.0.0',
+  bool withPreview = false,
+}) =>
+    SourceManifest.fromBytes(utf8.encode(jsonEncode(
+        _manifestJson(media, version: version, withPreview: withPreview))));
 
 PluginRuntime _runtime(SourceManifest manifest, String body) => PluginRuntime(
       manifest,

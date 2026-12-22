@@ -419,6 +419,30 @@ class FeedController extends ChangeNotifier {
         (feed) => feed.failure?.error.notConfigured ?? false,
       );
 
+  /// 返回控制器当前合并后的作品记录（含跨页/跨频道收紧后的原图与插件下载许可）；
+  /// 若许可未收紧或当前未收录该 ID，则原样返回 [item]。
+  FeedItem itemWithCurrentAccess(FeedItem item) {
+    var verifiedOriginal = item.hasVerifiedOriginal;
+    var access = item.pluginAccess;
+    for (final feed in _feeds.values) {
+      final record = feed.items[item.id];
+      if (record == null) continue;
+      final current = record.displayItem;
+      verifiedOriginal = verifiedOriginal && current.hasVerifiedOriginal;
+      access = FeedItem.tightenPluginAccess(
+        access,
+        current.pluginAccess,
+        allowSave: verifiedOriginal,
+        allowBookmark: item.rating == ContentRating.general &&
+            current.rating == ContentRating.general,
+      );
+    }
+    return item.withRestrictedAccess(
+      hasVerifiedOriginal: verifiedOriginal,
+      pluginAccess: access,
+    );
+  }
+
   /// 刷新各频道的第一页。各频道成功后才替换自己的旧内容。
   Future<void> refresh() {
     if (_disposed || _stagedRefresh != null) return Future.value();
@@ -607,11 +631,12 @@ class FeedController extends ChangeNotifier {
       feed.availability = availability;
     }
     for (final item in page.items) {
-      final record = feed.items.putIfAbsent(
-        item.id,
-        () => _SourceItem(item, _nextArrival++),
-      );
-      record.item = record.item.fillMissingMetadata(item);
+      final existing = feed.items[item.id];
+      final record = existing ??
+          (feed.items[item.id] = _SourceItem(item, _nextArrival++));
+      if (existing != null) {
+        record.item = record.item.mergeDuplicateMetadataAndAccess(item);
+      }
       _mergeTags(record.tags, item.tags);
       record.ratingEvidence.mergeItem(item);
       if (item.tags.any(ContentRules.isBlockedTag)) {
@@ -653,8 +678,8 @@ class FeedController extends ChangeNotifier {
         if (existing != null) {
           final previous = metadata[id] ?? existing.item;
           metadata[id] = record.arrival < existing.arrival
-              ? record.item.fillMissingMetadata(previous)
-              : previous.fillMissingMetadata(record.item);
+              ? record.item.mergeDuplicateMetadataAndAccess(previous)
+              : previous.mergeDuplicateMetadataAndAccess(record.item);
         }
         if (existing == null || record.arrival < existing.arrival) {
           earliest[id] = record;
@@ -667,7 +692,7 @@ class FeedController extends ChangeNotifier {
         final extra = metadata[id];
         final item = extra == null
             ? record.item
-            : record.item.fillMissingMetadata(extra);
+            : record.item.mergeDuplicateMetadataAndAccess(extra);
         record.displayItem = _ratingsByItemId[id]!.applyTo(item);
       }
     }

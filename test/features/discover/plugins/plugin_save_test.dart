@@ -450,4 +450,56 @@ void main() {
       }
     }
   });
+
+  testWidgets('未确认原图或站方禁下时禁止收藏与导出预览图', (tester) async {
+    final item = FeedItem(
+      id: 'plugin:org.example.booru:booru.example:1',
+      source: SourceId.custom,
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl: 'https://booru.example/sample.jpg',
+      thumbnailUrl: 'https://booru.example/sample.jpg',
+      pageUrl: 'https://booru.example/post/show/1',
+      authorName: '',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+      hasVerifiedOriginal: false,
+    );
+    var exportCalls = 0;
+    final messages = <String>[];
+    final bookmark = ImageBookmark(
+      item: item,
+      repository: () async => repo,
+      canAccess: () => true,
+      knownOriginalUrl: () => item.mediaUrl,
+      blockedTagsStore: blocked,
+    );
+    addTearDown(bookmark.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: SaveImageAction(
+          bookmark: bookmark,
+          onExportToLocal: () async {
+            exportCalls++;
+            return 'exported';
+          },
+          onMessage: messages.add,
+        ),
+      ),
+    ));
+    await tester.tap(find.text('收藏图片'));
+    await tester.pumpAndSettle();
+    expect(bookmark.receipt, isNull);
+    expect(messages, [unverifiedOriginalImageMessage]);
+    expect(await tester.runAsync(() => repo.database.watchActive().first),
+        isEmpty);
+
+    await tester.tap(find.text('下载原图'));
+    await tester.pumpAndSettle();
+    expect(exportCalls, 0);
+    expect(messages, [
+      unverifiedOriginalImageMessage,
+      unverifiedOriginalImageMessage,
+    ]);
+  });
 }

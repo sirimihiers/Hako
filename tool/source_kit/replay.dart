@@ -128,7 +128,8 @@ Future<Json> replay(Site site, Json spec, {File? input}) async {
       return {
         'items': rows,
         'next': page.nextCursor,
-        'incomplete': page.partialFailure != null,
+        'incomplete': page.availability == FeedAvailability.incomplete ||
+            page.partialFailure != null,
       };
     } finally {
       source.dispose();

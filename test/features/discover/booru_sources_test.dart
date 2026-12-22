@@ -259,4 +259,46 @@ void main() {
     expect(reloaded.prefs.enableDanbooru, isTrue);
     expect(reloaded.prefs.danbooruTags, 'video');
   });
+
+  test('内置 Danbooru 缺少 file_url 或被标记不可下载时关闭 hasVerifiedOriginal', () {
+    final items = parseDanbooruPosts([
+      {
+        'id': 1,
+        'file_url': 'https://cdn.donmai.us/original/1.png',
+        'large_file_url': 'https://cdn.donmai.us/sample/1.jpg',
+        'file_ext': 'png',
+        'rating': 'g',
+        'tag_string': 'sky',
+      },
+      {
+        'id': 2,
+        'large_file_url': 'https://cdn.donmai.us/sample/2.jpg',
+        'file_ext': 'jpg',
+        'rating': 'g',
+        'tag_string': 'sky',
+      },
+      {
+        'id': 3,
+        'file_url': 'https://cdn.donmai.us/original/3.png',
+        'file_ext': 'png',
+        'rating': 'g',
+        'tag_string': 'sky',
+        'is_banned': true,
+      },
+      {
+        'id': 4,
+        'file_url': 'https://cdn.donmai.us/original/4.mp4',
+        'file_ext': 'mp4',
+        'rating': 'g',
+        'tag_string': 'sky',
+        'downloadable': false,
+      },
+    ]);
+    expect(items, hasLength(4));
+    expect(items[0].hasVerifiedOriginal, isTrue);
+    expect(items[1].hasVerifiedOriginal, isFalse);
+    expect(items[1].mediaUrl, 'https://cdn.donmai.us/sample/2.jpg');
+    expect(items[2].hasVerifiedOriginal, isFalse);
+    expect(items[3].hasVerifiedOriginal, isFalse);
+  });
 }

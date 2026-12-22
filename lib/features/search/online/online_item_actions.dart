@@ -85,20 +85,34 @@ class OnlineItemActions {
     FeedItem item,
     bool Function() canAccess, {
     String? knownOriginalUrl,
+    bool Function()? canSave,
   }) async {
+    bool canExportSave() {
+      if (canSave != null && !canSave()) return false;
+      final latest = session.controller.itemWithCurrentAccess(item);
+      return latest.hasVerifiedOriginal &&
+          (!latest.isPluginWork || latest.pluginAccess?.canSaveLocally == true);
+    }
+
+    bool canExportAccess() => canAccess() && canExportSave();
+
+    final current = session.controller.itemWithCurrentAccess(item);
     checkFeedImageAccess(
-      item,
+      current,
       customBlockedTagsStore: customBlockedTagsStore,
       canAccess: canAccess,
     );
+    if (!canExportSave()) {
+      return unverifiedOriginalImageMessage;
+    }
     return exportFeedImage(
-      item,
-      canAccess: canAccess,
+      current,
+      canAccess: canExportAccess,
       customBlockedTagsStore: customBlockedTagsStore,
       knownOriginalUrl: knownOriginalUrl,
       resolvePixiv: () async => sourcesStore?.resolvePixivOriginal(
-        item,
-        canAccess,
+        current,
+        canExportAccess,
         foreground: true,
       ),
     );
@@ -108,6 +122,7 @@ class OnlineItemActions {
     BuildContext context,
     FeedItem item,
     bool Function() canAccess, {
+    bool Function()? canDownload,
     HanimeDetailWithQualities? initialDetail,
   }) {
     openOnlineVideo(
@@ -116,6 +131,7 @@ class OnlineItemActions {
       nsfwFilter: nsfwFilter(),
       customBlockedTagsStore: customBlockedTagsStore,
       canAccess: canAccess,
+      canDownload: canDownload,
       accessChanges: session.reference,
       progressStore: videoProgressStore,
       initialDetail: initialDetail,
@@ -271,6 +287,42 @@ class OnlineItemActions {
         (identical(session.controller, sourceController) ||
             allows(session.controller));
     if (!canAccess()) return;
+
+    FeedItem currentItem() {
+      var current = sourceController.itemWithCurrentAccess(item);
+      if (!identical(session.controller, sourceController)) {
+        current = session.controller.itemWithCurrentAccess(current);
+      }
+      return current;
+    }
+
+    bool canSaveCurrent() {
+      final current = currentItem();
+      if (!current.hasVerifiedOriginal) return false;
+      if (current.isPluginWork &&
+          current.pluginAccess?.canSaveLocally != true) {
+        return false;
+      }
+      return true;
+    }
+
+    bool canBookmarkCurrent() {
+      final current = currentItem();
+      if (item.hasVerifiedOriginal && !current.hasVerifiedOriginal) {
+        return false;
+      }
+      if (current.isPluginWork) {
+        if (item.pluginAccess?.canSaveLocally == true &&
+            current.pluginAccess?.canSaveLocally != true) {
+          return false;
+        }
+        if (item.pluginAccess?.canBookmark == true &&
+            current.pluginAccess?.canBookmark != true) {
+          return false;
+        }
+      }
+      return true;
+    }
     if (item.kind == MediaKind.image) _recordHistory(item);
     var released = false;
     late final ValueNotifier<ChannelMediaDetail> detailNotifier;
@@ -409,7 +461,7 @@ class OnlineItemActions {
           },
         );
         previewIsPlayer = true;
-      } else if (item.mediaUrl.isNotEmpty) {
+      } else if (item.mediaUrl.isNotEmpty && !item.isPluginWork) {
         preview = InlineVideoPreview(
           source: item.source,
           pageUrl: item.pageUrl,
@@ -436,6 +488,7 @@ class OnlineItemActions {
             repository: () => repository,
             canAccess: () =>
                 active() &&
+                canBookmarkCurrent() &&
                 sourceController.itemWithCurrentRating(item).rating.index <=
                     item.rating.index &&
                 session.controller.itemWithCurrentRating(item).rating.index <=
@@ -548,7 +601,7 @@ class OnlineItemActions {
                   );
                 }
               },
-        onPlayVideo: isVideo
+        onPlayVideo: isVideo && !item.isPluginWork
             ? () {
                 if (canAccess()) {
                   videoPlaybackStarted = true;
@@ -556,6 +609,7 @@ class OnlineItemActions {
                     context,
                     item,
                     canAccess,
+                    canDownload: canSaveCurrent,
                     initialDetail: resolvedHanimeDetail,
                   );
                 }
@@ -567,7 +621,7 @@ class OnlineItemActions {
                 item,
                 sourcesStore,
                 customBlockedTagsStore: customBlockedTagsStore,
-                canAccess: canAccess,
+                canAccess: () => canAccess() && canSaveCurrent(),
               )
             : SaveImageAction(
                 bookmark: bookmark!,
@@ -576,7 +630,12 @@ class OnlineItemActions {
                   if (currentPageIndex > 0 && url == null) {
                     return Future.value('这张原图暂不可用，请先重试。');
                   }
-                  return exportImage(item, canAccess, knownOriginalUrl: url);
+                  return exportImage(
+                    currentItem(),
+                    canAccess,
+                    canSave: canSaveCurrent,
+                    knownOriginalUrl: url,
+                  );
                 },
                 onMessage: (text) {
                   messenger

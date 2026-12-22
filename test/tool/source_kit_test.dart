@@ -150,4 +150,37 @@ void main() {
     expect(await run(['inspect', 'sources/exhentai', html.path]), 1);
     expect(output.join(), isNot(contains('private-value')));
   });
+
+  test('混合有效行与残缺行回放时对齐 FeedAvailability.incomplete', () async {
+    final dir = p.join(root.path, 'mixed');
+    await run(['create', dir, 'json', 'image']);
+    final fixture = File(p.join(dir, 'fixtures', 'list.json'));
+    final decoded = jsonDecode(fixture.readAsStringSync()) as Map;
+    final items = decoded['items'] as List;
+    items.add({
+      'id': '99',
+      'title': 'Broken',
+      'media': '/broken.png',
+      'tags': ['sky'],
+      'rating': 'invalid-rating',
+    });
+    fixture.writeAsStringSync(jsonEncode(decoded));
+
+    final suiteFile = File(p.join(dir, 'cases.json'));
+    final suite =
+        jsonDecode(suiteFile.readAsStringSync()) as Map<String, dynamic>;
+    final cases = (suite['cases'] as List).cast<Map<String, dynamic>>();
+    for (final entry in cases) {
+      (entry['expect'] as Map<String, dynamic>).remove('incomplete');
+    }
+    suiteFile.writeAsStringSync(jsonEncode(suite));
+    expect(await run(['test', dir]), 1);
+    expect(output.last, contains('部分条目未通过检查'));
+
+    for (final entry in cases) {
+      (entry['expect'] as Map<String, dynamic>)['incomplete'] = true;
+    }
+    suiteFile.writeAsStringSync(jsonEncode(suite));
+    expect(await run(['test', dir]), 0, reason: output.join('\n'));
+  });
 }

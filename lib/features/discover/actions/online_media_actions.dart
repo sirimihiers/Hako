@@ -174,6 +174,7 @@ class OnlineMediaActions {
     BuildContext context,
     FeedItem item,
     bool Function() canAccess, {
+    bool Function()? canDownload,
     bool fromHistory = false,
     HanimeDetailWithQualities? initialDetail,
   }) {
@@ -189,6 +190,7 @@ class OnlineMediaActions {
       nsfwFilter: nsfwFilter(),
       customBlockedTagsStore: customBlockedTagsStore,
       canAccess: canAccess,
+      canDownload: canDownload,
       accessChanges: fromHistory
           ? Listenable.merge([controllerRef, sourcesStore])
           : controllerRef,
@@ -220,6 +222,12 @@ class OnlineMediaActions {
             nsfwFilter(),
             additionalTags: knownTags,
           ),
+      canDownload: () {
+        final current = controller.itemWithCurrentAccess(item);
+        return current.hasVerifiedOriginal &&
+            (!current.isPluginWork ||
+                current.pluginAccess?.canSaveLocally == true);
+      },
       fromHistory: true,
     );
   }
@@ -229,28 +237,42 @@ class OnlineMediaActions {
     FeedItem item,
     bool Function() canAccess, {
     String? knownOriginalUrl,
+    bool Function()? canSave,
   }) async {
+    bool canExportSave() {
+      if (canSave != null && !canSave()) return false;
+      final latest = controller.itemWithCurrentAccess(item);
+      return latest.hasVerifiedOriginal &&
+          (!latest.isPluginWork || latest.pluginAccess?.canSaveLocally == true);
+    }
+
+    bool canExportAccess() => canAccess() && canExportSave();
+
+    final current = controller.itemWithCurrentAccess(item);
     checkFeedImageAccess(
-      item,
+      current,
       customBlockedTagsStore: customBlockedTagsStore,
       canAccess: canAccess,
     );
+    if (!canExportSave()) {
+      return unverifiedOriginalImageMessage;
+    }
     final callback = onExportToLocal;
     if (callback != null) {
       final exportItem =
-          knownOriginalUrl != null && knownOriginalUrl != item.mediaUrl
-              ? item.copyWithMediaUrl(knownOriginalUrl)
-              : item;
+          knownOriginalUrl != null && knownOriginalUrl != current.mediaUrl
+              ? current.copyWithMediaUrl(knownOriginalUrl)
+              : current;
       return callback(exportItem);
     }
     return exportFeedImage(
-      item,
-      canAccess: canAccess,
+      current,
+      canAccess: canExportAccess,
       customBlockedTagsStore: customBlockedTagsStore,
       knownOriginalUrl: knownOriginalUrl,
       resolvePixiv: () async => sourcesStore?.resolvePixivOriginal(
-        item,
-        canAccess,
+        current,
+        canExportAccess,
         foreground: true,
       ),
     );
@@ -405,6 +427,42 @@ class OnlineMediaActions {
         (identical(controller, sourceController) || allows(controller));
     if (!canAccess()) return null;
 
+    FeedItem currentItem() {
+      var current = sourceController.itemWithCurrentAccess(item);
+      if (!identical(controller, sourceController)) {
+        current = controller.itemWithCurrentAccess(current);
+      }
+      return current;
+    }
+
+    bool canSaveCurrent() {
+      final current = currentItem();
+      if (!current.hasVerifiedOriginal) return false;
+      if (current.isPluginWork &&
+          current.pluginAccess?.canSaveLocally != true) {
+        return false;
+      }
+      return true;
+    }
+
+    bool canBookmarkCurrent() {
+      final current = currentItem();
+      if (item.hasVerifiedOriginal && !current.hasVerifiedOriginal) {
+        return false;
+      }
+      if (current.isPluginWork) {
+        if (item.pluginAccess?.canSaveLocally == true &&
+            current.pluginAccess?.canSaveLocally != true) {
+          return false;
+        }
+        if (item.pluginAccess?.canBookmark == true &&
+            current.pluginAccess?.canBookmark != true) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     var released = false;
     late final ValueNotifier<ChannelMediaDetail> detailNotifier;
     final isVideo = item.kind == MediaKind.video;
@@ -542,7 +600,7 @@ class OnlineMediaActions {
           },
         );
         previewIsPlayer = true;
-      } else if (item.mediaUrl.isNotEmpty) {
+      } else if (item.mediaUrl.isNotEmpty && !item.isPluginWork) {
         preview = InlineVideoPreview(
           source: item.source,
           pageUrl: item.pageUrl,
@@ -570,6 +628,7 @@ class OnlineMediaActions {
             repository: repository,
             canAccess: () =>
                 active() &&
+                canBookmarkCurrent() &&
                 sourceController.itemWithCurrentRating(item).rating.index <=
                     item.rating.index &&
                 controller.itemWithCurrentRating(item).rating.index <=
@@ -671,7 +730,7 @@ class OnlineMediaActions {
                   );
                 }
               },
-        onPlayVideo: isVideo
+        onPlayVideo: isVideo && !item.isPluginWork
             ? () {
                 if (canAccess()) {
                   videoPlaybackStarted = true;
@@ -679,6 +738,7 @@ class OnlineMediaActions {
                     context,
                     item,
                     canAccess,
+                    canDownload: canSaveCurrent,
                     initialDetail: resolvedHanimeDetail,
                   );
                 }
@@ -690,7 +750,7 @@ class OnlineMediaActions {
                 item,
                 sourcesStore,
                 customBlockedTagsStore: customBlockedTagsStore,
-                canAccess: canAccess,
+                canAccess: () => canAccess() && canSaveCurrent(),
               )
             : SaveImageAction(
                 bookmark: bookmark!,
@@ -699,7 +759,12 @@ class OnlineMediaActions {
                   if (currentPageIndex > 0 && url == null) {
                     return Future.value('这张原图暂不可用，请先重试。');
                   }
-                  return exportToLocal(item, canAccess, knownOriginalUrl: url);
+                  return exportToLocal(
+                    currentItem(),
+                    canAccess,
+                    canSave: canSaveCurrent,
+                    knownOriginalUrl: url,
+                  );
                 },
                 onMessage: (text) {
                   messenger

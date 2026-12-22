@@ -284,22 +284,31 @@ final class PluginFeedSource extends FeedSource {
     final remoteId = pluginText(raw['id'], max: 128);
     if (remoteId == null) return (item: null, evidence: null, incomplete: true);
     final id = descriptor.workId(remoteId);
-    final tags = pluginTags(raw['tags']);
+    final parsedTags = parsePluginTags(raw['tags']);
+    final tags = parsedTags.tags;
+    final blockedTags = {
+      ...row.blockedTagEvidence,
+      ...parsedTags.blockedEvidence,
+    };
     final declared = pluginRating(raw['rating']);
     final rating = row.trustedBooruRating ??
         (declared == ContentRating.adult
             ? ContentRating.adult
             : ContentRating.sensitive);
+    final evidenceTags = List<String>.unmodifiable({
+      ...?tags,
+      ...blockedTags,
+    });
     final evidence = FeedSafetyEvidence(
       itemId: id,
-      tags: tags ?? const [],
+      tags: evidenceTags,
       rating: rating,
       hasExplicitAdultRating: declared == ContentRating.adult,
     );
     if (tags == null || declared == null) {
       return (item: null, evidence: evidence, incomplete: true);
     }
-    if (tags.any(ContentRules.isBlockedTag)) {
+    if (evidenceTags.any(ContentRules.isBlockedTag)) {
       return (item: null, evidence: evidence, incomplete: false);
     }
     final media = _mediaUris(raw, base, descriptor.mediaHosts);
@@ -323,6 +332,14 @@ final class PluginFeedSource extends FeedSource {
     if (kind == MediaKind.video && media.any((uri) => uri.hasQuery)) {
       return (item: null, evidence: evidence, incomplete: true);
     }
+    final isBooruTemplate = manifest.template != null;
+    final hasVerifiedDownloadLink = media.length == 1 &&
+        row.downloadLinks.any((link) =>
+            pluginLink(link, base, descriptor.mediaHosts) == media.single);
+    final hasVerifiedOriginal = kind == MediaKind.image
+        ? (!isBooruTemplate ||
+            (row.hasVerifiedOriginal && hasVerifiedDownloadLink))
+        : hasVerifiedDownloadLink;
     final gallery = _PluginWork(
       runtime: runtime,
       remoteId: remoteId,
@@ -332,14 +349,13 @@ final class PluginFeedSource extends FeedSource {
       preview: preview,
       opaqueHandles: kind == MediaKind.image,
       allowDownload: capabilities.supportsLocalSave &&
-          (kind == MediaKind.image ||
-              (media.length == 1 &&
+          (kind == MediaKind.image
+              ? hasVerifiedOriginal
+              : (media.length == 1 &&
                   reusableOnlineImageLink(media.single.toString()) != null &&
                   RegExp(r'\.(mp4|webm)$', caseSensitive: false)
                       .hasMatch(media.single.path) &&
-                  row.downloadLinks.any((link) =>
-                      pluginLink(link, base, descriptor.mediaHosts) ==
-                      media.single))),
+                  hasVerifiedDownloadLink)),
       needsDetail: capabilities.supportsLazyOriginalResolution ||
           (kind == MediaKind.video && manifest.rules?.detail != null),
       bookmark: capabilities.supportsOnlineBookmarks &&
@@ -356,6 +372,7 @@ final class PluginFeedSource extends FeedSource {
         kind: kind,
         rating: rating,
         hasExplicitAdultRating: declared == ContentRating.adult,
+        hasVerifiedOriginal: hasVerifiedOriginal,
         mediaUrl:
             kind == MediaKind.image ? gallery.cover : gallery.reusableMediaUrl!,
         thumbnailUrl: gallery.preview,
@@ -426,11 +443,7 @@ final class _PluginWork implements PluginWorkAccess {
       for (final uri in original)
         opaqueHandles ? _remember(uri) : uri.toString(),
     ];
-    _cover = preview == null
-        ? null
-        : opaqueHandles
-            ? _remember(preview)
-            : preview.toString();
+    _cover = preview == null ? null : _remember(preview);
   }
 
   final PluginRuntime runtime;
@@ -492,9 +505,8 @@ final class _PluginWork implements PluginWorkAccess {
           : _byKey[_original.firstOrNull!]?.toString())
       : _original.firstOrNull;
   @override
-  String? get reusablePreviewUrl => opaqueHandles
-      ? (_cover == null ? null : _byKey[_cover]?.toString())
-      : _cover;
+  String? get reusablePreviewUrl =>
+      _cover == null ? null : _byKey[_cover]?.toString();
   @override
   Object get cacheScope => runtime;
 
@@ -521,12 +533,12 @@ final class _PluginWork implements PluginWorkAccess {
   @override
   Future<Uint8List> readImage(
       String handle, bool Function() stillNeeded) async {
-    if (!opaqueHandles) {
+    if (!opaqueHandles && handle != _cover) {
       throw const PluginDocumentError('该插件媒体不是图片。');
     }
     bool ready() => active && stillNeeded();
     if (!ready()) throw const PluginCancelled();
-    if (needsDetail && (handle != _cover || handle == cover)) {
+    if (opaqueHandles && needsDetail && (handle != _cover || handle == cover)) {
       final verified = await gallery(ready);
       if (!verified.contains(handle) && handle != cover) {
         throw const PluginDocumentError('详情未确认该原图。');
@@ -566,10 +578,13 @@ final class _PluginWork implements PluginWorkAccess {
     final detail = manifest.descriptor.protocol == SourcePluginProtocol.html
         ? parseHtmlDetail(rules, response)
         : parseJsonDetail(rules, response);
-    final tags = pluginTags(detail.values['tags']);
+    final parsedTags = parsePluginTags(detail.values['tags']);
+    final tags = parsedTags.tags;
     final newRating = pluginRating(detail.values['rating']);
     if (pluginText(detail.values['id'], max: 128) != remoteId ||
         tags == null ||
+        detail.blockedTagEvidence.isNotEmpty ||
+        parsedTags.blockedEvidence.isNotEmpty ||
         newRating == null ||
         newRating.index > rating.index ||
         tags.any((tag) =>

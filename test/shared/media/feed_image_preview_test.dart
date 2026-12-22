@@ -13,6 +13,7 @@ import 'package:hako/features/discover/feed_channel_card.dart';
 import 'package:hako/features/discover/feed_image_preview.dart';
 import 'package:hako/features/discover/feed_original_image.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/model/plugin_work_access.dart';
 import 'package:hako/features/discover/original_request_queue.dart';
 import 'package:hako/shared/image_viewer_page.dart';
 import 'package:hako/shared/media/image_view_load_issue.dart';
@@ -1073,4 +1074,107 @@ void main() {
     expect(find.text('1/3'), findsOneWidget);
     expect(_rendered(tester, find.byType(InteractiveViewer)).image?.width, 20);
   });
+
+  testWidgets('FeedDetailGalleryPreview 在 pluginAccess 对象更换时重置旧图集与忽略过期回调',
+      (tester) async {
+    final pngBytes = (await tester.runAsync(() async {
+      final image = await createTestImage(width: 24, height: 24);
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      return data!.buffer.asUint8List();
+    }))!;
+    final accessA =
+        _StubPluginAccess('plugin:org.example.p:p.example:1', pngBytes);
+    final accessB =
+        _StubPluginAccess('plugin:org.example.p:p.example:1', pngBytes);
+    const handle0 = 'hako-plugin-image:p0';
+    const handle1 = 'hako-plugin-image:p1';
+    final firstCompleter = Completer<List<String?>?>();
+    var resolveCalls = 0;
+
+    FeedItem pluginItem(PluginWorkAccess access) => FeedItem(
+          id: 'plugin:org.example.p:p.example:1',
+          source: SourceId.custom,
+          kind: MediaKind.image,
+          rating: ContentRating.general,
+          mediaUrl: handle0,
+          pageUrl: 'https://p.example/1',
+          authorName: '',
+          tags: const ['sky'],
+          publishedAt: DateTime.utc(2026),
+          pluginAccess: access,
+        );
+
+    Widget buildPreview(PluginWorkAccess access) => _host(
+          FeedDetailGalleryPreview(
+            item: pluginItem(access),
+            gridImage: null,
+            resolvePages: (item, stillNeeded, {refresh = false}) {
+              resolveCalls++;
+              if (identical(item.pluginAccess, accessA)) {
+                return firstCompleter.future;
+              }
+              return Future.value([handle0, handle1]);
+            },
+          ),
+        );
+
+    await tester.pumpWidget(buildPreview(accessA));
+    await tester.pump();
+    expect(resolveCalls, 1);
+
+    await tester.pumpWidget(buildPreview(accessB));
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(resolveCalls, 2);
+    expect(find.text('1/2'), findsOneWidget);
+
+    firstCompleter.complete(
+        [handle0, 'hako-plugin-image:stale1', 'hako-plugin-image:stale2']);
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    expect(find.text('1/3'), findsNothing);
+    expect(accessB.reads, contains(handle0));
+  });
+}
+
+final class _StubPluginAccess implements PluginWorkAccess {
+  _StubPluginAccess(this.workId, this.bytes);
+
+  @override
+  final String workId;
+  final Uint8List bytes;
+  final reads = <String>[];
+
+  @override
+  bool get active => true;
+  @override
+  List<String> get detailTags => const [];
+  @override
+  String? originalImageUrl(String handle) => null;
+  @override
+  Future<void> verifyVideoDownload() async {}
+  @override
+  http.Client openVideoClient() => throw UnimplementedError();
+  @override
+  bool get canBookmark => false;
+  @override
+  bool get canSaveLocally => false;
+  @override
+  String? get reusableMediaUrl => null;
+  @override
+  String? get reusablePreviewUrl => null;
+  @override
+  Object get cacheScope => this;
+  @override
+  bool get hasGallery => true;
+  @override
+  Future<Uint8List> readImage(
+      String handle, bool Function() stillNeeded) async {
+    reads.add(handle);
+    return bytes;
+  }
+
+  @override
+  Future<List<String>> gallery(bool Function() stillNeeded) async => const [];
 }

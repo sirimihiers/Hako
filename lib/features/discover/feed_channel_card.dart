@@ -267,7 +267,10 @@ class _FeedChannelCardState extends State<FeedChannelCard> {
     );
     final best = bestFeedImageUrl(item);
     final fallbackUrl = item.thumbnailUrl ??
-        (data.isVideo && widget.fallbackToMediaUrl && item.mediaUrl.isNotEmpty
+        (data.isVideo &&
+                !item.isPluginWork &&
+                widget.fallbackToMediaUrl &&
+                item.mediaUrl.isNotEmpty
             ? item.mediaUrl
             : null);
     // A provider may use its original as both URLs. In that case it is not

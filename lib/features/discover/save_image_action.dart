@@ -11,6 +11,8 @@ import 'data/content_rules.dart';
 import 'image_saver.dart';
 import 'model/feed_item.dart';
 
+const unverifiedOriginalImageMessage = '站方未提供原图或禁止下载，仅支持浏览预览。';
+
 typedef _TargetKey = ({String workId, Object? scope, String? handle});
 
 final class _TargetState {
@@ -195,6 +197,15 @@ class ImageBookmark extends ChangeNotifier implements ImageArchive {
     final initialKey = _resolveAlias(requestedKey);
     final initialState = _stateFor(initialKey, create: true);
     if (initialState.busy || initialState.receipt != null) return null;
+
+    if (!item.hasVerifiedOriginal) {
+      return (
+        message: unverifiedOriginalImageMessage,
+        target: initialKey,
+        owner: null,
+        receipt: null,
+      );
+    }
 
     if (item.isPluginWork && selection.missing) {
       return (
@@ -488,6 +499,10 @@ class _SaveImageActionState extends State<SaveImageAction> {
 
   Future<void> _handleExportTap() async {
     if (_exporting) return;
+    if (!widget.bookmark.item.hasVerifiedOriginal) {
+      widget.onMessage(unverifiedOriginalImageMessage);
+      return;
+    }
     setState(() => _exporting = true);
     try {
       final msg = await widget.onExportToLocal();

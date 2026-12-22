@@ -24,6 +24,17 @@ import 'video_download_action.dart';
 import 'video_progress_store.dart';
 import 'video_saver.dart';
 
+const pluginVideoDirectPlayBlockedMessage =
+    '插件视频暂不支持直接在线播放；允许下载的影片可先保存到本地后离线播放。';
+
+bool _isLocalFilePlaybackUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  return uri != null && uri.scheme == 'file';
+}
+
+bool _isBlockedPluginRemotePlayback(FeedItem? item, String url) =>
+    item?.isPluginWork == true && !_isLocalFilePlaybackUrl(url);
+
 /// 视频播放页：直接按地址在线播放（HLS 或 mp4），边看边加载，不先下载。
 ///
 /// 播放器自带播放、暂停、进度和全屏控件。播放失败时把原因显示在画面上。
@@ -49,6 +60,7 @@ class VideoPlayerPage extends StatefulWidget {
     this.qualityPreference,
     this.customBlockedTagsStore,
     this.canAccess,
+    this.canDownload,
     this.accessChanges,
     this.onAccessRevoked,
     this.onPlaybackStarted,
@@ -77,6 +89,7 @@ class VideoPlayerPage extends StatefulWidget {
   final HanimeQualityPreference? qualityPreference;
   final CustomBlockedTagsStore? customBlockedTagsStore;
   final bool Function()? canAccess;
+  final bool Function()? canDownload;
   final Listenable? accessChanges;
   final VoidCallback? onAccessRevoked;
 
@@ -141,25 +154,54 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   double? _progress;
   VideoDownloadCancelToken? _cancelToken;
 
+  void _setAccessListeners({
+    required Listenable? accessChanges,
+    required Listenable? customBlockedTagsStore,
+    required bool listen,
+  }) {
+    void apply(Listenable listenable) {
+      if (listen) {
+        listenable.addListener(_onAccessChanged);
+      } else {
+        listenable.removeListener(_onAccessChanged);
+      }
+    }
+
+    if (accessChanges != null) apply(accessChanges);
+    if (customBlockedTagsStore != null &&
+        !identical(customBlockedTagsStore, accessChanges)) {
+      apply(customBlockedTagsStore);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    widget.accessChanges?.addListener(_onAccessChanged);
-    widget.customBlockedTagsStore?.addListener(_onAccessChanged);
+    _setAccessListeners(
+      accessChanges: widget.accessChanges,
+      customBlockedTagsStore: widget.customBlockedTagsStore,
+      listen: true,
+    );
     unawaited(_open());
   }
 
   @override
   void didUpdateWidget(covariant VideoPlayerPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.accessChanges != widget.accessChanges) {
-      oldWidget.accessChanges?.removeListener(_onAccessChanged);
-      widget.accessChanges?.addListener(_onAccessChanged);
-    }
-    if (oldWidget.customBlockedTagsStore != widget.customBlockedTagsStore) {
-      oldWidget.customBlockedTagsStore?.removeListener(_onAccessChanged);
-      widget.customBlockedTagsStore?.addListener(_onAccessChanged);
+    if (!identical(oldWidget.accessChanges, widget.accessChanges) ||
+        !identical(
+            oldWidget.customBlockedTagsStore, widget.customBlockedTagsStore)) {
+      _setAccessListeners(
+        accessChanges: oldWidget.accessChanges,
+        customBlockedTagsStore: oldWidget.customBlockedTagsStore,
+        listen: false,
+      );
+      _setAccessListeners(
+        accessChanges: widget.accessChanges,
+        customBlockedTagsStore: widget.customBlockedTagsStore,
+        listen: true,
+      );
     }
     _onAccessChanged();
   }
@@ -192,8 +234,11 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
     }
     WidgetsBinding.instance.removeObserver(this);
     // 离开页面就停掉还没下完的保存。
-    widget.accessChanges?.removeListener(_onAccessChanged);
-    widget.customBlockedTagsStore?.removeListener(_onAccessChanged);
+    _setAccessListeners(
+      accessChanges: widget.accessChanges,
+      customBlockedTagsStore: widget.customBlockedTagsStore,
+      listen: false,
+    );
     _startup?.close();
     _cancelToken?.cancel();
     _recordProgress(force: true);
@@ -217,7 +262,17 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                   .isAllowedByBlacklist(item));
 
   void _onAccessChanged() {
-    if (!_blocked && !_canAccess(widget.item)) unawaited(_revokeAccess());
+    if (!_blocked && !_canAccess(widget.item)) {
+      unawaited(_revokeAccess());
+      return;
+    }
+    final checkDownload = widget.canDownload;
+    if (mounted && !_blocked && checkDownload != null) {
+      if (!checkDownload()) {
+        _cancelToken?.cancel();
+      }
+      setState(() {});
+    }
   }
 
   Future<void> _revokeAccess() async {
@@ -365,6 +420,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         await _revokeAccess();
         return;
       }
+      if (_isBlockedPluginRemotePlayback(item, _activeUrl)) {
+        setState(() {
+          _issue = const PlaybackIssue(
+            pluginVideoDirectPlayBlockedMessage,
+            denied: true,
+            timedOut: false,
+          );
+          _playbackFailed = true;
+          _ready = false;
+        });
+        return;
+      }
 
       final key = _historyKey;
       Duration? start = widget.initialPosition;
@@ -458,6 +525,18 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
         });
       }
       if (!active()) return;
+      if (_isBlockedPluginRemotePlayback(item, _activeUrl)) {
+        setState(() {
+          _issue = const PlaybackIssue(
+            pluginVideoDirectPlayBlockedMessage,
+            denied: true,
+            timedOut: false,
+          );
+          _playbackFailed = true;
+          _ready = false;
+        });
+        return;
+      }
       startup = item == null
           ? null
           : (PlaybackDiagnostics(item.source, PlaybackStage.media)
@@ -516,7 +595,13 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
   }
 
   Future<void> _retry() async {
-    if (_blocked || _opening || _retrying || !_canAccess(widget.item)) return;
+    if (_blocked ||
+        _opening ||
+        _retrying ||
+        !_canAccess(widget.item) ||
+        _isBlockedPluginRemotePlayback(widget.item, _activeUrl)) {
+      return;
+    }
     _retrying = true;
     try {
       setState(() {
@@ -941,14 +1026,19 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
               !_playbackFailed &&
               item != null &&
               !item.source.isOnlineOnly &&
-              (item.pluginAccess?.canSaveLocally ?? true))
+              item.hasVerifiedOriginal &&
+              (item.pluginAccess?.canSaveLocally ?? true) &&
+              (widget.canDownload?.call() ?? true))
             if (widget.saver != null)
               _saveButton(item)
             else if (item.source == SourceId.danbooru || item.isPluginWork)
               VideoDownloadAction(
                   item: item,
                   compact: true,
-                  canAccess: () => mounted && _canAccess(item)),
+                  canAccess: () =>
+                      mounted &&
+                      _canAccess(item) &&
+                      (widget.canDownload?.call() ?? true)),
           if (!_blocked && widget.onOpenWebsite != null)
             IconButton(
               tooltip: '转到原站播放',
@@ -983,7 +1073,8 @@ class _VideoPlayerPageState extends State<VideoPlayerPage>
                     style: const TextStyle(color: Colors.white),
                   ),
                   if (widget.onOpenWebsite == null &&
-                      widget.onPlaybackFailure == null) ...[
+                      widget.onPlaybackFailure == null &&
+                      !_isBlockedPluginRemotePlayback(item, _activeUrl)) ...[
                     const SizedBox(height: 12),
                     TextButton(
                       style: TextButton.styleFrom(

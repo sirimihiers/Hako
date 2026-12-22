@@ -622,6 +622,7 @@ List<DiscoverSourceOption> collectDiscoverSourceOptions({
     for (final source in activeSources) {
       // 不从旧控制器恢复用户已关闭的榜单。
       if (source is BooruRankingFeedSource) continue;
+      if (source is PluginFeedSource && !source.runtime.enabled) continue;
       final matched = map.values.any((o) => o.matchesFeedSource(source));
       if (!matched) {
         final option = _optionForFeedSource(source);
@@ -632,6 +633,15 @@ List<DiscoverSourceOption> collectDiscoverSourceOptions({
       }
     }
     for (final item in loadedItems) {
+      if (item.isPluginWork &&
+          !_allowsPluginFallback(
+            item,
+            prefs: prefs,
+            activeSources: activeSources,
+            requireSearch: false,
+          )) {
+        continue;
+      }
       final alreadyMatched = map.values.any((o) => o.matchesFeedItem(item));
       if (!alreadyMatched) {
         put(_optionForFeedItem(item));
@@ -743,7 +753,13 @@ List<DiscoverSourceOption> collectOnlineTagSearchSourceOptions({
   for (final source in activeSources) {
     if (source is BooruRankingFeedSource) continue;
     if (source is PluginFeedSource &&
-        !source.capabilities.supportsRemoteTagSearch) {
+        (!source.runtime.enabled ||
+            !source.capabilities.supportsRemoteTagSearch ||
+            (prefs != null &&
+                !prefs.registry.pluginChannels.any((entry) =>
+                    entry.runtime.enabled &&
+                    entry.runtime.manifest.id == source.manifest.id &&
+                    entry.channel.id == source.channel.id)))) {
       continue;
     }
     final matched = map.values.any((o) => o.matchesFeedSource(source));
@@ -757,6 +773,15 @@ List<DiscoverSourceOption> collectOnlineTagSearchSourceOptions({
   }
 
   for (final item in loadedItems) {
+    if (item.isPluginWork &&
+        !_allowsPluginFallback(
+          item,
+          prefs: prefs,
+          activeSources: activeSources,
+          requireSearch: true,
+        )) {
+      continue;
+    }
     final alreadyMatched = map.values.any((o) => o.matchesFeedItem(item));
     if (!alreadyMatched) {
       put(_optionForFeedItem(item));
@@ -889,20 +914,6 @@ DiscoverSourceOption _optionForFeedItem(FeedItem item) {
   if (item.source != SourceId.custom) {
     return DiscoverSourceOption.builtIn(item.source);
   }
-  if (_isPixivFeedItem(item)) {
-    final label = _pixivLabel(item);
-    return switch (label) {
-      'pixiv 关注' => DiscoverSourceOption.pixivFollowLatest(),
-      'pixiv 热门' => DiscoverSourceOption.pixivTop(),
-      'pixiv 榜单' => DiscoverSourceOption.pixivRanking(),
-      'pixiv 标签' => DiscoverSourceOption.pixivTagSearch(),
-      _ => DiscoverSourceOption.pixiv(),
-    };
-  }
-  if (_isXFeedItem(item)) {
-    return DiscoverSourceOption.x();
-  }
-
   final label = (item.sourceLabelOverride ?? '').trim();
   final effectiveHost = _bareHost(_hostOfUrl(item.pageUrl));
   if (item.isPluginWork) {
@@ -924,6 +935,19 @@ DiscoverSourceOption _optionForFeedItem(FeedItem item) {
       matchLabels: {displayLabel.toLowerCase()},
       matchConfigIds: {if (pluginId != null) pluginId},
     );
+  }
+  if (_isPixivFeedItem(item)) {
+    final pixivLabel = _pixivLabel(item);
+    return switch (pixivLabel) {
+      'pixiv 关注' => DiscoverSourceOption.pixivFollowLatest(),
+      'pixiv 热门' => DiscoverSourceOption.pixivTop(),
+      'pixiv 榜单' => DiscoverSourceOption.pixivRanking(),
+      'pixiv 标签' => DiscoverSourceOption.pixivTagSearch(),
+      _ => DiscoverSourceOption.pixiv(),
+    };
+  }
+  if (_isXFeedItem(item)) {
+    return DiscoverSourceOption.x();
   }
   final configId = _extractCustomConfigId(item.id);
 
@@ -1018,7 +1042,48 @@ bool _isXFeedSource(FeedSource source) {
       source.key.toLowerCase().startsWith('x:');
 }
 
+bool _allowsPluginFallback(
+  FeedItem item, {
+  required SourcesPreferences? prefs,
+  required List<FeedSource> activeSources,
+  required bool requireSearch,
+}) {
+  final pluginId = _extractPluginId(item.id);
+  if (pluginId == null) return false;
+  if (prefs != null) {
+    return prefs.registry.pluginChannels.any((entry) {
+      if (!entry.runtime.enabled || entry.runtime.manifest.id != pluginId) {
+        return false;
+      }
+      if (requireSearch &&
+          !entry.runtime
+              .capabilitiesFor(entry.channel)
+              .supportsRemoteTagSearch) {
+        return false;
+      }
+      return DiscoverSourceOption.fromPluginChannel(
+        entry.runtime,
+        entry.channel,
+      ).matchesFeedItem(item);
+    });
+  }
+  if (!requireSearch) return true;
+  return activeSources.any((source) {
+    if (source is! PluginFeedSource ||
+        !source.runtime.enabled ||
+        source.manifest.id != pluginId ||
+        !source.capabilities.supportsRemoteTagSearch) {
+      return false;
+    }
+    return DiscoverSourceOption.fromPluginChannel(
+      source.runtime,
+      source.channel,
+    ).matchesFeedItem(item);
+  });
+}
+
 bool _isPixivFeedItem(FeedItem item) {
+  if (item.isPluginWork) return false;
   if (item.id.toLowerCase().startsWith('pixiv:')) return true;
   if (_isPixivHost(_hostOfUrl(item.pageUrl))) return true;
   final override = _pixivLabel(item);
@@ -1032,6 +1097,7 @@ String _pixivLabel(FeedItem item) =>
     (item.sourceLabelOverride ?? '').trim().toLowerCase();
 
 bool _isXFeedItem(FeedItem item) {
+  if (item.isPluginWork) return false;
   if (item.id.toLowerCase().startsWith('x:')) return true;
   if (_isXHost(_hostOfUrl(item.pageUrl))) return true;
   final override = (item.sourceLabelOverride ?? '').trim().toLowerCase();

@@ -44,6 +44,7 @@ void openOnlineVideo(
   required NsfwFilter nsfwFilter,
   CustomBlockedTagsStore? customBlockedTagsStore,
   bool Function()? canAccess,
+  bool Function()? canDownload,
   Listenable? accessChanges,
   VideoProgressStore? progressStore,
   bool resumeWithoutPrompt = false,
@@ -53,6 +54,16 @@ void openOnlineVideo(
   HanimeVerificationRunner? verifyHanime,
 }) {
   if (canAccess?.call() == false) return;
+  if (item.isPluginWork) {
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text(pluginVideoDirectPlayBlockedMessage),
+        ),
+      );
+    return;
+  }
   Navigator.of(context).push(MaterialPageRoute<void>(
     builder: (_) => item.source.usesHanimePlayer
         ? HanimePlayerPage(
@@ -77,14 +88,18 @@ void openOnlineVideo(
             initialPosition: initialPosition,
             customBlockedTagsStore: customBlockedTagsStore,
             canAccess: canAccess,
+            canDownload: canDownload,
             accessChanges: accessChanges,
             onPlaybackStarted: onPlaybackStarted,
           ),
   ));
 }
 
-String? videoHint(FeedItem item) =>
-    item.source.usesHanimePlayer ? '仅在线播放。可在来源菜单的「Hanime1 · 在线书签」中重新打开。' : null;
+String? videoHint(FeedItem item) => item.source.usesHanimePlayer
+    ? '仅在线播放。可在来源菜单的「Hanime1 · 在线书签」中重新打开。'
+    : item.isPluginWork
+        ? pluginVideoDirectPlayBlockedMessage
+        : null;
 
 Widget? onlineVideoAction(
   FeedItem item,

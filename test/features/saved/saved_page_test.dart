@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:ffi' hide Size;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -6,6 +7,9 @@ import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:media_kit/generated/libmpv/bindings.dart';
+import 'package:media_kit/media_kit.dart';
+import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 
 import 'package:hako/features/discover/data/content_rules.dart';
@@ -18,6 +22,8 @@ import 'package:hako/features/saved/data/saved_database.dart';
 import 'package:hako/features/saved/data/saved_repository.dart';
 import 'package:hako/features/saved/saved_media_detail.dart';
 import 'package:hako/features/saved/saved_page.dart';
+import 'package:hako/features/video/video_player_page.dart';
+import 'package:hako/features/video/video_progress_store.dart';
 import 'package:hako/shared/channel/channel_filter_bubble.dart';
 import 'package:hako/shared/channel/channel_media_filter_bar.dart';
 import 'package:hako/shared/media/channel_media_detail.dart';
@@ -779,4 +785,133 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
     await tester.runAsync(() => repository.database.close());
   });
+
+  testWidgets('本地视频播放中新增屏蔽词时即时撤权停播', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '视频画师',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/video-revoke',
+        kind: MediaKind.video,
+        tags: const ['blue sky'],
+      ),
+    ]);
+    final video =
+        (await tester.runAsync(() => repository.database.watchActive().first))!
+            .single;
+    final blocked = CustomBlockedTagsStore.memory();
+    addTearDown(blocked.dispose);
+    final backend = _LocalNativeBackend();
+    late ChannelMediaDetail detail;
+    VideoPlayerPage? pushedPlayer;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(builder: (context) {
+          detail = buildSavedMediaDetail(
+            context,
+            repository: repository,
+            item: video,
+            customBlockedTagsStore: blocked,
+            buildVideoPlayer: (page) {
+              pushedPlayer = page;
+              return VideoPlayerPage(
+                url: page.url,
+                title: page.title,
+                progressKey: page.progressKey,
+                progressStore: VideoProgressStore(),
+                customBlockedTagsStore: page.customBlockedTagsStore,
+                canAccess: page.canAccess,
+                accessChanges: page.accessChanges,
+                onPlaybackStarted: page.onPlaybackStarted,
+                createController: () => _LocalVideoController(backend),
+              );
+            },
+          )!;
+          return const SizedBox.shrink();
+        }),
+      ),
+    ));
+    detail.onPlayVideo!();
+    await tester.pumpAndSettle();
+    expect(pushedPlayer?.canAccess, isNotNull);
+    expect(identical(pushedPlayer?.accessChanges, blocked), isTrue);
+    expect(backend.openCalls, 1);
+
+    await tester.runAsync(() => blocked.add('blue_sky'));
+    await tester.pumpAndSettle();
+    expect(backend.stops, greaterThanOrEqualTo(1));
+    expect(find.text('这条内容已被屏蔽。'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => repository.database.close());
+  });
+}
+
+class _LocalBackendEvents extends PlatformPlayer {
+  _LocalBackendEvents() : super(configuration: const PlayerConfiguration());
+}
+
+class _LocalNativeBackend implements NativePlayer {
+  final _events = _LocalBackendEvents();
+  int openCalls = 0;
+  int stops = 0;
+
+  @override
+  PlayerConfiguration get configuration => _events.configuration;
+  @override
+  PlayerState get state => _events.state;
+  @override
+  PlayerStream get stream => _events.stream;
+
+  @override
+  Future<void> observeEvent(
+    int event,
+    Future<void> Function(Pointer<mpv_event>) listener, {
+    bool waitForInitialization = true,
+  }) async {
+    expect(event, mpv_event_id.MPV_EVENT_END_FILE);
+  }
+
+  @override
+  Future<void> open(
+    Playable playable, {
+    bool play = true,
+    bool synchronized = true,
+  }) async {
+    openCalls++;
+  }
+
+  @override
+  Future<void> stop({
+    bool open = false,
+    bool notify = true,
+    bool synchronized = true,
+  }) async {
+    stops++;
+  }
+
+  @override
+  Future<void> dispose({bool synchronized = true}) async {
+    await _events.dispose();
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _LocalVideoController implements VideoController {
+  _LocalVideoController(_LocalNativeBackend backend)
+      : player = Player(platformPlayer: backend);
+
+  @override
+  final Player player;
+
+  @override
+  final notifier = ValueNotifier<PlatformVideoController?>(null);
+
+  @override
+  Future<void> get waitUntilFirstFrameRendered => Future.value();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

@@ -167,7 +167,7 @@ List<FeedItem> parseDanbooruPosts(
 
     final resolved = _resolveMedia(raw);
     if (resolved == null) continue;
-    final (kind, mediaUrl, thumbUrl) = resolved;
+    final (kind, mediaUrl, thumbUrl, hasVerifiedOriginal) = resolved;
 
     final tags = _splitTags(raw['tag_string']);
     final pageUrl = 'https://$host/posts/$id';
@@ -187,6 +187,7 @@ List<FeedItem> parseDanbooruPosts(
         kind: kind,
         rating: rating,
         hasExplicitAdultRating: rating == ContentRating.adult,
+        hasVerifiedOriginal: hasVerifiedOriginal,
         mediaUrl: mediaUrl,
         thumbnailUrl: thumbUrl,
         pageUrl: pageUrl,
@@ -208,40 +209,64 @@ List<FeedItem> parseDanbooruPosts(
   return items;
 }
 
-/// 解析媒体类型、原文件/播放地址和缩略图。
+bool _danbooruDownloadAllowed(Map<String, dynamic> raw) =>
+    raw['is_banned'] != true &&
+    raw['is_deleted'] != true &&
+    raw['is_flagged'] != true &&
+    raw['downloadable'] != false &&
+    raw['can_download'] != false;
+
+/// 解析媒体类型、原文件/播放地址、缩略图以及是否存在已确认原图。
 /// 兼容 mp4/webm 直链视频，以及 ugoira(zip) 在 `media_asset.variants` 里提供的 sample mp4。
-(MediaKind, String, String?)? _resolveMedia(Map<String, dynamic> raw) {
+(MediaKind, String, String?, bool)? _resolveMedia(Map<String, dynamic> raw) {
   final fileUrl = _httpUrl(raw['file_url']);
   final largeUrl = _httpUrl(raw['large_file_url']);
   final previewUrl = _httpUrl(raw['preview_file_url']);
   final ext = (raw['file_ext']?.toString() ?? '').toLowerCase();
+  final downloadAllowed = _danbooruDownloadAllowed(raw);
 
   if (_videoExts.contains(ext) && fileUrl != null) {
-    return (MediaKind.video, fileUrl, previewUrl ?? largeUrl);
+    return (MediaKind.video, fileUrl, previewUrl ?? largeUrl, downloadAllowed);
   }
 
   // Ugoira 原始文件是 zip，如果 media_asset.variants 里有转码好的 mp4/webm 变体就直接按视频播。
   if (ext == 'zip') {
     final variantVideo = _findVideoVariant(raw['media_asset']);
     if (variantVideo != null) {
-      return (MediaKind.video, variantVideo, previewUrl ?? largeUrl);
+      return (
+        MediaKind.video,
+        variantVideo,
+        previewUrl ?? largeUrl,
+        downloadAllowed,
+      );
     }
     return null;
   }
 
   final imageUrl = fileUrl ?? largeUrl;
+  final hasVerifiedOriginal = fileUrl != null && downloadAllowed;
   if (_imageExts.contains(ext) && imageUrl != null) {
-    return (MediaKind.image, imageUrl, largeUrl ?? previewUrl ?? imageUrl);
+    return (
+      MediaKind.image,
+      imageUrl,
+      largeUrl ?? previewUrl ?? imageUrl,
+      hasVerifiedOriginal,
+    );
   }
 
   // 缺 file_ext 但给了有效地址时，按路径后缀兜底判断。
   if (imageUrl != null) {
     final path = Uri.tryParse(imageUrl)?.path.toLowerCase() ?? '';
     if (_videoExts.any((e) => path.endsWith('.$e'))) {
-      return (MediaKind.video, imageUrl, previewUrl);
+      return (MediaKind.video, imageUrl, previewUrl, hasVerifiedOriginal);
     }
     if (_imageExts.any((e) => path.endsWith('.$e'))) {
-      return (MediaKind.image, imageUrl, largeUrl ?? previewUrl ?? imageUrl);
+      return (
+        MediaKind.image,
+        imageUrl,
+        largeUrl ?? previewUrl ?? imageUrl,
+        hasVerifiedOriginal,
+      );
     }
   }
   return null;

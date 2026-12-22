@@ -40,6 +40,7 @@ ChannelMediaDetail? buildSavedMediaDetail(
   CustomBlockedTagsStore? customBlockedTagsStore,
   Object? motionTag,
   ImageProvider<Object>? motionFrame,
+  Widget Function(VideoPlayerPage page)? buildVideoPlayer,
 }) {
   bool canAccess() => allowsSavedItem(item, customBlockedTagsStore);
   if (!canAccess()) return null;
@@ -104,34 +105,40 @@ ChannelMediaDetail? buildSavedMediaDetail(
     }
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (context) => VideoPlayerPage(
-          url: Uri.file(filePath).toString(),
-          title: item.authorName,
-          progressKey: VideoProgressKey.forFile(item.sha256),
-          onPlaybackStarted: () {
-            if (!canAccess()) return;
-            final source = SourceId.values.firstWhere(
-              (value) => value.name == item.source,
-              orElse: () => SourceId.custom,
-            );
-            unawaited(
-              BrowseHistoryStore.shared.recordEntry(
-                BrowseHistoryEntry(
-                  id: 'saved:${item.sha256}',
-                  itemId: 'saved:${item.sha256}',
-                  kind: MediaKind.video,
-                  source: source,
-                  title: item.authorName,
-                  authorName: savedAuthorLabel(item),
-                  pageUrl: item.pageUrl,
-                  rating: rating,
-                  tags: tags,
-                  viewedAt: DateTime.now(),
+        builder: (context) {
+          final player = VideoPlayerPage(
+            url: Uri.file(filePath).toString(),
+            title: item.authorName,
+            progressKey: VideoProgressKey.forFile(item.sha256),
+            customBlockedTagsStore: customBlockedTagsStore,
+            canAccess: canAccess,
+            accessChanges: customBlockedTagsStore,
+            onPlaybackStarted: () {
+              if (!canAccess()) return;
+              final source = SourceId.values.firstWhere(
+                (value) => value.name == item.source,
+                orElse: () => SourceId.custom,
+              );
+              unawaited(
+                BrowseHistoryStore.shared.recordEntry(
+                  BrowseHistoryEntry(
+                    id: 'saved:${item.sha256}',
+                    itemId: 'saved:${item.sha256}',
+                    kind: MediaKind.video,
+                    source: source,
+                    title: item.authorName,
+                    authorName: savedAuthorLabel(item),
+                    pageUrl: item.pageUrl,
+                    rating: rating,
+                    tags: tags,
+                    viewedAt: DateTime.now(),
+                  ),
                 ),
-              ),
-            );
-          },
-        ),
+              );
+            },
+          );
+          return buildVideoPlayer?.call(player) ?? player;
+        },
       ),
     );
   }
@@ -161,7 +168,11 @@ ChannelMediaDetail? buildSavedMediaDetail(
           await LocalMediaExporter.instance.saveNetworkImageToGallery(
         url,
         referer: page,
+        checkAccess: () {
+          if (!canAccess()) throw const LocalMediaExportException('内容已被屏蔽。');
+        },
       );
+      if (!canAccess()) return '内容已被屏蔽。';
       return result.message;
     }
     if (onExportToLocal != null) {
@@ -170,6 +181,9 @@ ChannelMediaDetail? buildSavedMediaDetail(
     final result = await LocalMediaExporter.instance.saveLocalFileToGallery(
       filePath,
       isVideo: isVideo,
+      checkAccess: () {
+        if (!canAccess()) throw const LocalMediaExportException('内容已被屏蔽。');
+      },
     );
     return result.message;
   }

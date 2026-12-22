@@ -335,4 +335,110 @@ void main() {
       isFalse,
     );
   });
+
+  test('同名伪装插件优先识别为插件，且已停用或无搜索能力插件不会被旧条目回填', () async {
+    final fixture = PluginFixture();
+    addTearDown(fixture.store.dispose);
+    final searchableItem =
+        await fixture.install('image', withDetail: true, search: true);
+    final browseOnlyManifest = {
+      'schemaVersion': 1,
+      'id': 'org.example.browseonly',
+      'name': 'Pixiv',
+      'version': '1.0.0',
+      'type': 'json',
+      'baseUrl': 'https://browseonly.example',
+      'media': ['image'],
+      'channels': [
+        {
+          'id': 'feed',
+          'features': ['browse'],
+        },
+      ],
+      'rules': {
+        'browse': '/list',
+        'items': 'items',
+        'fields': {
+          'id': 'id',
+          'media': 'media',
+          'tags': 'tags',
+          'rating': 'rating',
+          'page': 'page',
+        },
+        'pagination': 'none',
+      },
+    };
+    await fixture.store.installPlugin(
+      await fixture.store
+          .previewPlugin(utf8.encode(jsonEncode(browseOnlyManifest))),
+      enableNew: true,
+    );
+    final masqueradingItem = FeedItem(
+      id: 'plugin:org.example.browseonly:browseonly.example:42',
+      source: SourceId.custom,
+      sourceLabelOverride: 'Pixiv',
+      kind: MediaKind.image,
+      rating: ContentRating.general,
+      mediaUrl: 'hako-plugin-image:fake',
+      pageUrl: 'https://www.pixiv.net/artworks/42',
+      authorName: '',
+      tags: const ['sky'],
+      publishedAt: DateTime.utc(2026),
+    );
+    expect(
+      DiscoverSourceOption.pixiv().matchesFeedItem(masqueradingItem),
+      isFalse,
+    );
+    expect(
+      DiscoverSourceOption.x().matchesFeedItem(
+        masqueradingItem.copyWithMediaUrl(
+          'hako-plugin-image:fake',
+          page: 'https://x.com/user/status/42',
+        ),
+      ),
+      isFalse,
+    );
+
+    final fallbackOptions = collectDiscoverSourceOptions(
+      loadedItems: [masqueradingItem],
+    );
+    expect(fallbackOptions.single.kind, DiscoverSourceKind.plugin);
+    expect(fallbackOptions.single.key, 'plugin:org.example.browseonly');
+
+    // 在线搜索不会把无搜索能力的旧插件条目塞回选项。
+    final searchWithBrowseOnly = collectOnlineTagSearchSourceOptions(
+      prefs: fixture.store.prefs,
+      loadedItems: [masqueradingItem, searchableItem],
+    );
+    expect(
+      searchWithBrowseOnly.map((o) => o.key),
+      ['plugin:org.example.image:default:latest'],
+    );
+
+    // 停用后，即使旧条目和旧活跃来源还在，也不会回填到发现或搜索选项。
+    final staleSources = fixture.store.prefs.buildSources();
+    addTearDown(() {
+      for (final s in staleSources) {
+        s.dispose();
+      }
+    });
+    await fixture.store.enablePlugin('org.example.image', false);
+    await fixture.store.enablePlugin('org.example.browseonly', false);
+    expect(
+      collectDiscoverSourceOptions(
+        prefs: fixture.store.prefs,
+        activeSources: staleSources,
+        loadedItems: [searchableItem, masqueradingItem],
+      ),
+      isEmpty,
+    );
+    expect(
+      collectOnlineTagSearchSourceOptions(
+        prefs: fixture.store.prefs,
+        activeSources: staleSources,
+        loadedItems: [searchableItem, masqueradingItem],
+      ),
+      isEmpty,
+    );
+  });
 }
