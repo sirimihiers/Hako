@@ -322,7 +322,7 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
                     resolveOriginal: host.sourcesStore?.resolvePixivOriginal,
                     onTap: (gridImage, originalUrl, motionTag) =>
                         itemActions.onTapItem(
-                      context,
+                      this.context,
                       item,
                       gridImage,
                       originalUrl,

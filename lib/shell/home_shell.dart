@@ -49,6 +49,7 @@ class _SelectTabIntent extends Intent {
 class _HomeShellState extends State<HomeShell> {
   static final List<_HomeShellState> _liveShells = <_HomeShellState>[];
 
+  final GlobalKey _pagesKey = GlobalKey();
   int _index = 0;
   bool _openingBrowser = false;
   late final SourcesStore _sourcesStore = createDefaultSourcesStore(
@@ -318,7 +319,7 @@ class _HomeShellState extends State<HomeShell> {
     // 在 Mac 上跑 flutter test 时会误走原生栏。
     final nativeGlass = PlatformVersion.isIOS26OrLater;
     final wide = !nativeGlass && MediaQuery.sizeOf(context).width >= 768;
-    final stack = IndexedStack(index: _index, children: pages);
+    final stack = IndexedStack(key: _pagesKey, index: _index, children: pages);
     return Shortcuts(
       shortcuts: <ShortcutActivator, Intent>{
         for (var i = 0; i < 4; i++) ...{
@@ -356,9 +357,15 @@ class _HomeShellState extends State<HomeShell> {
             autofocus: true,
             child: Scaffold(
               extendBody: nativeGlass,
-              body: wide
-                  ? Row(children: [_buildRail(context), Expanded(child: stack)])
-                  : stack,
+              body: Row(
+                children: [
+                  if (wide) _buildRail(context),
+                  Expanded(
+                    key: const ValueKey('home-pages'),
+                    child: stack,
+                  ),
+                ],
+              ),
               bottomNavigationBar: wide
                   ? null
                   : nativeGlass

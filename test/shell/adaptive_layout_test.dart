@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hako/features/discover/discover_page.dart';
 import 'package:hako/shared/image_viewer_page.dart';
 import 'package:hako/shared/media/channel_detail_sheet.dart';
 import 'package:hako/shared/media/channel_media_detail.dart';
@@ -109,4 +110,91 @@ void main() {
       }
     });
   }
+
+  testWidgets('HomeShell 横竖屏跨 768px 切换时不销毁标签页状态', (tester) async {
+    tester.view.physicalSize = const Size(411, 914);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const MaterialApp(home: HomeShell()));
+    await tester.pump();
+    final beforeElement = tester.element(find.byType(DiscoverPage));
+    expect(beforeElement.mounted, isTrue);
+
+    tester.view.physicalSize = const Size(914, 411);
+    await tester.pump();
+    expect(find.byType(NavigationRail), findsOneWidget);
+    final landscapeElement = tester.element(find.byType(DiscoverPage));
+    expect(identical(beforeElement, landscapeElement), isTrue);
+    expect(beforeElement.mounted, isTrue);
+
+    tester.view.physicalSize = const Size(411, 914);
+    await tester.pump();
+    expect(find.byType(NavigationRail), findsNothing);
+    expect(
+      identical(beforeElement, tester.element(find.byType(DiscoverPage))),
+      isTrue,
+    );
+  });
+
+  testWidgets('详情弹窗横竖屏跨 720px 切换时不卸载预览播放器状态', (tester) async {
+    tester.view.physicalSize = const Size(411, 914);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    var disposed = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showChannelMediaDetail(
+              context,
+              ChannelMediaDetail(
+                isVideo: true,
+                previewIsPlayer: true,
+                authorName: '作者',
+                sourceLabel: 'fixture',
+                pageUrl: 'https://example.test/v/1',
+                title: '测试视频',
+                preview: _LifecycleProbe(onDispose: () => disposed++),
+                localFollows: LocalAuthorFollows.memory(),
+              ),
+            ),
+            child: const Text('打开视频详情'),
+          ),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('打开视频详情'));
+    await tester.pumpAndSettle();
+    expect(disposed, 0);
+
+    tester.view.physicalSize = const Size(914, 411);
+    await tester.pump();
+    expect(disposed, 0);
+
+    tester.view.physicalSize = const Size(411, 914);
+    await tester.pump();
+    expect(disposed, 0);
+  });
+}
+
+class _LifecycleProbe extends StatefulWidget {
+  const _LifecycleProbe({required this.onDispose});
+  final VoidCallback onDispose;
+
+  @override
+  State<_LifecycleProbe> createState() => _LifecycleProbeState();
+}
+
+class _LifecycleProbeState extends State<_LifecycleProbe> {
+  @override
+  void dispose() {
+    widget.onDispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => const SizedBox(height: 120);
 }

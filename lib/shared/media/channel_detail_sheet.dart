@@ -92,6 +92,8 @@ Future<void> showChannelMediaDetail(
   final cardColor = channelCardColor(theme.brightness);
   final isDark = theme.brightness == Brightness.dark;
   final motion = detail.motion;
+  // 横竖屏切换跨 720px 阈值时，保持内联视频播放器与画廊预览不被卸载重建。
+  final previewKey = GlobalKey();
   final isCupertino = isCupertinoPlatform(context);
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
   final motionTag = !isCupertino &&
@@ -133,92 +135,95 @@ Future<void> showChannelMediaDetail(
           .where((action) => action.role == MediaDetailActionRole.destructive)
           .toList(growable: false);
       final activeMotion = detail.motion ?? motion;
-      final previewWidget = Builder(
-        builder: (context) {
-          final canOpenFullImage =
-              !detail.isVideo && detail.onOpenFullImage != null;
-          final stageBackdrop = isDark
-              ? Colors.white.withValues(alpha: 0.04)
-              : const Color(0xFFF3F5F6);
-          Widget mediaBox = ClipRRect(
-            borderRadius: BorderRadius.circular(14),
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                color: detail.isVideo ? null : stageBackdrop,
-              ),
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  minHeight: canOpenFullImage
-                      ? (detail.preview == null ? 120 : 44)
-                      : 0,
-                  // 图片按可用宽度和原比例完整展示，交给外层滚动；
-                  // 视频封面仍沿用固定高度上限。
-                  maxHeight: detail.isVideo ? 240 : double.infinity,
+      final previewWidget = KeyedSubtree(
+        key: previewKey,
+        child: Builder(
+          builder: (context) {
+            final canOpenFullImage =
+                !detail.isVideo && detail.onOpenFullImage != null;
+            final stageBackdrop = isDark
+                ? Colors.white.withValues(alpha: 0.04)
+                : const Color(0xFFF3F5F6);
+            Widget mediaBox = ClipRRect(
+              borderRadius: BorderRadius.circular(14),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: detail.isVideo ? null : stageBackdrop,
                 ),
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    SizedBox(width: double.infinity, child: detail.preview),
-                    if (detail.isVideo && !detail.previewIsPlayer)
-                      Container(
-                        decoration: const BoxDecoration(
-                          color: Color(0x73000000),
-                          shape: BoxShape.circle,
-                        ),
-                        padding: const EdgeInsets.all(6),
-                        child: const Icon(
-                          Icons.play_arrow_rounded,
-                          color: Colors.white,
-                          size: 32,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-            ),
-          );
-          if (motionTag != null) {
-            mediaBox = Hero(
-              tag: motionTag,
-              placeholderBuilder: retainChannelHeroFrame,
-              createRectTween: (begin, end) =>
-                  RectTween(begin: begin, end: end),
-              flightShuttleBuilder:
-                  (context, animation, direction, fromHero, toHero) {
-                if (direction == HeroFlightDirection.pop &&
-                    activeMotion?.allowPopFlight?.call() == false) {
-                  return const SizedBox.shrink();
-                }
-                final popFrame = direction == HeroFlightDirection.pop
-                    ? activeMotion?.resolvePopFrame?.call()
-                    : null;
-                final frame = ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
-                  child: Image(
-                    image: popFrame ?? activeMotion!.frame!,
-                    fit: BoxFit.cover,
-                    excludeFromSemantics: true,
-                    errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: canOpenFullImage
+                        ? (detail.preview == null ? 120 : 44)
+                        : 0,
+                    // 图片按可用宽度和原比例完整展示，交给外层滚动；
+                    // 视频封面仍沿用固定高度上限。
+                    maxHeight: detail.isVideo ? 240 : double.infinity,
                   ),
-                );
-                return activeMotion?.wrapFrame?.call(frame) ?? frame;
-              },
-              child: mediaBox,
-            );
-          }
-          if (canOpenFullImage) {
-            mediaBox = Semantics(
-              button: true,
-              label: '查看大图',
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: detail.onOpenFullImage,
-                child: mediaBox,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      SizedBox(width: double.infinity, child: detail.preview),
+                      if (detail.isVideo && !detail.previewIsPlayer)
+                        Container(
+                          decoration: const BoxDecoration(
+                            color: Color(0x73000000),
+                            shape: BoxShape.circle,
+                          ),
+                          padding: const EdgeInsets.all(6),
+                          child: const Icon(
+                            Icons.play_arrow_rounded,
+                            color: Colors.white,
+                            size: 32,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
             );
-          }
-          return mediaBox;
-        },
+            if (motionTag != null) {
+              mediaBox = Hero(
+                tag: motionTag,
+                placeholderBuilder: retainChannelHeroFrame,
+                createRectTween: (begin, end) =>
+                    RectTween(begin: begin, end: end),
+                flightShuttleBuilder:
+                    (context, animation, direction, fromHero, toHero) {
+                  if (direction == HeroFlightDirection.pop &&
+                      activeMotion?.allowPopFlight?.call() == false) {
+                    return const SizedBox.shrink();
+                  }
+                  final popFrame = direction == HeroFlightDirection.pop
+                      ? activeMotion?.resolvePopFrame?.call()
+                      : null;
+                  final frame = ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: Image(
+                      image: popFrame ?? activeMotion!.frame!,
+                      fit: BoxFit.cover,
+                      excludeFromSemantics: true,
+                      errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                    ),
+                  );
+                  return activeMotion?.wrapFrame?.call(frame) ?? frame;
+                },
+                child: mediaBox,
+              );
+            }
+            if (canOpenFullImage) {
+              mediaBox = Semantics(
+                button: true,
+                label: '查看大图',
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: detail.onOpenFullImage,
+                  child: mediaBox,
+                ),
+              );
+            }
+            return mediaBox;
+          },
+        ),
       );
       final content = SafeArea(
         top: false,
