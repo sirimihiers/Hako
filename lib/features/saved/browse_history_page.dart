@@ -579,12 +579,18 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
           ),
         ),
         TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.onSurface,
+          ),
           onPressed: visibleIds.isEmpty || allVisibleSelected
               ? null
               : () => _selectAllVisible(visible),
           child: const Text('全选当前筛选'),
         ),
         TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: Theme.of(context).colorScheme.onSurface,
+          ),
           onPressed:
               selectedVisibleCount == 0 ? null : () => _deleteSelected(visible),
           child: Text('删除选中（$selectedVisibleCount）'),

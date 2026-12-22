@@ -126,9 +126,11 @@ class _OnboardingPageState extends State<OnboardingPage> {
                             onPressed: _saving ? null : _finish,
                             style: FilledButton.styleFrom(
                               backgroundColor: channelAccent,
-                              foregroundColor: Colors.white,
+                              foregroundColor: HakoColors.onAccent,
                               disabledBackgroundColor:
                                   channelAccent.withValues(alpha: 0.45),
+                              disabledForegroundColor:
+                                  HakoColors.onAccent.withValues(alpha: 0.72),
                               elevation: 0,
                               minimumSize: const Size.fromHeight(48),
                               shape: RoundedRectangleBorder(

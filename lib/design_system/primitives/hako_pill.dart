@@ -20,7 +20,7 @@ class ChannelPillBadge extends StatelessWidget {
     return DecoratedBox(
       decoration: BoxDecoration(
         color: highlight
-            ? HakoColors.danger.withValues(alpha: 0.88)
+            ? HakoColors.dangerFill.withValues(alpha: 0.92)
             : Colors.black.withValues(alpha: 0.62),
         borderRadius: BorderRadius.circular(HakoRadius.pill),
         border: Border.all(

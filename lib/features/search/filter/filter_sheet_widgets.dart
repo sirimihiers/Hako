@@ -14,7 +14,7 @@ class TapModeToggle extends StatelessWidget {
   final bool excludeMode;
   final ValueChanged<bool> onChanged;
 
-  static const _excludeColor = Color(0xFFD93B58);
+  static const _excludeColor = HakoColors.dangerFill;
 
   @override
   Widget build(BuildContext context) {
@@ -38,12 +38,14 @@ class TapModeToggle extends StatelessWidget {
             label: '包含 +',
             selected: !excludeMode,
             color: channelAccent,
+            selectedForeground: HakoColors.onAccent,
             onTap: () => onChanged(false),
           ),
           TapModePill(
             label: '排除 -',
             selected: excludeMode,
             color: _excludeColor,
+            selectedForeground: Colors.white,
             onTap: () => onChanged(true),
           ),
         ],
@@ -59,12 +61,14 @@ class TapModePill extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.color,
+    this.selectedForeground = HakoColors.onAccent,
     required this.onTap,
   });
 
   final String label;
   final bool selected;
   final Color color;
+  final Color selectedForeground;
   final VoidCallback onTap;
 
   @override
@@ -98,7 +102,7 @@ class TapModePill extends StatelessWidget {
                   context,
                   size: 10,
                   fontWeight: FontWeight.w700,
-                  color: selected ? Colors.white : null,
+                  color: selected ? selectedForeground : null,
                 ),
               ),
             ),
@@ -206,9 +210,10 @@ class TagGroupSection extends StatelessWidget {
                                     ? FontWeight.w700
                                     : FontWeight.w500,
                                 color: included
-                                    ? Colors.white
+                                    ? HakoColors.onAccent
                                     : excluded
-                                        ? _excludeColor
+                                        ? HakoColors.dangerText(
+                                            theme.brightness)
                                         : null,
                               ),
                             ),
@@ -275,7 +280,7 @@ class FilterSheetOptionChip extends StatelessWidget {
               children: [
                 if (selected) ...[
                   const Icon(Icons.check_rounded,
-                      size: 15, color: Colors.white),
+                      size: 15, color: HakoColors.onAccent),
                   const SizedBox(width: 4),
                 ],
                 Flexible(
@@ -283,7 +288,7 @@ class FilterSheetOptionChip extends StatelessWidget {
                   label,
                   style: theme.textTheme.labelMedium?.copyWith(
                     fontWeight: FontWeight.w700,
-                    color: selected ? Colors.white : null,
+                    color: selected ? HakoColors.onAccent : null,
                   ),
                 )),
               ],

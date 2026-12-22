@@ -5,10 +5,19 @@ abstract final class HakoColors {
   static const accent = Color(0xFF26C6B9);
   static const accentLight = Color(0xFF66E6DA);
   static const accentDark = Color(0xFF149389);
-  static const accentTextOnLight = Color(0xFF0E8F85);
-  static const onAccent = Colors.white;
+  static const accentTextOnLight = Color(0xFF0B7A71);
+  static const onAccent = Color(0xFF101417);
   static const danger = Color(0xFFD93B58);
+  static const dangerFill = Color(0xFFC9324E);
+  static const dangerTextOnLight = Color(0xFFB82642);
+  static const dangerOnDark = Color(0xFFF5768C);
   static const selectedSurface = accent;
+
+  static Color accentText(Brightness brightness) =>
+      brightness == Brightness.dark ? accentLight : accentTextOnLight;
+
+  static Color dangerText(Brightness brightness) =>
+      brightness == Brightness.dark ? dangerOnDark : dangerTextOnLight;
 
   static Color background(Brightness brightness) =>
       brightness == Brightness.dark
@@ -32,6 +41,10 @@ abstract final class HakoColors {
     final isDark = brightness == Brightness.dark;
     return ColorScheme.fromSeed(seedColor: accent, brightness: brightness)
         .copyWith(
+      secondaryContainer:
+          isDark ? const Color(0xFF1E3233) : const Color(0xFFD9EEEC),
+      onSecondaryContainer:
+          isDark ? const Color(0xFFC5ECE8) : const Color(0xFF10312E),
       surfaceTint: Colors.transparent,
       surface: isDark ? const Color(0xFF181B20) : const Color(0xFFF6F7F8),
       surfaceContainerLowest: isDark ? const Color(0xFF121418) : Colors.white,

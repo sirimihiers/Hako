@@ -477,7 +477,11 @@ class _ChannelMediaCardState extends State<ChannelMediaCard>
                     ],
                     Row(
                       children: [
-                        const MediaSourceBadge(),
+                        MediaSourceBadge(
+                          color: widget.accentFooter
+                              ? HakoColors.accentText(theme.brightness)
+                              : null,
+                        ),
                         const SizedBox(width: 7),
                         Expanded(
                           child: Text(
@@ -489,7 +493,7 @@ class _ChannelMediaCardState extends State<ChannelMediaCard>
                               size: 11,
                               fontWeight: FontWeight.w600,
                               color: widget.accentFooter
-                                  ? channelAccent
+                                  ? HakoColors.accentText(theme.brightness)
                                   : theme.colorScheme.onSurfaceVariant,
                             ),
                           ),

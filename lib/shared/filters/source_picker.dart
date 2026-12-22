@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
-import '../../design_system/tokens/hako_colors.dart' show channelAccent;
+import '../../design_system/tokens/hako_colors.dart'
+    show HakoColors, channelAccent;
 import '../../design_system/tokens/hako_typography.dart' show channelMono;
 
 /// A selectable leaf, reset option or navigation row. No source rules are
@@ -130,7 +131,8 @@ class _SourcePickerState<T extends Object> extends State<SourcePicker<T>> {
                   TextButton(
                     onPressed: onAction,
                     style: TextButton.styleFrom(
-                      foregroundColor: channelAccent,
+                      foregroundColor:
+                          HakoColors.accentText(Theme.of(context).brightness),
                       minimumSize: const Size(44, 44),
                       padding: const EdgeInsets.symmetric(horizontal: 10),
                       tapTargetSize: MaterialTapTargetSize.shrinkWrap,

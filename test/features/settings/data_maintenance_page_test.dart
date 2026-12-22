@@ -79,11 +79,22 @@ void main() {
       final confirmButton = tester.widget<FilledButton>(
         find.widgetWithText(FilledButton, '确认清除'),
       );
+      final bg = confirmButton.style!.backgroundColor!.resolve({})!;
+      final fg = confirmButton.style!.foregroundColor!.resolve({})!;
       expect(
-        confirmButton.style!.backgroundColor!.resolve({}),
-        destructive ? channelDanger : channelAccent,
+        bg,
+        destructive ? HakoColors.dangerFill : channelAccent,
         reason: name,
       );
+      expect(
+        fg,
+        destructive ? Colors.white : HakoColors.onAccent,
+        reason: name,
+      );
+      final l1 = fg.computeLuminance();
+      final l2 = bg.computeLuminance();
+      final ratio = ((l1 > l2 ? l1 : l2) + 0.05) / ((l1 > l2 ? l2 : l1) + 0.05);
+      expect(ratio, greaterThanOrEqualTo(4.5), reason: name);
       await tester.tap(find.text(accept ? '确认清除' : '取消'));
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 5));

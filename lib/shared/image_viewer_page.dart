@@ -728,6 +728,9 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
                     widget.loadGallery != null ||
                     _artworkPages?[pageIndex] != null))
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: HakoColors.accentLight,
+                ),
                 onPressed: () => gallery
                     ? _retryGalleryImage()
                     : _reloadOriginal(retry: true),
@@ -945,6 +948,17 @@ class _ChannelImageViewerPageState extends State<ChannelImageViewerPage>
                                     if (_galleryFailed &&
                                         (widget.galleryCountHint ?? 0) > 1)
                                       TextButton(
+                                        style: TextButton.styleFrom(
+                                          foregroundColor:
+                                              HakoColors.accentLight,
+                                          backgroundColor: Colors.black
+                                              .withValues(alpha: 0.78),
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          shape: const StadiumBorder(),
+                                        ),
                                         onPressed: () =>
                                             _loadGallery(retry: true),
                                         child: const Text('重试组图'),

@@ -16,11 +16,11 @@ Widget buildAdaptiveDialogAction(
 }) {
   final isCupertino = isCupertinoPlatform(context);
   if (isCupertino) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final brightness = Theme.of(context).brightness;
     final color = destructive
-        ? channelDanger
+        ? HakoColors.dangerText(brightness)
         : isDefault
-            ? (isDark ? HakoColors.accentLight : HakoColors.accentDark)
+            ? HakoColors.accentText(brightness)
             : Theme.of(context).colorScheme.onSurface;
     return TextButton(
       style: TextButton.styleFrom(
@@ -43,8 +43,8 @@ Widget buildAdaptiveDialogAction(
   if (isDefault || destructive) {
     return FilledButton(
       style: FilledButton.styleFrom(
-        backgroundColor: destructive ? channelDanger : channelAccent,
-        foregroundColor: Colors.white,
+        backgroundColor: destructive ? HakoColors.dangerFill : channelAccent,
+        foregroundColor: destructive ? Colors.white : HakoColors.onAccent,
         elevation: 0,
         shadowColor: Colors.transparent,
         shape: RoundedRectangleBorder(

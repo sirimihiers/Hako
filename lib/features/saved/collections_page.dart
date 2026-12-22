@@ -329,7 +329,8 @@ class _CollectionPickerState extends State<_CollectionPicker> {
                           ?.copyWith(fontWeight: FontWeight.w700))),
               TextButton.icon(
                 style: TextButton.styleFrom(
-                  foregroundColor: channelAccent,
+                  foregroundColor:
+                      HakoColors.accentText(Theme.of(context).brightness),
                   splashFactory: isCupertinoPlatform(context)
                       ? NoSplash.splashFactory
                       : null,
@@ -383,8 +384,6 @@ class _CollectionPickerState extends State<_CollectionPicker> {
         Expanded(
             child: FilledButton(
                 style: FilledButton.styleFrom(
-                    backgroundColor: channelAccent,
-                    foregroundColor: Colors.white,
                     padding: HakoSpacing.primaryButton,
                     splashFactory: isCupertinoPlatform(context)
                         ? NoSplash.splashFactory
@@ -497,8 +496,6 @@ class CollectionsPage extends StatelessWidget {
                                 '还没有创建任何收藏夹。\n可以按题材、画师或参考类型分组整理已收藏作品。',
                             action: FilledButton.icon(
                               style: FilledButton.styleFrom(
-                                backgroundColor: channelAccent,
-                                foregroundColor: Colors.white,
                                 elevation: 0,
                                 shadowColor: Colors.transparent,
                                 shape: RoundedRectangleBorder(

@@ -540,7 +540,7 @@ class _SavedFeedState extends State<_SavedFeed> {
                               : Icons.radio_button_unchecked,
                           size: 24,
                           color: checked
-                              ? Colors.white
+                              ? HakoColors.onAccent
                               : Theme.of(context).colorScheme.onSurfaceVariant),
                     ))),
             ])));
@@ -867,7 +867,12 @@ class _CollectionChip extends StatelessWidget {
               ),
             ),
             child: Row(mainAxisSize: MainAxisSize.min, children: [
-              if (create) const Icon(Icons.add, size: 16, color: channelAccent),
+              if (create)
+                Icon(
+                  Icons.add,
+                  size: 16,
+                  color: HakoColors.accentText(theme.brightness),
+                ),
               Text(label,
                   style: theme.textTheme.labelMedium?.copyWith(
                     fontWeight: FontWeight.w600,

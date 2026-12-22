@@ -230,11 +230,11 @@ void main() {
         expect(navTheme.data.surfaceTintColor, Colors.transparent);
         expect(
           navTheme.data.iconTheme?.resolve({WidgetState.selected})?.color,
-          channelAccent,
+          HakoColors.accentText(brightness),
         );
         expect(
           navTheme.data.labelTextStyle?.resolve({WidgetState.selected})?.color,
-          channelAccent,
+          HakoColors.accentText(brightness),
         );
         expect(
           navTheme.data.iconTheme?.resolve({})?.color,

@@ -23,7 +23,8 @@ import '../../design_system/design_system.dart'
         HakoInteraction,
         HakoRadius,
         channelAccent,
-        channelCardColor;
+        channelCardColor,
+        channelTonalButtonStyle;
 import '../discover/data/content_rules.dart';
 import '../discover/data/pixiv_http_bridge.dart';
 import '../discover/data/pixiv_session_check.dart';
@@ -1581,7 +1582,11 @@ class _LoadFailureOverlay extends StatelessWidget {
       child: ChannelEmptyCard(
         code: 'Web // ERROR',
         message: message,
-        action: FilledButton.tonal(onPressed: onRetry, child: const Text('重试')),
+        action: FilledButton.tonal(
+          style: channelTonalButtonStyle(context),
+          onPressed: onRetry,
+          child: const Text('重试'),
+        ),
       ),
     );
   }

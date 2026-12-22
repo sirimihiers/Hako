@@ -551,6 +551,7 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
                   ),
                   const SizedBox(height: 8),
                   FilledButton.tonalIcon(
+                    style: channelTonalButtonStyle(context),
                     onPressed: _pluginBusy ? null : _probePluginAddress,
                     icon: const Icon(Icons.search),
                     label: const Text('探测并安装'),
@@ -559,7 +560,9 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
                     const SizedBox(height: 8),
                     Text(
                       _pluginError!,
-                      style: const TextStyle(color: channelDanger),
+                      style: TextStyle(
+                        color: HakoColors.dangerText(theme.brightness),
+                      ),
                     ),
                   ],
                   if (entries.isEmpty) ...[
@@ -801,8 +804,6 @@ class _SourcesSettingsPageState extends State<SourcesSettingsPage> {
                 child: FilledButton(
                   onPressed: _save,
                   style: FilledButton.styleFrom(
-                    backgroundColor: channelAccent,
-                    foregroundColor: Colors.white,
                     elevation: 0,
                     shadowColor: Colors.transparent,
                     splashFactory: isCupertinoPlatform(context)
@@ -1367,7 +1368,7 @@ class _CustomSourceEditorSheetState extends State<_CustomSourceEditorSheet> {
                           child: Text(
                             _isEditing ? '保存修改' : '确认添加',
                             style: const TextStyle(
-                              color: Colors.white,
+                              color: HakoColors.onAccent,
                               fontWeight: FontWeight.w700,
                             ),
                           ),
@@ -1654,8 +1655,6 @@ class _FollowedArtistsSection extends StatelessWidget {
               const SizedBox(width: 8),
               FilledButton(
                 style: FilledButton.styleFrom(
-                  backgroundColor: channelAccent,
-                  foregroundColor: Colors.white,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 14,
                     vertical: 12,

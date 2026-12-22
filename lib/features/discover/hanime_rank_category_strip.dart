@@ -80,7 +80,13 @@ class HanimeUnionIncompleteNotice extends StatelessWidget {
                 isUnion ? '部分类型暂未加载，已显示可核验结果。' : '部分作品详情暂未加载，已显示可核验结果。',
               ),
             ),
-            TextButton(onPressed: onRefresh, child: const Text('刷新')),
+            TextButton(
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+              ),
+              onPressed: onRefresh,
+              child: const Text('刷新'),
+            ),
           ],
         ),
       );

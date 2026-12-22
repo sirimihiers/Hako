@@ -23,7 +23,7 @@ class HakoAvatar extends StatelessWidget {
     final placeholder = Text(
       initial,
       style: TextStyle(
-        color: Colors.white,
+        color: HakoColors.onAccent,
         fontSize: size * 0.45,
         fontWeight: FontWeight.w800,
         height: 1,

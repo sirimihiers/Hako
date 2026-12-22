@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hako/shared/channel_style.dart'
-    show channelAccent, channelDanger;
+    show HakoColors, channelAccent, channelCardColor, channelDanger;
 import 'package:hako/shared/filters/tag_chip.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -27,7 +27,7 @@ void main() {
     expect(taps, 1);
     expect(longPresses, 1);
     final style = tester.widget<Text>(tag).style!;
-    expect(style.color, Colors.white);
+    expect(style.color, HakoColors.onAccent);
     expect(style.fontWeight, FontWeight.w700);
     final body = tester.widget<Container>(find
         .ancestor(
@@ -57,7 +57,7 @@ void main() {
 
       final tag = find.text('-#sketch');
       final style = tester.widget<Text>(tag).style!;
-      expect(style.color, channelDanger);
+      expect(style.color, HakoColors.dangerText(Brightness.dark));
       final body = tester.widget<Container>(find
           .ancestor(
             of: tag,
@@ -66,8 +66,11 @@ void main() {
           .first);
       expect(
         (body.decoration! as BoxDecoration).color,
-        channelDanger.withValues(
-          alpha: variant == TagChipVariant.discover ? 0.22 : 0.14,
+        Color.alphaBlend(
+          channelDanger.withValues(
+            alpha: variant == TagChipVariant.discover ? 0.22 : 0.14,
+          ),
+          channelCardColor(Brightness.dark),
         ),
       );
     });

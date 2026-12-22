@@ -144,13 +144,17 @@ class FeedSourceFailures extends StatelessWidget {
         kind == FeedFailureKind.notConfigured ||
         error.retryable == false;
 
+    final brightness = Theme.of(context).brightness;
+    final statusColor = retrying
+        ? HakoColors.accentText(brightness)
+        : HakoColors.dangerText(brightness);
     final statusLine = Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         Icon(
           retrying ? Icons.sync_rounded : Icons.error_outline_rounded,
           size: HakoInteraction.statusIcon,
-          color: retrying ? channelAccent : channelDanger,
+          color: statusColor,
         ),
         const SizedBox(width: 8),
         Expanded(
@@ -162,7 +166,7 @@ class FeedSourceFailures extends StatelessWidget {
                 context,
                 size: 12,
                 fontWeight: FontWeight.w600,
-                color: retrying ? channelAccent : channelDanger,
+                color: statusColor,
               ),
             ),
           ),
@@ -227,7 +231,7 @@ class FeedSourceFailures extends StatelessWidget {
     final disabled = onPressed == null;
     final button = TextButton(
       style: TextButton.styleFrom(
-        foregroundColor: channelAccent,
+        foregroundColor: HakoColors.accentText(Theme.of(context).brightness),
         splashFactory:
             isCupertinoPlatform(context) ? NoSplash.splashFactory : null,
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -245,7 +249,7 @@ class FeedSourceFailures extends StatelessWidget {
           context,
           size: 12,
           fontWeight: FontWeight.w700,
-          color: channelAccent,
+          color: HakoColors.accentText(Theme.of(context).brightness),
         ),
       ),
     );
@@ -678,7 +682,7 @@ class FeedPaginationFailureBar extends StatelessWidget {
     Widget actionButton(String label, VoidCallback? onPressed) {
       final button = TextButton(
         style: TextButton.styleFrom(
-          foregroundColor: channelAccent,
+          foregroundColor: HakoColors.accentText(brightness),
           splashFactory:
               isCupertinoPlatform(context) ? NoSplash.splashFactory : null,
           padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -696,7 +700,7 @@ class FeedPaginationFailureBar extends StatelessWidget {
             context,
             size: 12,
             fontWeight: FontWeight.w700,
-            color: channelAccent,
+            color: HakoColors.accentText(Theme.of(context).brightness),
           ),
         ),
       );
@@ -704,12 +708,15 @@ class FeedPaginationFailureBar extends StatelessWidget {
       return Opacity(opacity: HakoInteraction.disabledOpacity, child: button);
     }
 
+    final groupStatusColor = retrying
+        ? HakoColors.accentText(brightness)
+        : HakoColors.dangerText(brightness);
     final statusWidget = Row(
       children: [
         Icon(
           retrying ? Icons.sync_rounded : Icons.error_outline_rounded,
           size: HakoInteraction.statusIcon,
-          color: retrying ? channelAccent : channelDanger,
+          color: groupStatusColor,
         ),
         const SizedBox(width: 8),
         Expanded(
@@ -719,7 +726,7 @@ class FeedPaginationFailureBar extends StatelessWidget {
               context,
               size: 12,
               fontWeight: FontWeight.w600,
-              color: retrying ? channelAccent : channelDanger,
+              color: groupStatusColor,
             ),
           ),
         ),

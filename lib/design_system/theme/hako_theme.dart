@@ -21,8 +21,7 @@ abstract final class HakoTheme {
     final splashFactory = isApple ? NoSplash.splashFactory : null;
 
     final colorScheme = HakoColors.materialScheme(brightness);
-    final accentTextColor =
-        isDark ? HakoColors.accentLight : HakoColors.accentTextOnLight;
+    final accentTextColor = HakoColors.accentText(brightness);
     final cupertinoOverride = MaterialBasedCupertinoThemeData(
       materialTheme: ThemeData(
         brightness: brightness,
@@ -111,7 +110,7 @@ abstract final class HakoTheme {
         surfaceTintColor: Colors.transparent,
         shadowColor: Colors.transparent,
         selectedShadowColor: Colors.transparent,
-        checkmarkColor: Colors.white,
+        checkmarkColor: HakoColors.onAccent,
         side: BorderSide(color: borderColor, width: HakoSpacing.hairline),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(HakoRadius.pill),
@@ -124,7 +123,7 @@ abstract final class HakoTheme {
         secondaryLabelStyle: const TextStyle(
           fontSize: 12.5,
           fontWeight: FontWeight.w600,
-          color: Colors.white,
+          color: HakoColors.onAccent,
         ),
       ),
       filledButtonTheme: FilledButtonThemeData(
@@ -207,12 +206,12 @@ abstract final class HakoTheme {
           if (states.contains(WidgetState.selected)) return channelAccent;
           return null;
         }),
-        checkColor: const WidgetStatePropertyAll(Colors.white),
+        checkColor: const WidgetStatePropertyAll(HakoColors.onAccent),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(5)),
       ),
       switchTheme: SwitchThemeData(
         thumbColor: WidgetStateProperty.resolveWith((states) {
-          if (states.contains(WidgetState.selected)) return Colors.white;
+          if (states.contains(WidgetState.selected)) return HakoColors.onAccent;
           return null;
         }),
         trackColor: WidgetStateProperty.resolveWith((states) {

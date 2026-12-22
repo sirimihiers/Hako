@@ -22,30 +22,32 @@ class ChannelBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final brightness = Theme.of(context).brightness;
     final colors = channelBackgroundGradient(brightness);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: colors,
-          stops: const [0.0, 0.56, 1.0],
+    return RepaintBoundary(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: colors,
+            stops: const [0.0, 0.56, 1.0],
+          ),
         ),
-      ),
-      child: CustomPaint(
-        painter: _BackdropPainter(
-          word: word,
-          subtitle: subtitle,
-          line: brightness == Brightness.dark
-              ? Colors.white.withValues(alpha: 0.10)
-              : Colors.black.withValues(alpha: 0.13),
-          subtleLine: brightness == Brightness.dark
-              ? Colors.white.withValues(alpha: 0.06)
-              : Colors.black.withValues(alpha: 0.07),
-          captionColor: brightness == Brightness.dark
-              ? Colors.white.withValues(alpha: 0.28)
-              : Colors.white.withValues(alpha: 0.72),
+        child: CustomPaint(
+          painter: _BackdropPainter(
+            word: word,
+            subtitle: subtitle,
+            line: brightness == Brightness.dark
+                ? Colors.white.withValues(alpha: 0.10)
+                : Colors.black.withValues(alpha: 0.13),
+            subtleLine: brightness == Brightness.dark
+                ? Colors.white.withValues(alpha: 0.06)
+                : Colors.black.withValues(alpha: 0.07),
+            captionColor: brightness == Brightness.dark
+                ? Colors.white.withValues(alpha: 0.28)
+                : Colors.white.withValues(alpha: 0.72),
+          ),
+          size: Size.infinite,
         ),
-        size: Size.infinite,
       ),
     );
   }
@@ -133,13 +135,14 @@ class _BackdropPainter extends CustomPainter {
       stroke,
     );
 
-    // 4. 双层偏移 3D 描边大字。
+    // 4. 双层偏移 3D 描边大字（宽屏夹紧上限防止过大失衡）。
+    final wordFontSize = (size.width * 0.25).clamp(88.0, 220.0);
     TextPainter buildWord(Color strokeColor, double width) {
       return TextPainter(
         text: TextSpan(
           text: word,
           style: TextStyle(
-            fontSize: size.width * 0.25,
+            fontSize: wordFontSize,
             fontWeight: FontWeight.w900,
             fontStyle: FontStyle.italic,
             letterSpacing: -1.5,

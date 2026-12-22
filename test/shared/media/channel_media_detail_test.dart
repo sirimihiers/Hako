@@ -269,7 +269,7 @@ void main() {
     expect(tester.widget(open), isA<OutlinedButton>());
     final deleteButton = tester.widget<OutlinedButton>(delete);
     expect(deleteButton.style?.foregroundColor?.resolve(<WidgetState>{}),
-        channelDanger);
+        HakoColors.dangerText(Brightness.light));
 
     await tester.tap(save);
     await tester.tap(open);

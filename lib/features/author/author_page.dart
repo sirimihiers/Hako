@@ -293,6 +293,7 @@ class _AuthorPageState extends State<AuthorPage> {
           message: message,
           action: error.isRetryable
               ? FilledButton.tonal(
+                  style: channelTonalButtonStyle(context),
                   onPressed: () => controller.retrySource(failure.key),
                   child: const Text('重试'))
               : null);
@@ -300,7 +301,11 @@ class _AuthorPageState extends State<AuthorPage> {
     if (controller.hasMore) {
       return Center(
           child: TextButton(
-              onPressed: controller.loadMore, child: const Text('加载更多')));
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.onSurface,
+              ),
+              onPressed: controller.loadMore,
+              child: const Text('加载更多')));
     }
     return empty
         ? const ChannelEmptyCard(code: '作者作品', message: '当前没有可显示的作品。')

@@ -422,45 +422,65 @@ class _DownloadManagerPageState extends State<DownloadManagerPage> {
     };
   }
 
-  ({String label, Color color}) _statusLabel(DownloadTask task) {
+  ({String label, Color tint, Color foreground}) _statusLabel(
+      DownloadTask task) {
+    final brightness = Theme.of(context).brightness;
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    final accentFg = HakoColors.accentText(brightness);
+    final dangerFg = HakoColors.dangerText(brightness);
     return switch (task.status) {
-      DownloadTaskStatus.queued => (label: '排队中', color: channelAccent),
-      DownloadTaskStatus.downloading => (label: '下载中', color: channelAccent),
+      DownloadTaskStatus.queued => (
+          label: '排队中',
+          tint: channelAccent,
+          foreground: accentFg,
+        ),
+      DownloadTaskStatus.downloading => (
+          label: '下载中',
+          tint: channelAccent,
+          foreground: accentFg,
+        ),
       DownloadTaskStatus.paused => (
           label: task.interruptedByRestart ? '已中断' : '已暂停',
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          tint: muted,
+          foreground: muted,
         ),
-      DownloadTaskStatus.completed => (label: '已完成', color: channelAccent),
+      DownloadTaskStatus.completed => (
+          label: '已完成',
+          tint: channelAccent,
+          foreground: accentFg,
+        ),
       DownloadTaskStatus.failed => (
           label: switch (task.effectiveFailureKind) {
             final kind? when kind != DownloadFailureKind.retryable =>
               kind.label,
             _ => '失败',
           },
-          color: channelDanger,
+          tint: channelDanger,
+          foreground: dangerFg,
         ),
       DownloadTaskStatus.cancelled => (
           label: '已取消',
-          color: Theme.of(context).colorScheme.onSurfaceVariant,
+          tint: muted,
+          foreground: muted,
         ),
     };
   }
 
   Widget _statusBadge(
     BuildContext context,
-    ({String label, Color color}) status,
+    ({String label, Color tint, Color foreground}) status,
   ) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
       decoration: BoxDecoration(
-        color: status.color.withValues(
+        color: status.tint.withValues(
           alpha: Theme.of(context).brightness == Brightness.dark ? 0.2 : 0.12,
         ),
         borderRadius: BorderRadius.circular(7),
       ),
       child: Text(
         status.label,
-        style: channelMono(context, size: 10, color: status.color),
+        style: channelMono(context, size: 10, color: status.foreground),
       ),
     );
   }

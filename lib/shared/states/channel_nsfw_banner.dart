@@ -42,7 +42,10 @@ class ChannelNsfwBanner extends StatelessWidget {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final only = filter == NsfwFilter.nsfwOnly;
-    final accent = only ? HakoColors.danger : channelAccent;
+    final borderAccent = only ? HakoColors.danger : channelAccent;
+    final foreground = only
+        ? HakoColors.dangerText(theme.brightness)
+        : HakoColors.accentText(theme.brightness);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
@@ -52,7 +55,7 @@ class ChannelNsfwBanner extends StatelessWidget {
           color: channelCardColor(theme.brightness).withValues(alpha: 0.92),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color: accent.withValues(alpha: isDark ? 0.45 : 0.35),
+            color: borderAccent.withValues(alpha: isDark ? 0.45 : 0.35),
           ),
         ),
         child: Row(
@@ -60,7 +63,7 @@ class ChannelNsfwBanner extends StatelessWidget {
             Icon(
               only ? Icons.local_fire_department : Icons.visibility_outlined,
               size: 16,
-              color: accent,
+              color: foreground,
             ),
             const SizedBox(width: 8),
             Expanded(
@@ -70,13 +73,13 @@ class ChannelNsfwBanner extends StatelessWidget {
                   context,
                   size: 11,
                   fontWeight: FontWeight.w700,
-                  color: accent,
+                  color: foreground,
                 ),
               ),
             ),
             TextButton(
               style: TextButton.styleFrom(
-                foregroundColor: accent,
+                foregroundColor: foreground,
                 splashFactory: isCupertinoPlatform(context)
                     ? NoSplash.splashFactory
                     : null,

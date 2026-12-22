@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../design_system/primitives/hako_button.dart';
 import '../../shared/states/channel_empty_state.dart';
 import 'data/content_rules.dart';
 import 'data/feed_source.dart';
@@ -119,10 +120,12 @@ class HanimeEmptyCard extends StatelessWidget {
         children: [
           if (hiddenBySfwFilter && onShowNsfw != null)
             FilledButton.tonal(
+              style: channelTonalButtonStyle(context),
               onPressed: onShowNsfw,
               child: const Text('切换 NSFW 筛选'),
             ),
           FilledButton.tonal(
+            style: channelTonalButtonStyle(context),
             onPressed: primaryAction,
             child: Text(primaryLabel),
           ),

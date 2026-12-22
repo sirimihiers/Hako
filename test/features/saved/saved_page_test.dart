@@ -14,6 +14,7 @@ import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 
+import 'package:hako/design_system/tokens/hako_colors.dart';
 import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
 import 'package:hako/features/discover/sources_store.dart';
@@ -395,6 +396,10 @@ void main() {
     await tester.longPress(find.text('乙'));
     await tester.pumpAndSettle();
     expect(find.text('已选 1'), findsOneWidget);
+    final selectedCheck = tester.widget<Icon>(
+      find.byIcon(Icons.check_circle_outline),
+    );
+    expect(selectedCheck.color, HakoColors.onAccent);
     expect(find.byType(ImageFiltered), findsOneWidget);
     await tester.tap(find.text('甲'));
     await tester.pumpAndSettle();

@@ -17,7 +17,7 @@ import '../features/search/search_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/settings/sources_settings_page.dart';
 import '../shared/channel_style.dart'
-    show channelAccent, channelCardBorder, channelCardColor;
+    show HakoColors, channelAccent, channelCardBorder, channelCardColor;
 import '../shared/onboarding_preference.dart';
 
 /// 底部导航的四个主页面：发现、搜索、收藏库、设置。
@@ -181,7 +181,9 @@ class _HomeShellState extends State<HomeShell> {
             final selected = states.contains(WidgetState.selected);
             return IconThemeData(
               size: 22,
-              color: selected ? channelAccent : unselectedColor,
+              color: selected
+                  ? HakoColors.accentText(brightness)
+                  : unselectedColor,
             );
           }),
           labelTextStyle: WidgetStateProperty.resolveWith((states) {
@@ -189,7 +191,9 @@ class _HomeShellState extends State<HomeShell> {
             return TextStyle(
               fontSize: 11,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? channelAccent : unselectedColor,
+              color: selected
+                  ? HakoColors.accentText(brightness)
+                  : unselectedColor,
             );
           }),
         ),
@@ -248,9 +252,12 @@ class _HomeShellState extends State<HomeShell> {
         useIndicator: true,
         indicatorColor: channelAccent.withValues(
             alpha: brightness == Brightness.dark ? 0.22 : 0.16),
-        selectedIconTheme: const IconThemeData(color: channelAccent),
-        selectedLabelTextStyle:
-            const TextStyle(color: channelAccent, fontWeight: FontWeight.w700),
+        selectedIconTheme:
+            IconThemeData(color: HakoColors.accentText(brightness)),
+        selectedLabelTextStyle: TextStyle(
+          color: HakoColors.accentText(brightness),
+          fontWeight: FontWeight.w700,
+        ),
         destinations: const [
           NavigationRailDestination(
               icon: Icon(Icons.explore_outlined),

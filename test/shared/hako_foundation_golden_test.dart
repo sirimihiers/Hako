@@ -87,12 +87,6 @@ void main() {
           ),
         ),
       );
-      await tester.runAsync(
-        () => precacheImage(
-          const AssetImage('assets/images/source_emblem.png'),
-          tester.element(find.byKey(surface)),
-        ),
-      );
       await tester.pumpAndSettle();
       await expectLater(
         find.byKey(surface),

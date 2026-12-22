@@ -293,6 +293,10 @@ class _LockScreen extends StatelessWidget {
                     if (showBiometrics) ...[
                       const SizedBox(height: 8),
                       TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor:
+                              Theme.of(context).colorScheme.onSurface,
+                        ),
                         onPressed: authenticating ? null : onBiometrics,
                         icon: const Icon(Icons.fingerprint, size: 20),
                         label: Text(authenticating ? '等待系统验证…' : '使用系统生物识别 / 锁屏凭据解锁'),

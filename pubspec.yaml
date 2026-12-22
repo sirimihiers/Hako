@@ -70,5 +70,4 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
-    - assets/images/source_emblem.png
     - assets/icon/hako_icon.png

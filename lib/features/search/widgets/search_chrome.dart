@@ -173,10 +173,20 @@ class SearchResultCountBar extends StatelessWidget {
                 )
               else
                 TextButton(
-                    onPressed: onReset,
-                    child: Text('重置筛选',
-                        style: channelMono(context,
-                            size: 11, color: channelAccent))),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                  ),
+                  onPressed: onReset,
+                  child: Text(
+                    '重置筛选',
+                    style: channelMono(
+                      context,
+                      size: 11,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.onSurface,
+                    ),
+                  ),
+                ),
           ]);
         }),
       ),

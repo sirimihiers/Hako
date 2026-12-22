@@ -1,7 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../design_system/tokens/hako_colors.dart'
-    show channelAccent, channelCardBorder, channelCardColor, channelDanger;
+    show
+        HakoColors,
+        channelAccent,
+        channelCardBorder,
+        channelCardColor,
+        channelDanger;
 import '../../design_system/tokens/hako_interaction.dart';
 import '../../design_system/tokens/hako_typography.dart' show channelMono;
 
@@ -76,7 +81,10 @@ class TagChip extends StatelessWidget {
           color: included
               ? channelAccent
               : excluded
-                  ? channelDanger.withValues(alpha: excludeOpacity)
+                  ? Color.alphaBlend(
+                      channelDanger.withValues(alpha: excludeOpacity),
+                      channelCardColor(brightness),
+                    )
                   : channelCardColor(brightness).withValues(alpha: idleOpacity),
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
@@ -96,9 +104,9 @@ class TagChip extends StatelessWidget {
             fontWeight:
                 (included || excluded) ? FontWeight.w700 : FontWeight.w500,
             color: included
-                ? Colors.white
+                ? HakoColors.onAccent
                 : excluded
-                    ? channelDanger
+                    ? HakoColors.dangerText(brightness)
                     : null,
           ),
         ),
@@ -113,18 +121,31 @@ class ActiveFilterChip extends StatelessWidget {
     super.key,
     required this.label,
     required this.accent,
+    this.foregroundColor,
     required this.onTap,
     this.expandTapTarget = false,
   });
 
   final String label;
   final Color accent;
+  final Color? foregroundColor;
   final VoidCallback onTap;
   final bool expandTapTarget;
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final brightness = Theme.of(context).brightness;
+    final isDark = brightness == Brightness.dark;
+    final foreground = foregroundColor ??
+        (accent == channelAccent
+            ? HakoColors.accentText(brightness)
+            : accent == channelDanger
+                ? HakoColors.dangerText(brightness)
+                : accent);
+    final background = Color.alphaBlend(
+      accent.withValues(alpha: isDark ? 0.20 : 0.12),
+      channelCardColor(brightness),
+    );
     final text = Text(
       label,
       maxLines: expandTapTarget ? 1 : null,
@@ -133,7 +154,7 @@ class ActiveFilterChip extends StatelessWidget {
         context,
         size: 10,
         fontWeight: FontWeight.w700,
-        color: accent,
+        color: foreground,
       ),
     );
     return _tagButton(
@@ -142,7 +163,7 @@ class ActiveFilterChip extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
-          color: accent.withValues(alpha: isDark ? 0.20 : 0.12),
+          color: background,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
             color: accent.withValues(alpha: 0.55),
@@ -154,7 +175,7 @@ class ActiveFilterChip extends StatelessWidget {
           children: [
             if (expandTapTarget) Flexible(child: text) else text,
             const SizedBox(width: 4),
-            Icon(Icons.close, size: 12, color: accent),
+            Icon(Icons.close, size: 12, color: foreground),
           ],
         ),
       ),

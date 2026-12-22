@@ -479,6 +479,8 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
                               const SizedBox(height: 12),
                               TextButton(
                                 style: TextButton.styleFrom(
+                                  foregroundColor:
+                                      Theme.of(context).colorScheme.onSurface,
                                   minimumSize: const Size(
                                     HakoInteraction.minTapTarget,
                                     HakoInteraction.minTapTarget,
@@ -595,6 +597,7 @@ class _HanimePlayerPageState extends State<HanimePlayerPage> {
               actions: [
                 TextButton(
                   style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
                     minimumSize: const Size(
                       HakoInteraction.minTapTarget,
                       HakoInteraction.minTapTarget,

@@ -404,14 +404,11 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
           alignment: WrapAlignment.center,
           children: [
             FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: channelAccent,
-                foregroundColor: Colors.white,
-              ),
               onPressed: host.clearSelectedOnlineSources,
               child: const Text('恢复全部来源'),
             ),
             FilledButton.tonal(
+              style: channelTonalButtonStyle(context),
               onPressed: host.openOnlineFilterSheet,
               child: const Text('调整来源'),
             ),
@@ -442,15 +439,12 @@ class _OnlineSearchViewState extends State<OnlineSearchView> {
         children: [
           if (widget.onOpenBrowser != null)
             FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: channelAccent,
-                foregroundColor: Colors.white,
-              ),
               onPressed: widget.onOpenBrowser,
               child: const Text('打开网页登录 Pixiv'),
             ),
           if (widget.onOpenSources != null)
             FilledButton.tonal(
+              style: channelTonalButtonStyle(context),
               onPressed: widget.onOpenSources,
               child: const Text('配置订阅源'),
             ),

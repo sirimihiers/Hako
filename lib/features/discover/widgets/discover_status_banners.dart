@@ -20,12 +20,16 @@ class DiscoverCriteriaBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
+    final accentText = HakoColors.accentText(theme.brightness);
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
         decoration: BoxDecoration(
-          color: channelAccent.withValues(alpha: isDark ? 0.14 : 0.10),
+          color: Color.alphaBlend(
+            channelAccent.withValues(alpha: isDark ? 0.16 : 0.10),
+            channelCardColor(theme.brightness),
+          ),
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: channelAccent.withValues(alpha: isDark ? 0.42 : 0.32),
@@ -34,7 +38,7 @@ class DiscoverCriteriaBanner extends StatelessWidget {
         ),
         child: Row(
           children: [
-            const Icon(Icons.tune, size: 15, color: channelAccent),
+            Icon(Icons.tune, size: 15, color: accentText),
             const SizedBox(width: 6),
             Expanded(
               child: Text(
@@ -61,7 +65,7 @@ class DiscoverCriteriaBanner extends StatelessWidget {
                   context,
                   size: 11,
                   fontWeight: FontWeight.w700,
-                  color: channelAccent,
+                  color: accentText,
                 ),
               ),
             ),
@@ -111,14 +115,11 @@ class DiscoverEmptyState extends StatelessWidget {
               children: [
                 if (onOpenSources != null)
                   FilledButton(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: channelAccent,
-                      foregroundColor: Colors.white,
-                    ),
                     onPressed: onOpenSources,
                     child: const Text('配置订阅源'),
                   ),
                 FilledButton.tonal(
+                  style: channelTonalButtonStyle(context),
                   onPressed: onOpenBrowser,
                   child: const Text('打开网页'),
                 ),
@@ -134,6 +135,7 @@ class DiscoverEmptyState extends StatelessWidget {
                 ),
                 if (onOpenSources != null)
                   FilledButton.tonal(
+                    style: channelTonalButtonStyle(context),
                     onPressed: onOpenSources,
                     child: const Text('配置订阅源'),
                   ),

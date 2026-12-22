@@ -117,6 +117,9 @@ class _HanimeBrowsePresetsBarState extends State<HanimeBrowsePresetsBar> {
               ),
               Builder(
                 builder: (anchor) => TextButton(
+                  style: TextButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
+                  ),
                   onPressed: _managing ? null : () => _manage(anchor),
                   child: const Text('管理'),
                 ),

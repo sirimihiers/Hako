@@ -1207,8 +1207,6 @@ class _SafetySettingsPageState extends State<SafetySettingsPage> {
                               height: 40,
                               child: FilledButton(
                                 style: FilledButton.styleFrom(
-                                  backgroundColor: channelAccent,
-                                  foregroundColor: Colors.white,
                                   padding: EdgeInsets.zero,
                                   shape: RoundedRectangleBorder(
                                     borderRadius: BorderRadius.circular(12),

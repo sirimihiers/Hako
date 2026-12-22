@@ -118,6 +118,7 @@ class DiscoverTagBar extends StatelessWidget {
                     minimumSize:
                         const Size.square(HakoInteraction.minTapTarget),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
+                    foregroundColor: Theme.of(context).colorScheme.onSurface,
                   ),
                   onPressed: selectedSources.isEmpty ? onClear : onClearSource,
                   child: Text(activeQuery.isNotEmpty ? '清除全部' : '全部来源'),

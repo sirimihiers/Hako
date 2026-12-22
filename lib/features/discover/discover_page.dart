@@ -809,10 +809,12 @@ class _DiscoverPageState extends State<DiscoverPage> {
                 message: emptyMessage(),
                 action: state.hasAnyFilter
                     ? FilledButton.tonal(
+                        style: channelTonalButtonStyle(context),
                         onPressed: _coordinator.clearAllFilters,
                         child: const Text('重置筛选'),
                       )
                     : FilledButton.tonal(
+                        style: channelTonalButtonStyle(context),
                         onPressed:
                             _coordinator.refreshBusy ? null : _requestRefresh,
                         child: const Text('刷新'),

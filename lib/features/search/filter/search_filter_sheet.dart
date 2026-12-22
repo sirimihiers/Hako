@@ -432,10 +432,19 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text('应用筛选'),
-                  Text('标签 $tagCount · 来源 $sourceCount',
-                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                            color: Theme.of(context).colorScheme.onPrimary,
-                          )),
+                  Builder(
+                    builder: (buttonContext) => Text(
+                      '标签 $tagCount · 来源 $sourceCount',
+                      style: Theme.of(buttonContext)
+                          .textTheme
+                          .labelSmall
+                          ?.copyWith(
+                            color: DefaultTextStyle.of(buttonContext)
+                                .style
+                                .color,
+                          ),
+                    ),
+                  ),
                 ],
               ),
             ),
