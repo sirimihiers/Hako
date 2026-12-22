@@ -3,12 +3,13 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'design_system/theme/hako_theme.dart';
+import 'features/discover/data/content_rules.dart';
+import 'features/onboarding/onboarding_page.dart';
 import 'shared/app_lock_gate.dart';
 import 'shared/app_privacy_cover.dart';
 import 'shared/app_privacy_preference.dart';
-import 'shared/theme_mode_preference.dart';
 import 'shared/onboarding_preference.dart';
-import 'features/onboarding/onboarding_page.dart';
+import 'shared/theme_mode_preference.dart';
 import 'shell/home_shell.dart';
 
 /// Hako 的根组件：提供主题、导航与移动端后台遮盖。
@@ -18,12 +19,14 @@ class HakoApp extends StatelessWidget {
     this.privacyPreference,
     this.themeModePreference,
     this.onboardingPreference,
+    this.sensitiveBlurStore,
     this.onApplyOnboardingChoices,
   });
 
   final AppPrivacyPreference? privacyPreference;
   final ThemeModePreference? themeModePreference;
   final OnboardingPreference? onboardingPreference;
+  final SensitiveBlurStore? sensitiveBlurStore;
   final Future<void> Function(bool hideAdult, bool maskSensitive)?
       onApplyOnboardingChoices;
 
@@ -50,7 +53,10 @@ class HakoApp extends StatelessWidget {
       listenable: onboarding == null
           ? preference
           : Listenable.merge([preference, onboarding]),
-      child: HomeShell(onboardingPreference: onboarding),
+      child: HomeShell(
+        onboardingPreference: onboarding,
+        sensitiveBlurStore: sensitiveBlurStore,
+      ),
       builder: (context, home) => MaterialApp(
         title: 'Hako',
         debugShowCheckedModeBanner: false,

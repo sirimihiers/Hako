@@ -44,6 +44,7 @@ Future<void> main() async {
     controller: TranslationSettings.shared,
     child: HakoApp(
       onboardingPreference: OnboardingPreference.shared,
+      sensitiveBlurStore: sensitiveBlurStore,
       onApplyOnboardingChoices: (hideAdult, maskSensitive) =>
           sensitiveBlurStore.setEnabled(maskSensitive),
     ),

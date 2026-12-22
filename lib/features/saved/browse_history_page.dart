@@ -5,22 +5,52 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../shared/channel/glass_top_bar.dart';
 import '../../shared/channel_style.dart';
-import '../settings/widgets/settings_components.dart';
-import 'data/browse_history_store.dart';
-import 'data/saved_source_label.dart';
+import '../../shared/media_headers.dart';
+import '../discover/data/content_rules.dart';
+import '../discover/data/hanime_parser.dart';
 import '../discover/model/feed_item.dart';
+import '../discover/model/source_capabilities.dart';
+import '../discover/sources_store.dart';
+import '../settings/widgets/settings_components.dart';
+import '../video/embed_player_page.dart';
+import '../video/online_video.dart';
+import '../video/video_link.dart';
+import 'data/browse_history_store.dart';
+import 'data/saved_database.dart';
+import 'data/saved_rating_filter.dart';
+import 'data/saved_repository.dart';
+import 'data/saved_source_label.dart';
+import 'saved_media_detail.dart';
 
 /// 统一浏览历史：图片查看与视频播放共用一份记录。
 ///
-/// 支持关键词搜索、媒体类型与来源筛选、多选批量删除与清空全部；
-/// 敏感 / NSFW 条目的缩略图按现有分级策略模糊。
+/// 支持关键词搜索、媒体类型与来源筛选、NSFW 三态过滤、屏蔽规则实时过滤、
+/// 多选批量删除与清空全部，以及安全回访；敏感 / NSFW 条目的缩略图默认模糊。
 class BrowseHistoryPage extends StatefulWidget {
-  const BrowseHistoryPage(
-      {super.key, this.store, this.customSourceNames = const {}});
+  const BrowseHistoryPage({
+    super.key,
+    this.store,
+    this.customSourceNames = const {},
+    this.customBlockedTagsStore,
+    this.sourcesStore,
+    this.repository,
+    this.initialNsfwFilter = NsfwFilter.sfwOnly,
+    this.onOpenEntry,
+    this.onPlayVideo,
+    this.onExportToLocal,
+  });
+
   final Map<String, String> customSourceNames;
 
   /// 测试时传入；不传则使用全局共享实例。
   final BrowseHistoryStore? store;
+  final CustomBlockedTagsStore? customBlockedTagsStore;
+  final SourcesStore? sourcesStore;
+  final SavedRepository? repository;
+  final NsfwFilter initialNsfwFilter;
+  final ValueChanged<BrowseHistoryEntry>? onOpenEntry;
+  final void Function(SavedItem item, String path)? onPlayVideo;
+  final Future<String?> Function(SavedItem item, String path)? onExportToLocal;
 
   @override
   State<BrowseHistoryPage> createState() => _BrowseHistoryPageState();
@@ -30,6 +60,7 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
   late final BrowseHistoryStore _store =
       widget.store ?? BrowseHistoryStore.shared;
   final TextEditingController _queryController = TextEditingController();
+  late NsfwFilter _nsfwFilter = widget.initialNsfwFilter;
   MediaKind? _kindFilter;
   SourceId? _sourceFilter;
   bool _selecting = false;
@@ -39,6 +70,10 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
   void initState() {
     super.initState();
     unawaited(_store.load());
+    final blockedStore = widget.customBlockedTagsStore;
+    if (blockedStore != null && !blockedStore.loaded) {
+      unawaited(blockedStore.load());
+    }
   }
 
   @override
@@ -47,14 +82,65 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
     super.dispose();
   }
 
-  List<BrowseHistoryEntry> get _visible => _store.search(
-        query: _queryController.text,
-        kind: _kindFilter,
-        source: _sourceFilter,
-      );
+  ContentRules get _rules =>
+      widget.customBlockedTagsStore?.toRules() ?? const ContentRules();
 
-  List<SourceId> get _availableSources {
-    final seen = <SourceId>{for (final entry in _store.entries) entry.source};
+  bool _isEntryVisibleInCurrentMode(BrowseHistoryEntry entry) {
+    if (widget.customBlockedTagsStore?.loaded == false) return false;
+    if (entry.tags.any(_rules.isBlocked)) return false;
+    if (_nsfwFilter == NsfwFilter.sfwOnly && entry.source.usesHanimePlayer) {
+      return false;
+    }
+    final strictMatch = _nsfwFilter.matchesVerifiedRating(
+      entry.rating,
+      confirmedAdult:
+          entry.hasExplicitAdultRating == true && entry.pixivXRestrict != 2,
+      tags: entry.tags,
+    );
+    if (_nsfwFilter != NsfwFilter.nsfwOnly || !entry.source.usesHanimePlayer) {
+      return strictMatch;
+    }
+    if (entry.kind != MediaKind.video ||
+        !eligibleHanimeTags(entry.tags) ||
+        entry.tags.any(ContentRules.isR18GTag)) {
+      return false;
+    }
+    if (strictMatch) return true;
+    final page = Uri.tryParse(entry.pageUrl);
+    final id = hanimeVideoId(page);
+    if (id == null ||
+        page != hanimeWatchUri(id) ||
+        entry.itemId != 'hanime:$id') {
+      return false;
+    }
+    return entry.rating == ContentRating.adult && entry.pixivXRestrict != 2;
+  }
+
+  List<BrowseHistoryEntry> _eligibleEntries() => [
+        for (final entry in _store.entries)
+          if (_isEntryVisibleInCurrentMode(entry)) entry,
+      ];
+
+  List<BrowseHistoryEntry> _visibleEntries(
+    List<BrowseHistoryEntry> eligible,
+    SourceId? effectiveSource,
+  ) {
+    final keyword = _queryController.text.trim().toLowerCase();
+    return [
+      for (final entry in eligible)
+        if ((_kindFilter == null || entry.kind == _kindFilter) &&
+            (effectiveSource == null || entry.source == effectiveSource) &&
+            (keyword.isEmpty ||
+                entry.title.toLowerCase().contains(keyword) ||
+                entry.authorName.toLowerCase().contains(keyword) ||
+                entry.itemId.toLowerCase().contains(keyword) ||
+                entry.tags.any((tag) => tag.toLowerCase().contains(keyword))))
+          entry,
+    ];
+  }
+
+  List<SourceId> _availableSourcesFor(List<BrowseHistoryEntry> eligible) {
+    final seen = <SourceId>{for (final entry in eligible) entry.source};
     return [
       for (final source in SourceId.values)
         if (seen.contains(source)) source,
@@ -81,17 +167,195 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
     });
   }
 
-  void _selectAllVisible() {
+  void _selectAllVisible(List<BrowseHistoryEntry> visible) {
     setState(() {
-      _selected.addAll(_visible.map((entry) => entry.id));
+      _selected.addAll(visible.map((entry) => entry.id));
     });
   }
 
-  Future<void> _deleteSelected() async {
-    final ids = Set<String>.of(_selected);
+  Future<void> _deleteSelected(List<BrowseHistoryEntry> visible) async {
+    final visibleIds = {for (final entry in visible) entry.id};
+    final ids = _selected.intersection(visibleIds);
     if (ids.isEmpty) return;
     _exitSelection();
     await _store.removeIds(ids);
+  }
+
+  void _showNotice(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<({SavedItem? item, bool ambiguous})> _findSavedMatch(
+    SavedRepository repo,
+    BrowseHistoryEntry entry,
+  ) async {
+    try {
+      final active = await repo.database.watchActive().first;
+      if (entry.itemId.startsWith('saved:')) {
+        final sha = entry.itemId.substring('saved:'.length);
+        if (sha.isEmpty) return (item: null, ambiguous: false);
+        for (final item in active) {
+          if (item.sha256 != sha) continue;
+          if (!matchesSavedRating(
+            item,
+            _nsfwFilter,
+            blockedTagsStore: widget.customBlockedTagsStore,
+          )) {
+            return (item: null, ambiguous: false);
+          }
+          return (item: item, ambiguous: false);
+        }
+        return (item: null, ambiguous: false);
+      }
+
+      final pageUrl = entry.pageUrl.trim();
+      if (pageUrl.isEmpty) return (item: null, ambiguous: false);
+      final matches = <SavedItem>[];
+      for (final item in active) {
+        if (item.pageUrl != pageUrl ||
+            item.source != entry.source.name ||
+            item.kind != entry.kind.name) {
+          continue;
+        }
+        matches.add(item);
+      }
+      if (matches.length > 1) return (item: null, ambiguous: true);
+      if (matches.isEmpty) return (item: null, ambiguous: false);
+      final match = matches.single;
+      if (!matchesSavedRating(
+        match,
+        _nsfwFilter,
+        blockedTagsStore: widget.customBlockedTagsStore,
+      )) {
+        return (item: null, ambiguous: false);
+      }
+      return (item: match, ambiguous: false);
+    } on Exception {
+      return (item: null, ambiguous: false);
+    }
+  }
+
+  Future<void> _openEntry(BrowseHistoryEntry entry) async {
+    if (!_isEntryVisibleInCurrentMode(entry)) {
+      _showNotice('这条记录不符合当前显示或屏蔽规则，无法打开。');
+      return;
+    }
+    final customHandler = widget.onOpenEntry;
+    if (customHandler != null) {
+      customHandler(entry);
+      return;
+    }
+
+    final repo = widget.repository;
+    if (repo != null) {
+      final matched = await _findSavedMatch(repo, entry);
+      if (!mounted) return;
+      if (!_isEntryVisibleInCurrentMode(entry)) {
+        _showNotice('这条记录不符合当前显示或屏蔽规则，无法打开。');
+        return;
+      }
+      if (matched.ambiguous) {
+        _showNotice('该作品页对应多项已保存内容，请到收藏库中选择打开。');
+        return;
+      }
+      final saved = matched.item;
+      if (saved != null) {
+        final detail = buildSavedMediaDetail(
+          context,
+          repository: repo,
+          item: saved,
+          onPlayVideo: widget.onPlayVideo,
+          onExportToLocal: widget.onExportToLocal,
+          sourcesStore: widget.sourcesStore,
+          customBlockedTagsStore: widget.customBlockedTagsStore,
+        );
+        if (detail != null) {
+          showChannelMediaDetail(context, detail);
+          return;
+        }
+      }
+      if (entry.itemId.startsWith('saved:')) {
+        _showNotice('这条本地记录已不在收藏库中，无法打开。');
+        return;
+      }
+    }
+
+    final pageUri = Uri.tryParse(entry.pageUrl.trim());
+    final embed = pageUri == null ? null : videoEmbedFor(pageUri);
+    if (embed != null) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => EmbedPlayerPage(embed: embed),
+        ),
+      );
+      return;
+    }
+
+    if (entry.source.usesHanimePlayer &&
+        pageUri != null &&
+        hanimeVideoId(pageUri) != null) {
+      final sourcesStore = widget.sourcesStore;
+      if (sourcesStore != null) {
+        await sourcesStore.load();
+        if (!mounted) return;
+        if (!_isEntryVisibleInCurrentMode(entry)) {
+          _showNotice('这条记录不符合当前显示或屏蔽规则，无法打开。');
+          return;
+        }
+      }
+      if (sourcesStore?.prefs.enableHanime != true) {
+        _showNotice('Hanime1 来源当前未启用，可在设置中开启后回看。');
+        return;
+      }
+      final blockedStore = widget.customBlockedTagsStore;
+      final currentFilter = _nsfwFilter;
+      bool canAccessHanime() {
+        if (blockedStore?.loaded == false) return false;
+        final rules = blockedStore?.toRules() ?? const ContentRules();
+        return !entry.tags.any(rules.isBlocked) &&
+            currentFilter.matches(entry.rating);
+      }
+
+      final item = FeedItem(
+        id: entry.itemId,
+        source: entry.source,
+        kind: entry.kind,
+        rating: entry.rating,
+        mediaUrl: '',
+        pageUrl: entry.pageUrl,
+        authorName: entry.authorName,
+        tags: entry.tags,
+        publishedAt: entry.viewedAt,
+        title: entry.title.isEmpty ? null : entry.title,
+        thumbnailUrl: entry.thumbnailUrl,
+      );
+      final position = entry.videoPositionSeconds;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => HanimePlayerPage(
+            item: item,
+            nsfwFilter: currentFilter,
+            customBlockedTagsStore: blockedStore,
+            canAccess: canAccessHanime,
+            accessChanges: blockedStore,
+            initialPosition: position != null && position > 0
+                ? Duration(seconds: position)
+                : null,
+          ),
+        ),
+      );
+      return;
+    }
+
+    if (entry.itemId.startsWith('plugin:')) {
+      _showNotice('本地来源插件的在线记录请回到发现页打开。');
+      return;
+    }
+
+    _showNotice('这条在线浏览记录尚未保存到收藏库，请回到发现或搜索页查看。');
   }
 
   Future<void> _clearAll() async {
@@ -112,30 +376,68 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: _store,
+      listenable: Listenable.merge([
+        _store,
+        widget.customBlockedTagsStore,
+        widget.sourcesStore,
+        sensitiveBlurEnabled,
+      ]),
       builder: (context, _) {
-        final visible = _visible;
+        final eligible = _eligibleEntries();
+        final availableSources = _availableSourcesFor(eligible);
+        final effectiveSource =
+            _sourceFilter != null && availableSources.contains(_sourceFilter)
+                ? _sourceFilter
+                : null;
+        final visible = _visibleEntries(eligible, effectiveSource);
         return SettingsSubpage(
           title: '浏览历史',
           word: 'HISTORY',
           subtitle: 'HAKO // BROWSE HISTORY\nRECENT · IMAGES & VIDEOS',
           actions: [
-            TopBarAction(
-              tooltip: _selecting ? '退出多选' : '多选',
-              icon: _selecting ? Icons.close : Icons.checklist,
-              symbol: _selecting ? 'xmark' : 'checklist',
-              onPressed: _selecting
-                  ? _exitSelection
-                  : () => setState(() => _selecting = true),
+            TopBarActionGroup(
+              actions: [
+                nsfwTopBarAction(
+                  filter: _nsfwFilter,
+                  onChanged: (next) => setState(() {
+                    _nsfwFilter = next;
+                    _sourceFilter = null;
+                    _selected.clear();
+                  }),
+                ),
+                TopBarAction(
+                  tooltip: _selecting ? '退出多选' : '多选',
+                  icon: _selecting ? Icons.close : Icons.checklist,
+                  symbol: _selecting ? 'xmark' : 'checklist',
+                  onPressed: _selecting
+                      ? _exitSelection
+                      : () => setState(() => _selecting = true),
+                ),
+              ],
             ),
           ],
           slivers: [
             SliverToBoxAdapter(child: _searchField()),
+            if (_nsfwFilter != NsfwFilter.sfwOnly) ...[
+              const SliverToBoxAdapter(child: SizedBox(height: 6)),
+              SliverToBoxAdapter(
+                child: ChannelNsfwBanner(
+                  filter: _nsfwFilter,
+                  onReset: () => setState(() {
+                    _nsfwFilter = NsfwFilter.sfwOnly;
+                    _sourceFilter = null;
+                    _selected.clear();
+                  }),
+                ),
+              ),
+            ],
             const SliverToBoxAdapter(child: SizedBox(height: 10)),
             SliverToBoxAdapter(child: _kindFilterChips()),
-            if (_availableSources.length > 1) ...[
+            if (availableSources.length > 1) ...[
               const SliverToBoxAdapter(child: SizedBox(height: 8)),
-              SliverToBoxAdapter(child: _sourceFilterChips()),
+              SliverToBoxAdapter(
+                child: _sourceFilterChips(availableSources, effectiveSource),
+              ),
             ],
             if (_selecting) ...[
               const SliverToBoxAdapter(child: SizedBox(height: 8)),
@@ -159,7 +461,9 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
                   customSourceNames: widget.customSourceNames,
                   selecting: _selecting,
                   selected: _selected.contains(visible[index].id),
-                  onTap: () => _toggleSelected(visible[index].id),
+                  onTap: _selecting
+                      ? () => _toggleSelected(visible[index].id)
+                      : () => unawaited(_openEntry(visible[index])),
                   onLongPress: () => _startSelection(visible[index].id),
                 ),
                 separatorBuilder: (context, index) => const SizedBox(height: 8),
@@ -236,20 +540,23 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
     );
   }
 
-  Widget _sourceFilterChips() {
+  Widget _sourceFilterChips(
+    List<SourceId> availableSources,
+    SourceId? effectiveSource,
+  ) {
     return Wrap(
       spacing: 8,
       runSpacing: 8,
       children: [
         ChoiceChip(
           label: const Text('全部来源'),
-          selected: _sourceFilter == null,
+          selected: effectiveSource == null,
           onSelected: (_) => setState(() => _sourceFilter = null),
         ),
-        for (final source in _availableSources)
+        for (final source in availableSources)
           ChoiceChip(
             label: Text(source.label),
-            selected: _sourceFilter == source,
+            selected: effectiveSource == source,
             onSelected: (_) => setState(() => _sourceFilter = source),
           ),
       ],
@@ -258,25 +565,29 @@ class _BrowseHistoryPageState extends State<BrowseHistoryPage> {
 
   Widget _selectionBar(List<BrowseHistoryEntry> visible) {
     final visibleIds = {for (final entry in visible) entry.id};
+    final selectedVisibleCount = visibleIds.where(_selected.contains).length;
     final allVisibleSelected =
-        visibleIds.isNotEmpty && visibleIds.every(_selected.contains);
+        visibleIds.isNotEmpty && selectedVisibleCount == visibleIds.length;
     return Row(
       children: [
         Expanded(
           child: Text(
-            '已选 ${_selected.length} 条',
+            '已选 $selectedVisibleCount 条',
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
                   color: Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
           ),
         ),
         TextButton(
-          onPressed: allVisibleSelected ? null : _selectAllVisible,
+          onPressed: visibleIds.isEmpty || allVisibleSelected
+              ? null
+              : () => _selectAllVisible(visible),
           child: const Text('全选当前筛选'),
         ),
         TextButton(
-          onPressed: _selected.isEmpty ? null : _deleteSelected,
-          child: Text('删除选中（${_selected.length}）'),
+          onPressed:
+              selectedVisibleCount == 0 ? null : () => _deleteSelected(visible),
+          child: Text('删除选中（$selectedVisibleCount）'),
         ),
       ],
     );
@@ -342,7 +653,7 @@ class _HistoryTile extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         borderRadius: BorderRadius.circular(16),
-        onTap: selecting ? onTap : null,
+        onTap: onTap,
         onLongPress: selecting ? null : onLongPress,
         child: Container(
           padding: const EdgeInsets.fromLTRB(10, 10, 14, 10),
@@ -456,10 +767,14 @@ class _HistoryTile extends StatelessWidget {
     );
     final url = entry.thumbnailUrl;
     if (url == null) return placeholder;
+    final headers = entry.source == SourceId.browser
+        ? browserPreviewHeaders(mediaUrl: url, pageUrl: entry.pageUrl)
+        : networkMediaHeaders(mediaUrl: url, pageUrl: entry.pageUrl);
     final image = ClipRRect(
       borderRadius: BorderRadius.circular(10),
       child: Image.network(
         url,
+        headers: headers,
         width: 56,
         height: 56,
         fit: BoxFit.cover,

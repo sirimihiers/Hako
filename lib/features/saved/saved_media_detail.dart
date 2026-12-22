@@ -130,6 +130,7 @@ ChannelMediaDetail? buildSavedMediaDetail(
                     authorName: savedAuthorLabel(item),
                     pageUrl: item.pageUrl,
                     rating: rating,
+                    hasExplicitAdultRating: item.isR18Confirmed == true,
                     tags: tags,
                     viewedAt: DateTime.now(),
                   ),
@@ -152,7 +153,11 @@ ChannelMediaDetail? buildSavedMediaDetail(
               selectedIndex < resolvedGalleryPages!.length)
           ? resolvedGalleryPages![selectedIndex]
           : (selectedIndex == activePageIndex ? activePageUrl : null);
-      final url = selectedUrl != null && selectedUrl.isNotEmpty
+      if (selectedIndex > 0 &&
+          (selectedUrl == null || selectedUrl.trim().isEmpty)) {
+        return '这张原图暂不可用，请先重试。';
+      }
+      final url = selectedUrl != null && selectedUrl.trim().isNotEmpty
           ? selectedUrl
           : await originalFeedImageDownloadUrl(
               reference,
@@ -231,13 +236,24 @@ ChannelMediaDetail? buildSavedMediaDetail(
               loadGallery: feedFullscreenGallery(
                 reference,
                 canAccess: canAccess,
-                resolvePages: (entry, stillNeeded, {refresh = false}) async =>
-                    pixivResolver?.resolvePixivArtworkPages(
-                  entry,
-                  stillNeeded,
-                  refresh: refresh,
-                  foreground: true,
-                ),
+                resolvePages: (entry, stillNeeded, {refresh = false}) async {
+                  final pages = await pixivResolver?.resolvePixivArtworkPages(
+                    entry,
+                    stillNeeded,
+                    refresh: refresh,
+                    foreground: true,
+                  );
+                  if (pages != null) {
+                    resolvedGalleryPages = pages;
+                    resolvedGalleryProviders = null;
+                    if (activePageIndex >= 0 &&
+                        activePageIndex < pages.length) {
+                      activePageUrl = pages[activePageIndex] ??
+                          (activePageIndex == 0 ? original : null);
+                    }
+                  }
+                  return pages;
+                },
               ),
               authorName: savedAuthorLabel(item),
               sourceLabel: sourceLabel,
@@ -312,12 +328,13 @@ ChannelMediaDetail? buildSavedMediaDetail(
                   resolvedGalleryPages = pages;
                   resolvedGalleryProviders = providers;
                   if (activePageIndex >= 0 && activePageIndex < pages.length) {
-                    activePageUrl = pages[activePageIndex] ?? original;
+                    activePageUrl = pages[activePageIndex] ??
+                        (activePageIndex == 0 ? original : null);
                   }
                 },
                 onPageChanged: (index, pageUrl, _) {
                   activePageIndex = index;
-                  activePageUrl = pageUrl ?? original;
+                  activePageUrl = pageUrl ?? (index == 0 ? original : null);
                 },
               )
             : (onlinePreview == null

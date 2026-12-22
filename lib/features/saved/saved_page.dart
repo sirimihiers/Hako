@@ -33,6 +33,7 @@ class SavedPage extends StatefulWidget {
     this.repository,
     this.sourcesStore,
     this.customBlockedTagsStore,
+    this.initialNsfwFilter = NsfwFilter.sfwOnly,
     this.onPlayVideo,
     this.onExportToLocal,
   });
@@ -41,6 +42,7 @@ class SavedPage extends StatefulWidget {
   final SavedRepository? repository;
   final SourcesStore? sourcesStore;
   final CustomBlockedTagsStore? customBlockedTagsStore;
+  final NsfwFilter initialNsfwFilter;
 
   /// 点详情里的「播放」时调用，参数是记录和本地文件路径。
   /// 不传则打开内置的视频播放页。测试里传入它，就不会启动原生播放器。
@@ -57,7 +59,7 @@ class _SavedPageState extends State<SavedPage> {
   late final Future<SavedRepository> _repository;
   SavedRepository? _resolvedRepo;
   final ScrollController _scroll = NotifyingScrollController();
-  NsfwFilter _nsfwFilter = NsfwFilter.sfwOnly;
+  late NsfwFilter _nsfwFilter = widget.initialNsfwFilter;
 
   @override
   void initState() {
@@ -260,15 +262,35 @@ class _SavedFeedState extends State<_SavedFeed> {
     Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
   }
 
+  Future<void> _openCollections() async {
+    final selectedId = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => CollectionsPage(repository: widget.repository),
+      ),
+    );
+    if (!mounted || selectedId == null) return;
+    _selectCollection(selectedId);
+  }
+
   Widget _shortcuts(Map<String, String> names) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
       child: Row(children: [
-        _ArchiveShortcut('收藏夹', Icons.folder_outlined,
-            () => _open(CollectionsPage(repository: widget.repository))),
+        _ArchiveShortcut('收藏夹', Icons.folder_outlined, _openCollections),
         const SizedBox(width: 8),
-        _ArchiveShortcut('浏览历史', Icons.history,
-            () => _open(BrowseHistoryPage(customSourceNames: names))),
+        _ArchiveShortcut(
+          '浏览历史',
+          Icons.history,
+          () => _open(BrowseHistoryPage(
+            customSourceNames: names,
+            customBlockedTagsStore: widget.customBlockedTagsStore,
+            sourcesStore: widget.sourcesStore,
+            repository: widget.repository,
+            initialNsfwFilter: widget.nsfwFilter,
+            onPlayVideo: widget.onPlayVideo,
+            onExportToLocal: widget.onExportToLocal,
+          )),
+        ),
         const SizedBox(width: 8),
         _ArchiveShortcut('下载管理', Icons.download_outlined,
             () => _open(DownloadManagerPage(customSourceNames: names))),
@@ -330,7 +352,59 @@ class _SavedFeedState extends State<_SavedFeed> {
     }
   }
 
-  Widget _selectionBar(List<SavedItem> selected, double inset) {
+  Future<void> _removeFromCurrentCollection(
+    List<SavedItem> selected,
+    int collectionId,
+  ) async {
+    if (_busy || selected.isEmpty) return;
+    final ids = {for (final row in selected) row.id};
+    bool canAccess() =>
+        mounted &&
+        !_uncategorized &&
+        _selectedCollectionId == collectionId &&
+        _selected.containsAll(ids) &&
+        selected.every((row) => matchesSavedRating(row, widget.nsfwFilter,
+            blockedTagsStore: widget.customBlockedTagsStore));
+    if (!canAccess()) return;
+    setState(() => _busy = true);
+    try {
+      final db = widget.repository.database;
+      await db.transaction(() async {
+        for (final id in ids) {
+          final current = await db.getCollectionIdsForItem(id);
+          if (!current.contains(collectionId)) continue;
+          await db.setItemCollections(id, current..remove(collectionId));
+        }
+      });
+      if (!mounted) return;
+      _selected.clear();
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(content: Text('已将 ${ids.length} 件作品移出当前收藏夹。')),
+        );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(content: Text('移出收藏夹失败，请刷新后重试。')),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Widget _selectionBar(
+    List<SavedItem> selected,
+    List<SavedItem> visible,
+    double inset,
+  ) {
+    final visibleIds = {for (final row in visible) row.id};
+    final allVisibleSelected =
+        visibleIds.isNotEmpty && visibleIds.every(_selected.contains);
+    final currentCollectionId = _uncategorized ? null : _selectedCollectionId;
     return Material(
         color: channelCardColor(Theme.of(context).brightness),
         child: Padding(
@@ -345,12 +419,42 @@ class _SavedFeedState extends State<_SavedFeed> {
                   Text('已选 ${selected.length}',
                       style: Theme.of(context).textTheme.labelLarge),
                   TextButton(
+                    style: TextButton.styleFrom(
+                      splashFactory: isCupertinoPlatform(context)
+                          ? NoSplash.splashFactory
+                          : null,
+                    ),
+                    onPressed: _busy || visibleIds.isEmpty
+                        ? null
+                        : () => setState(() {
+                              if (allVisibleSelected) {
+                                _selected.clear();
+                              } else {
+                                _selected
+                                  ..clear()
+                                  ..addAll(visibleIds);
+                              }
+                            }),
+                    child: Text(allVisibleSelected ? '取消全选' : '全选'),
+                  ),
+                  TextButton(
                       style: TextButton.styleFrom(
                           splashFactory: isCupertinoPlatform(context)
                               ? NoSplash.splashFactory
                               : null),
                       onPressed: _busy ? null : () => setState(_selected.clear),
                       child: const Text('取消')),
+                  if (currentCollectionId != null)
+                    OutlinedButton(
+                      style: channelSecondaryButtonStyle(context),
+                      onPressed: _busy
+                          ? null
+                          : () => _removeFromCurrentCollection(
+                                selected,
+                                currentCollectionId,
+                              ),
+                      child: const Text('移出当前夹'),
+                    ),
                   OutlinedButton(
                       style: channelSecondaryButtonStyle(context, accent: true),
                       onPressed:
@@ -391,6 +495,7 @@ class _SavedFeedState extends State<_SavedFeed> {
                       ? widget.repository.thumbnailPathOf(item)
                       : widget.repository.filePathOf(item),
                   blurred: requiresBlur && !revealed,
+                  revealed: revealed,
                   rating: rating,
                   motionTag: savedMotionTag(context, item, revealed),
                   onRenderedFrame: (frame) => renderedFrame = frame,
@@ -661,7 +766,7 @@ class _SavedFeedState extends State<_SavedFeed> {
               child: ChannelMediaViewport(
                   child: Column(children: [
                 Expanded(child: scrollWithBubble),
-                if (selected.isNotEmpty) _selectionBar(selected, inset),
+                if (selected.isNotEmpty) _selectionBar(selected, items, inset),
               ])),
             );
           },
@@ -798,6 +903,7 @@ class SavedChannelCard extends StatelessWidget {
     required this.aspectRatio,
     required this.path,
     required this.blurred,
+    this.revealed,
     required this.rating,
     this.customSourceNames = const {},
     this.motionTag,
@@ -810,6 +916,7 @@ class SavedChannelCard extends StatelessWidget {
   final double aspectRatio;
   final String path;
   final bool blurred;
+  final bool? revealed;
   final ContentRating rating;
   final Map<String, String> customSourceNames;
   final Object? motionTag;
@@ -860,6 +967,8 @@ class SavedChannelCard extends StatelessWidget {
             blurred: blurred,
             accentFooter: true,
           ),
+          revealed: revealed,
+          itemIdentity: item.id,
           motionTag: renderedFrame == null ? null : motionTag,
           media: MediaThumbnail(
             image: item.isOnlineReference == true

@@ -28,9 +28,14 @@ import '../shared/onboarding_preference.dart';
 /// iOS 26 及以上用系统原生的液态玻璃标签栏，页面延伸到它下面；
 /// 其他平台和更低的 iOS 版本仍用 Flutter 的底部导航。
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key, this.onboardingPreference});
+  const HomeShell({
+    super.key,
+    this.onboardingPreference,
+    this.sensitiveBlurStore,
+  });
 
   final OnboardingPreference? onboardingPreference;
+  final SensitiveBlurStore? sensitiveBlurStore;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -42,6 +47,8 @@ class _SelectTabIntent extends Intent {
 }
 
 class _HomeShellState extends State<HomeShell> {
+  static final List<_HomeShellState> _liveShells = <_HomeShellState>[];
+
   int _index = 0;
   bool _openingBrowser = false;
   late final SourcesStore _sourcesStore = createDefaultSourcesStore(
@@ -50,25 +57,47 @@ class _HomeShellState extends State<HomeShell> {
   );
   late final CustomBlockedTagsStore _customBlockedTagsStore =
       createDefaultCustomBlockedTagsStore();
+  LibraryDownloadExecutor? _downloadExecutor;
 
-  @override
-  void initState() {
-    super.initState();
-    _customBlockedTagsStore.load();
-    _sourcesStore.load();
-    BrowseHistoryStore.shared.load();
-    // 下载管理页的继续 / 重试 / 全部恢复都走默认执行器，复用详情页的安全保存链路。
+  void _attachDefaultExecutor() {
     final downloads = DownloadManager.shared;
-    downloads.executor ??= LibraryDownloadExecutor(
+    if (downloads.executor != null || _downloadExecutor != null) return;
+    final executor = LibraryDownloadExecutor(
       sourcesStore: _sourcesStore,
       repository: defaultSavedRepository,
       customBlockedTagsStore: _customBlockedTagsStore,
     );
-    downloads.load();
+    _downloadExecutor = executor;
+    downloads.executor = executor;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _liveShells.add(this);
+    _customBlockedTagsStore.load();
+    _sourcesStore.load();
+    BrowseHistoryStore.shared.load();
+    // 下载管理页的继续 / 重试 / 全部恢复都走默认执行器，复用详情页的安全保存链路。
+    _attachDefaultExecutor();
+    DownloadManager.shared.load();
   }
 
   @override
   void dispose() {
+    _liveShells.remove(this);
+    final executor = _downloadExecutor;
+    if (executor != null) {
+      final wasActive = identical(DownloadManager.shared.executor, executor);
+      if (wasActive) {
+        DownloadManager.shared.executor = null;
+      }
+      executor.close();
+      _downloadExecutor = null;
+      if (wasActive && _liveShells.isNotEmpty) {
+        _liveShells.last._attachDefaultExecutor();
+      }
+    }
     _sourcesStore.dispose();
     _customBlockedTagsStore.dispose();
     super.dispose();
@@ -267,12 +296,14 @@ class _HomeShellState extends State<HomeShell> {
         onOpenSources: _openSources,
       ),
       SavedPage(
+        initialNsfwFilter: initialNsfwFilter,
         sourcesStore: _sourcesStore,
         customBlockedTagsStore: _customBlockedTagsStore,
       ),
       SettingsPage(
         sourcesStore: _sourcesStore,
         customBlockedTagsStore: _customBlockedTagsStore,
+        sensitiveBlurStore: widget.sensitiveBlurStore,
         onOpenBrowser: _openBrowser,
       ),
     ];

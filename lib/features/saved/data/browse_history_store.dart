@@ -25,6 +25,8 @@ class BrowseHistoryEntry {
     required this.rating,
     required this.tags,
     required this.viewedAt,
+    this.hasExplicitAdultRating,
+    this.pixivXRestrict,
     this.thumbnailUrl,
     this.videoPositionSeconds,
     this.videoDurationSeconds,
@@ -42,6 +44,8 @@ class BrowseHistoryEntry {
   final String? thumbnailUrl;
   final String pageUrl;
   final ContentRating rating;
+  final bool? hasExplicitAdultRating;
+  final int? pixivXRestrict;
   final List<String> tags;
   final DateTime viewedAt;
   final int? videoPositionSeconds;
@@ -62,6 +66,8 @@ class BrowseHistoryEntry {
       thumbnailUrl: thumbnailUrl,
       pageUrl: pageUrl,
       rating: rating,
+      hasExplicitAdultRating: hasExplicitAdultRating,
+      pixivXRestrict: pixivXRestrict,
       tags: tags,
       viewedAt: viewedAt ?? this.viewedAt,
       videoPositionSeconds: videoPositionSeconds ?? this.videoPositionSeconds,
@@ -79,6 +85,9 @@ class BrowseHistoryEntry {
         'thumbnailUrl': thumbnailUrl,
         'pageUrl': pageUrl,
         'rating': rating.name,
+        if (hasExplicitAdultRating != null)
+          'hasExplicitAdultRating': hasExplicitAdultRating,
+        if (pixivXRestrict != null) 'pixivXRestrict': pixivXRestrict,
         'tags': tags,
         'viewedAt': viewedAt.toIso8601String(),
         'videoPositionSeconds': videoPositionSeconds,
@@ -121,6 +130,11 @@ class BrowseHistoryEntry {
       thumbnailUrl: _networkUrl(data['thumbnailUrl']),
       pageUrl: pageUrl,
       rating: rating,
+      hasExplicitAdultRating: data['hasExplicitAdultRating'] is bool
+          ? data['hasExplicitAdultRating'] as bool
+          : null,
+      pixivXRestrict:
+          data['pixivXRestrict'] is int ? data['pixivXRestrict'] as int : null,
       tags: rawTags is List
           ? [
               for (final tag in rawTags)
@@ -245,6 +259,8 @@ class BrowseHistoryStore extends ChangeNotifier {
         thumbnailUrl: BrowseHistoryEntry._networkUrl(item.thumbnailUrl),
         pageUrl: item.pageUrl,
         rating: item.rating,
+        hasExplicitAdultRating: item.hasExplicitAdultRating,
+        pixivXRestrict: item.pixivXRestrict,
         tags: checkedTags,
         viewedAt: _clock(),
         videoPositionSeconds: _seconds(videoPosition),

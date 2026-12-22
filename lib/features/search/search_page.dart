@@ -1093,6 +1093,7 @@ class _SearchPageState extends State<SearchPage>
             ? repository.thumbnailPathOf(item)
             : repository.filePathOf(item),
         blurred: requiresBlur && !revealed,
+        revealed: revealed,
         rating: rating,
         motionTag: savedMotionTag(context, item, revealed),
         onRenderedFrame: (frame) => renderedFrame = frame,

@@ -6,6 +6,8 @@ import 'dart:typed_data';
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/generated/libmpv/bindings.dart';
 import 'package:media_kit/media_kit.dart';
@@ -14,6 +16,7 @@ import 'package:path/path.dart' as p;
 
 import 'package:hako/features/discover/data/content_rules.dart';
 import 'package:hako/features/discover/model/feed_item.dart';
+import 'package:hako/features/discover/sources_store.dart';
 import 'package:hako/features/saved/browse_history_page.dart';
 import 'package:hako/features/saved/collections_page.dart';
 import 'package:hako/features/saved/download_manager_page.dart';
@@ -26,7 +29,10 @@ import 'package:hako/features/video/video_player_page.dart';
 import 'package:hako/features/video/video_progress_store.dart';
 import 'package:hako/shared/channel/channel_filter_bubble.dart';
 import 'package:hako/shared/channel/channel_media_filter_bar.dart';
+import 'package:hako/shared/image_viewer_page.dart';
+import 'package:hako/shared/local_media_exporter.dart';
 import 'package:hako/shared/media/channel_media_detail.dart';
+import 'package:hako/shared/media/media_action_copy.dart';
 
 FeedItem _item({
   required String author,
@@ -845,6 +851,243 @@ void main() {
     await tester.pumpAndSettle();
     await tester.runAsync(() => repository.database.close());
   });
+
+  testWidgets('SavedPage 承接 initialNsfwFilter 且默认仍为 sfwOnly', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '画师全年龄',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/init-sfw',
+      ),
+      _item(
+        author: '画师成人',
+        rating: ContentRating.adult,
+        pageUrl: 'https://example.test/init-nsfw',
+      ),
+    ]);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SavedPage(
+          repository: repository,
+          initialNsfwFilter: NsfwFilter.includeNsfw,
+        ),
+      ),
+    );
+    await _settle(tester);
+
+    expect(find.text('画师全年龄'), findsOneWidget);
+    expect(find.text('画师成人'), findsOneWidget);
+    await tester.runAsync(() => repository.database.close());
+  });
+
+  testWidgets('批量选择全选仅勾选可见项，收藏夹内可移出当前夹并保留原作品', (tester) async {
+    final repository = await _openRepository(tester, [
+      _item(
+        author: '可见甲',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/vis-1',
+      ),
+      _item(
+        author: '可见乙',
+        rating: ContentRating.general,
+        pageUrl: 'https://example.test/vis-2',
+      ),
+      _item(
+        author: '隐藏成人',
+        rating: ContentRating.adult,
+        pageUrl: 'https://example.test/hidden-adult',
+      ),
+    ]);
+    final db = repository.database;
+    final (colId, vis1, vis2, adult) = (await tester.runAsync(() async {
+      final rows = await db.watchActive().first;
+      final vis1 = rows.singleWhere((r) => r.authorName == '可见甲');
+      final vis2 = rows.singleWhere((r) => r.authorName == '可见乙');
+      final adult = rows.singleWhere((r) => r.authorName == '隐藏成人');
+      final colId = await db.createCollection('夹A');
+      await repository.addItemsToCollections(
+        {vis1.id, vis2.id, adult.id},
+        {colId},
+      );
+      return (colId, vis1, vis2, adult);
+    }))!;
+
+    await tester.pumpWidget(
+      MaterialApp(home: SavedPage(repository: repository)),
+    );
+    await _settle(tester);
+
+    await tester.tap(find.text('夹A (3)'));
+    await _settle(tester);
+    expect(find.text('可见甲'), findsOneWidget);
+    expect(find.text('可见乙'), findsOneWidget);
+    expect(find.text('隐藏成人'), findsNothing);
+
+    await tester.longPress(find.text('可见甲'));
+    await tester.pumpAndSettle();
+    expect(find.text('已选 1'), findsOneWidget);
+
+    await tester.tap(find.text('全选'));
+    await tester.pumpAndSettle();
+    // 仅勾选可见的 2 项，绝不勾选被 sfwOnly 隐藏的成人项。
+    expect(find.text('已选 2'), findsOneWidget);
+    expect(find.text('取消全选'), findsOneWidget);
+
+    await tester.tap(find.text('移出当前夹'));
+    await _settle(tester);
+    await tester.pumpAndSettle();
+
+    expect(find.text('已选 2'), findsNothing);
+    expect(
+      await tester.runAsync(() => db.getCollectionIdsForItem(vis1.id)),
+      isEmpty,
+    );
+    expect(
+      await tester.runAsync(() => db.getCollectionIdsForItem(vis2.id)),
+      isEmpty,
+    );
+    // 被隐藏的成人项未受影响，仍在夹A内。
+    expect(
+      await tester.runAsync(() => db.getCollectionIdsForItem(adult.id)),
+      {colId},
+    );
+    // 原作品未被删除，切回全部收藏仍能看到。
+    await tester.tap(find.text('全部收藏'));
+    await _settle(tester);
+    expect(find.text('可见甲'), findsOneWidget);
+    expect(find.text('可见乙'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.runAsync(db.close);
+  });
+
+  testWidgets('收藏库多图在线作品缺失页不回退首页导出，全屏重试恢复后导出实际第 2 页地址', (tester) async {
+    const p0 = 'https://i.pximg.net/img-original/img/2026/12/01/00/00/00/901_p0.png';
+    const p1 = 'https://i.pximg.net/img-original/img/2026/12/01/00/00/00/901_p1.png';
+    const workPage = 'https://www.pixiv.net/artworks/901';
+    final pngBytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6kwAAAAASUVORK5CYII=',
+    );
+
+    final db = SavedDatabase(NativeDatabase.memory());
+    final tempDir = Directory.systemTemp.createTempSync('hako_saved_gallery_');
+    addTearDown(() {
+      if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+    });
+    final repository = SavedRepository(database: db, filesDirectory: tempDir);
+    await tester.runAsync(() => repository.bookmarkImage(
+          FeedItem(
+            id: 'pixiv:901',
+            source: SourceId.custom,
+            sourceLabelOverride: 'Pixiv',
+            kind: MediaKind.image,
+            rating: ContentRating.general,
+            mediaUrl: p0,
+            pageUrl: workPage,
+            authorName: '多图画师',
+            tags: const ['sky'],
+            publishedAt: DateTime.utc(2026),
+            pixivPageCount: 2,
+          ),
+          knownOriginalUrl: p0,
+        ));
+    final savedItem =
+        (await tester.runAsync(() => db.watchActive().first))!.single;
+
+    final store = _RetryingPixivGalleryStore(p0: p0, p1: p1);
+    addTearDown(store.dispose);
+
+    final exported = <(String url, String? referer)>[];
+    final prevExporter = LocalMediaExporter.override;
+    LocalMediaExporter.override = LocalMediaExporter(
+      onSaveNetworkImage: (url, {referer}) async {
+        exported.add((url, referer));
+        return const LocalExportResult(
+          savedToGallery: true,
+          message: '已保存到相册',
+        );
+      },
+    );
+    addTearDown(() => LocalMediaExporter.override = prevExporter);
+
+    late ChannelMediaDetail detail;
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(builder: (context) {
+            detail = buildSavedMediaDetail(
+              context,
+              repository: repository,
+              item: savedItem,
+              sourcesStore: store,
+            )!;
+            return SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  SizedBox(height: 220, child: detail.preview!),
+                  detail.customActionsWidget!,
+                ],
+              ),
+            );
+          }),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      // 详情切到缺失的第 2 页并点击下载原图：禁止回退导出首页 p0。
+      await tester.drag(find.byType(PageView), const Offset(-260, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('下载原图'));
+      await tester.pumpAndSettle();
+      expect(exported, isEmpty);
+      expect(find.text('这张原图暂不可用，请先重试。'), findsOneWidget);
+
+      // 进入全屏第 2 页 -> 点击重试原图恢复 p1 -> 导出应使用实际第 2 页地址 p1。
+      detail.onOpenFullImage!();
+      await tester.pumpAndSettle();
+      expect(find.byType(ChannelImageViewerPage), findsOneWidget);
+      expect(find.text('2/2'), findsOneWidget);
+      expect(find.text('这张原图暂时无法加载'), findsOneWidget);
+
+      await tester.tap(find.text('重试原图'));
+      await tester.pumpAndSettle();
+      expect(find.text('这张原图暂时无法加载'), findsNothing);
+
+      final exportLabel = MediaActionCopy.exportLabel(
+        tester.element(find.byType(ChannelImageViewerPage)),
+      );
+      await tester.tap(find.text(exportLabel));
+      await tester.pumpAndSettle();
+      expect(exported, hasLength(1));
+      expect(exported.single.$1, p1);
+      expect(exported.single.$2, workPage);
+    }, () => MockClient((request) async {
+          return http.Response.bytes(pngBytes, 200);
+        }));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+    await tester.runAsync(db.close);
+  });
+}
+
+class _RetryingPixivGalleryStore extends SourcesStore {
+  _RetryingPixivGalleryStore({required this.p0, required this.p1})
+      : super.memory();
+
+  final String p0;
+  final String p1;
+
+  @override
+  Future<List<String?>?> resolvePixivArtworkPages(
+    FeedItem item,
+    bool Function() stillNeeded, {
+    bool refresh = false,
+    bool foreground = false,
+  }) async {
+    return refresh ? [p0, p1] : [p0, null];
+  }
 }
 
 class _LocalBackendEvents extends PlatformPlayer {

@@ -620,5 +620,63 @@ void main() {
         await dir.delete(recursive: true);
       });
     });
+
+    testWidgets('CollectionsPage 点击收藏夹可回调或跳回 SavedPage 自动选中', (tester) async {
+      final (dir, repo) = await _openWidgetRepo(tester);
+      final (colA, colB) = (await tester.runAsync(() async {
+        await repo.save(
+          item: _item('作者A'),
+          bytes: Uint8List.fromList(utf8.encode('col-a')),
+        );
+        await repo.save(
+          item: _item('作者B'),
+          bytes: Uint8List.fromList(utf8.encode('col-b')),
+        );
+        final rows = await repo.database.watchActive().first;
+        final itemA = rows.singleWhere((r) => r.authorName == '作者A');
+        final itemB = rows.singleWhere((r) => r.authorName == '作者B');
+        final colA = await repo.database.createCollection('精选A');
+        final colB = await repo.database.createCollection('精选B');
+        await repo.setItemCollections(itemA.id, {colA});
+        await repo.setItemCollections(itemB.id, {colB});
+        return (colA, colB);
+      }))!;
+
+      int? tapped;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: CollectionsPage(
+            repository: repo,
+            onSelectCollection: (id) => tapped = id,
+          ),
+        ),
+      );
+      await _settle(tester);
+      await tester.tap(find.text('精选B'));
+      await tester.pump();
+      expect(tapped, colB);
+
+      await tester.pumpWidget(MaterialApp(home: SavedPage(repository: repo)));
+      await _settle(tester);
+      expect(find.text('作者A'), findsOneWidget);
+      expect(find.text('作者B'), findsOneWidget);
+
+      await tester.tap(find.text('收藏夹'));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('精选A'));
+      await _settle(tester);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(CollectionsPage), findsNothing);
+      expect(find.text('作者A'), findsOneWidget);
+      expect(find.text('作者B'), findsNothing);
+      expect(colA, isNot(colB));
+
+      await tester.runAsync(() async {
+        await repo.database.close();
+        await dir.delete(recursive: true);
+      });
+    });
   });
 }

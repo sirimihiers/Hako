@@ -425,9 +425,14 @@ class _CollectionPickerState extends State<_CollectionPicker> {
 
 /// 收藏夹管理页：创建、重命名、删除收藏夹。
 class CollectionsPage extends StatelessWidget {
-  const CollectionsPage({super.key, required this.repository});
+  const CollectionsPage({
+    super.key,
+    required this.repository,
+    this.onSelectCollection,
+  });
 
   final SavedRepository repository;
+  final ValueChanged<int>? onSelectCollection;
 
   @override
   Widget build(BuildContext context) {
@@ -540,7 +545,22 @@ class CollectionsPage extends StatelessWidget {
                           ),
                         ],
                       ),
-                      child: ListTile(
+                      child: Material(
+                        type: MaterialType.transparency,
+                        borderRadius: BorderRadius.circular(16),
+                        clipBehavior: Clip.antiAlias,
+                        child: ListTile(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(16),
+                        ),
+                        onTap: () {
+                          final callback = onSelectCollection;
+                          if (callback != null) {
+                            callback(col.id);
+                          } else {
+                            Navigator.of(context).pop(col.id);
+                          }
+                        },
                         leading: Container(
                           width: 36,
                           height: 36,
@@ -586,7 +606,8 @@ class CollectionsPage extends StatelessWidget {
                             ],
                           ),
                         ),
-                      );
+                      ),
+                    );
                     },
                   );
                 },
